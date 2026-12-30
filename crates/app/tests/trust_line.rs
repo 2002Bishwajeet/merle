@@ -7,6 +7,7 @@ use app::smime;
 use engine::{Acceptance, AccountId, Address, KeyOrigin, LocalDraft};
 use mail_mime::Draft;
 use mail_pgp::PublicKey;
+use mail_service::trust::Doubt;
 use mail_smime::testing::{Ca, forged, pkcs12, pkcs12_of, self_signed};
 use mail_smime::{Certificate, Identity};
 use mail_store::{Key, Store};
@@ -129,7 +130,7 @@ mod pgp {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided(ANN.into(), "Autocrypt".into())
+            Signature::Undecided(ANN.into(), KeyOrigin::Autocrypt)
         );
     }
 
@@ -141,7 +142,7 @@ mod pgp {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             read.trust.signature,
-            Signature::Undecided(ANN.into(), "Autocrypt".into())
+            Signature::Undecided(ANN.into(), KeyOrigin::Autocrypt)
         );
     }
 
@@ -151,7 +152,7 @@ mod pgp {
         for (acceptance, expected) in [
             (
                 Acceptance::Undecided,
-                Signature::Undecided(ANN.into(), "Web Key Directory".into()),
+                Signature::Undecided(ANN.into(), KeyOrigin::Wkd),
             ),
             (Acceptance::Accepted, Signature::Accepted(ANN.into())),
             (Acceptance::Rejected, Signature::Rejected(ANN.into())),
@@ -239,10 +240,7 @@ mod smime_mail {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             (read.trust.signature, kept(&bob_store)),
-            (
-                Signature::Unverified(ANN.into(), "the certificate is self-signed".into()),
-                Vec::new()
-            )
+            (Signature::Unverified(ANN.into(), Doubt::SelfSigned), Vec::new())
         );
     }
 
@@ -262,10 +260,7 @@ mod smime_mail {
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(
             (read.trust.signature, kept(&bob_store)),
-            (
-                Signature::Unverified(ANN.into(), "no trusted authority issued the certificate".into()),
-                Vec::new()
-            )
+            (Signature::Unverified(ANN.into(), Doubt::Untrusted), Vec::new())
         );
     }
 

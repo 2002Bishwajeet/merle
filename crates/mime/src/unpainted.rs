@@ -144,6 +144,112 @@ pub fn with_image_sources<'s>(html: &str, mut source: impl FnMut(usize) -> Optio
     })
 }
 
+/// `html` as [`sanitize_html`](crate::sanitize_html) writes it, with each `remote:N` it points at replaced by `urls[N]`:
+/// for a web view, which loads what it is shown, once the reader asked for remote content. Only `http` and `https`
+/// URLs are put back, without what could end the attribute or the `url()` they are in.
+pub fn with_remote_sources(html: &str, urls: &[String]) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let (mut tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        rest = after;
+        while let Some(at) = tag.find("remote:") {
+            let (before, found) = tag.split_at(at);
+            let number = &found["remote:".len()..];
+            let digits = number.len() - number.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            let points = before.ends_with(['"', '(']);
+            let url = number[..digits].parse::<usize>().ok().and_then(|n| urls.get(n));
+            out.push_str(before);
+            match url.filter(|url| points && is_web(url)) {
+                // Written without a scheme it takes the page's, and a message has none.
+                Some(url) if url.starts_with("//") => out.extend(["https:", &quoted(url)]),
+                Some(url) => out.push_str(&quoted(url)),
+                None => out.push_str(&found[..found.len() - number.len() + digits]),
+            }
+            tag = &number[digits..];
+        }
+        out.push_str(tag);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `html` as [`sanitize_html`](crate::sanitize_html) writes it, without the declarations measured by the height of the
+/// window: for a web view as tall as its page, which would grow with every one of them, without end.
+pub fn without_window_heights(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let (tag, after) = rest[start..].split_at(tag_len(&rest[start..]));
+        rest = after;
+        match attribute(tag, "style").filter(|style| by_window_height(style)) {
+            Some(style) => {
+                let mut kept = declarations(style);
+                kept.retain(|declaration| !by_window_height(declaration));
+                let written = |style: &str| format!(" style=\"{style}\"");
+                out.push_str(&tag.replacen(&written(style), &written(&kept.join(";")), 1));
+            }
+            None => out.push_str(tag),
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The declarations of `style`, still escaped as an attribute: the `;` that ends an `&quot;` is not between two.
+fn declarations(style: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (at, _) in style.match_indices(';') {
+        let entity = style[start..at].rsplit_once('&').map(|(_, name)| name);
+        if entity.is_some_and(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '#')) {
+            continue;
+        }
+        found.push(&style[start..at]);
+        start = at + 1;
+    }
+    found.push(&style[start..]);
+    found
+}
+
+/// Whether `css` has a length like `100vh`, `50.5dvh`, `1vmin` or `100cqh`, which is the window's outside a container.
+fn by_window_height(css: &str) -> bool {
+    let css = css.to_ascii_lowercase();
+    let is_length = |at: usize| {
+        let number = css[..at].trim_end_matches(['s', 'l', 'd']);
+        number.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+    };
+    ["vh", "vb", "vmin", "vmax", "cqh", "cqb", "cqmin", "cqmax"]
+        .iter()
+        .any(|unit| css.match_indices(unit).any(|(at, _)| is_length(at)))
+}
+
+fn is_web(url: &str) -> bool {
+    if url.starts_with("//") {
+        return true;
+    }
+    let scheme = url.split_once("://").map(|(scheme, _)| scheme);
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+}
+
+/// `url` for an attribute, and for an unquoted `url()` in one.
+fn quoted(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for c in url.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' | '\'' | '(' | ')' | '<' | '>' | '\\' | ';' => {
+                out.push_str(&format!("%{:02X}", u32::from(c)));
+            }
+            c if c.is_whitespace() || c.is_control() => out.push_str("%20"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The widest and tallest an image is still taken for a tracking pixel, in pixels.
 const PIXEL: f64 = 2.;
 
@@ -215,6 +321,46 @@ fn image_attributes<'h>(html: &'h str, name: &'h str) -> impl Iterator<Item = St
 mod tests {
     use super::*;
     use crate::{sanitize_agent_html, sanitize_html, written_text};
+
+    #[test]
+    fn remote_content_is_put_back_only_as_web_addresses_that_stay_where_they_are() {
+        let urls = [
+            "https://a.example/x?a=1&b=2",
+            "ftp://b.example/y",
+            "https://c.example/z');color:red\"x",
+        ];
+        let urls = urls.map(str::to_owned);
+        let html = "<img src=\"remote:0\"><img src=\"remote:1\"><img src=\"remote:9\">\
+                    <p style=\"background:url(remote:2)\">see \"remote:0\"</p>";
+        assert_eq!(
+            with_remote_sources(html, &urls),
+            "<img src=\"https://a.example/x?a=1&amp;b=2\"><img src=\"remote:1\"><img src=\"remote:9\">\
+             <p style=\"background:url(https://c.example/z%27%29%3Bcolor:red%22x)\">see \"remote:0\"</p>"
+        );
+    }
+
+    #[test]
+    fn an_image_address_without_a_scheme_gets_the_secure_one() {
+        let safe = sanitize_html("<p style=\"background:url(//cdn.example/a.png)\">a</p>", &[]);
+        let loaded = with_remote_sources(&safe.html, &safe.remote_resources);
+        assert!(loaded.contains("url(https://cdn.example/a.png)"), "{loaded}");
+    }
+
+    #[test]
+    fn nothing_is_measured_by_the_height_of_the_window() {
+        let html = "<div title=\"height:100vh style=\" style=\"color:red;min-height:100VH;height:calc(50.5dvh - 2px)\">\
+                    100vh</div><p style=\"height:9px;width:50vw\">vh</p>";
+        assert_eq!(
+            without_window_heights(html),
+            "<div title=\"height:100vh style=\" style=\"color:red\">100vh</div>\
+             <p style=\"height:9px;width:50vw\">vh</p>"
+        );
+        let quoted = "<p style=\"font:700 8vh/1 &quot;Arial&quot;;color:#fff;height:100cqh;background:url(a?b&amp;c)\">x</p>";
+        assert_eq!(
+            without_window_heights(quoted),
+            "<p style=\"color:#fff;background:url(a?b&amp;c)\">x</p>"
+        );
+    }
 
     #[test]
     fn a_caption_is_shown_above_its_table() {

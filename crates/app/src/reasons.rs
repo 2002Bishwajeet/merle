@@ -7,6 +7,7 @@ use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_render::NotUnsubscribed;
+use mail_service::trust::{Doubt, Undecryptable};
 use mail_service::{NotSent, Stopped, Unprotected, homebase};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
@@ -111,6 +112,32 @@ pub(crate) fn maybe_sent(subject: &str) -> SharedString {
     match subject {
         "" => text!("send.unconfirmed_unnamed"),
         _ => text!("send.unconfirmed", subject = subject),
+    }
+}
+
+impl Said for Undecryptable {
+    fn said(&self) -> String {
+        match self {
+            Self::NoKey => text!("trust.reason.no_key"),
+            Self::NoCertificate => text!("trust.reason.no_certificate"),
+            Self::TooLarge => text!("trust.reason.too_large"),
+            Self::Unsupported => text!("trust.reason.unsupported"),
+            Self::Damaged => text!("trust.reason.damaged"),
+        }
+        .into()
+    }
+}
+
+impl Said for Doubt {
+    fn said(&self) -> String {
+        match self {
+            Self::Expired => text!("trust.reason.expired"),
+            Self::SelfSigned => text!("trust.reason.self_signed"),
+            Self::Untrusted => text!("trust.reason.untrusted"),
+            Self::Revoked => text!("trust.reason.revoked"),
+            Self::Uncheckable => text!("trust.reason.uncheckable"),
+        }
+        .into()
     }
 }
 

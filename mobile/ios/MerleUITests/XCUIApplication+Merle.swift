@@ -1,0 +1,46 @@
+import XCTest
+
+extension XCUIApplication {
+    /// The app on a store of its own, empty or with `samples` made-up conversations.
+    static func merle(samples: Int = 0) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-store", UUID().uuidString, "-samples", String(samples), "-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
+        app.launch()
+        return app
+    }
+
+    func row(from name: String) -> XCUIElement {
+        buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+    }
+
+    func text(containing words: String) -> XCUIElement {
+        staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
+    func fill(_ field: XCUIElement, with text: String) {
+        XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
+        field.tap()
+        if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
+        }
+        field.typeText(text)
+    }
+}
+
+extension XCTestCase {
+    /// Apple's audit of the screen, each finding with the element it is about. It can't measure text over glass, and
+    /// takes text that wraps as it grows for clipped: contrast is docs/DESIGN.md's, and screenshots at the largest
+    /// size show what is cut off.
+    @MainActor func audit(_ app: XCUIApplication, except skipped: XCUIAccessibilityAuditType = []) throws {
+        let measurable = XCUIAccessibilityAuditType.all.subtracting([.contrast, .dynamicType, .textClipped]).subtracting(skipped)
+        try app.performAccessibilityAudit(for: measurable) { issue in
+            let element = issue.element
+            // The step mark only informs, and an address is as readable as its owner made it.
+            if issue.auditType == .hitRegion, element?.elementType == .other { return true }
+            if issue.auditType == .sufficientElementDescription, element?.label.contains("@") == true { return true }
+            let about = element.map { "\($0.elementType.rawValue) \"\($0.label)\" \($0.frame)" } ?? "no element"
+            XCTFail("\(issue.compactDescription): \(about)\n\(issue.detailedDescription)")
+            return true
+        }
+    }
+}

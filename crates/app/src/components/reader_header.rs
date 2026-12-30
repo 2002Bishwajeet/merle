@@ -9,159 +9,71 @@ use gpui_kit::{
     RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use mail_mime::ProtectedPart;
+use mail_service::trust::Tone;
+pub use mail_service::trust::{Signature, Trust};
 
 use super::Avatar;
+use crate::openpgp::origin_label;
+use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// The state of a message's OpenPGP signature.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum Signature {
-    #[default]
-    None,
-    /// Signed by the sender, named here, with the user's own key or one they verified.
-    Verified(SharedString),
-    /// Signed by the sender, named here, with a key the user accepted without verifying it.
-    Accepted(SharedString),
-    /// Signed by the sender, named here, with a key the user hasn't decided on, from where the
-    /// second names: an Autocrypt header or a lookup online, which anyone could have answered.
-    Undecided(SharedString, SharedString),
-    /// Signed by the sender, named here, with a key the user rejected.
-    Rejected(SharedString),
-    /// Signed, but no key is kept for the sender's address, named here, to check it with.
-    UnknownKey(SharedString),
-    /// Signed with the key of this other address, not the sender's.
-    OtherSigner(SharedString),
-    /// The signature does not match the message.
-    Bad,
-    /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
-    /// reason given: expired, revoked, self-signed or from an unknown authority.
-    Unverified(SharedString, SharedString),
-}
-
-/// What the reader shows about a message's protection (docs/DESIGN.md, "Trust is visible").
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Trust {
-    pub encrypted: bool,
-    pub signature: Signature,
-    /// Why an encrypted message couldn't be decrypted.
-    pub undecryptable: Option<SharedString>,
-    /// None of the user's keys opens it, and there is somewhere to get another from.
-    pub missing_key: bool,
-    /// The message has attachments its protection doesn't cover, beside an inline PGP block.
-    pub unprotected_attachments: bool,
-    /// The signature covers the Subject, through protected headers (RFC 9788) that match it.
-    pub subject_signed: bool,
-    /// A signed or encrypted part inside a message that isn't protected as a whole.
-    pub protected_part: Option<ProtectedPart>,
-}
-
-/// How a trust line reads at a glance: its glyph and colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    /// A signature that checks out with a key the user verified: an `ok` seal.
-    Ok,
-    /// Protected, but something about it isn't checked: a warning glyph in `mute`.
-    Unchecked,
-    /// A signature that failed or was made with a rejected key, or mail that can't be read: in
-    /// `error`.
-    Failed,
-}
-
-/// The line under the sender of encrypted or signed mail.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TrustLine {
-    pub text: SharedString,
-    pub tone: Tone,
-    /// The line offers Review key: the sender's key is kept but the user hasn't verified it.
-    pub review_key: bool,
-}
-
-impl Trust {
-    /// The trust line, or `None` for plain mail, which shows none: a line that is always there
-    /// teaches people to ignore it.
-    pub fn line(&self) -> Option<TrustLine> {
-        let plain = !self.encrypted
-            && self.signature == Signature::None
-            && self.undecryptable.is_none()
-            && self.protected_part.is_none();
-        (!plain).then(|| TrustLine {
-            text: self.summary(),
-            tone: self.tone(),
-            review_key: matches!(self.signature, Signature::Accepted(_) | Signature::Undecided(..)),
-        })
+/// [`Trust::summary`] in the language in use.
+fn summary(trust: &Trust) -> SharedString {
+    if let Some(reason) = trust.undecryptable {
+        return text!("trust.cant_decrypt", reason = said(reason));
     }
-
-    /// The plain-language trust line: "Encrypted · Signed by Alice".
-    pub fn summary(&self) -> SharedString {
-        if let Some(reason) = &self.undecryptable {
-            return text!("trust.cant_decrypt", reason = reason);
+    let signature = match &trust.signature {
+        Signature::None if trust.encrypted => Some(text!("trust.not_signed")),
+        Signature::None => None,
+        Signature::Verified(signer) => Some(text!("trust.signed_by", signer = signer)),
+        Signature::Accepted(signer) => Some(text!("trust.key_not_verified", signer = signer)),
+        Signature::Undecided(signer, origin) => Some(text!(
+            "trust.key_offered",
+            signer = signer,
+            origin = origin_label(*origin)
+        )),
+        Signature::Rejected(signer) => Some(text!("trust.key_rejected", signer = signer)),
+        Signature::UnknownKey(address) => Some(text!("trust.no_key", address = address)),
+        Signature::OtherSigner(address) => Some(text!("trust.other_signer", address = address)),
+        Signature::Bad => Some(text!("trust.bad")),
+        Signature::Unverified(signer, doubt) => {
+            Some(text!("trust.unverified", signer = signer, reason = said(*doubt)))
         }
-        let signature = match &self.signature {
-            Signature::None if self.encrypted => Some(text!("trust.not_signed")),
-            Signature::None => None,
-            Signature::Verified(signer) => Some(text!("trust.signed_by", signer = signer)),
-            Signature::Accepted(signer) => Some(text!("trust.key_not_verified", signer = signer)),
-            Signature::Undecided(signer, origin) => {
-                Some(text!("trust.key_offered", signer = signer, origin = origin))
-            }
-            Signature::Rejected(signer) => Some(text!("trust.key_rejected", signer = signer)),
-            Signature::UnknownKey(address) => Some(text!("trust.no_key", address = address)),
-            Signature::OtherSigner(address) => Some(text!("trust.other_signer", address = address)),
-            Signature::Bad => Some(text!("trust.bad")),
-            Signature::Unverified(signer, reason) => {
-                Some(text!("trust.unverified", signer = signer, reason = reason))
-            }
-        };
-        let subject = !self.subject_signed && !matches!(self.signature, Signature::None | Signature::Bad);
-        let part = match self.protected_part {
-            None => None,
-            Some(ProtectedPart::Signed) => Some(text!("trust.signed_part")),
-            Some(ProtectedPart::Encrypted) => Some(text!("trust.encrypted_part")),
-        };
-        let pieces: Vec<SharedString> = [
-            self.encrypted.then(|| text!("trust.encrypted")),
-            signature,
-            subject.then(|| text!("trust.subject_not_signed")),
-            self.unprotected_attachments
-                .then(|| text!("trust.attachments_not_protected")),
-            part,
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        pieces.join(" · ").into()
-    }
+    };
+    let subject = !trust.subject_signed && !matches!(trust.signature, Signature::None | Signature::Bad);
+    let part = trust.protected_part.map(|part| match part {
+        ProtectedPart::Signed => text!("trust.signed_part"),
+        ProtectedPart::Encrypted => text!("trust.encrypted_part"),
+    });
+    let pieces: Vec<SharedString> = [
+        trust.encrypted.then(|| text!("trust.encrypted")),
+        signature,
+        subject.then(|| text!("trust.subject_not_signed")),
+        trust
+            .unprotected_attachments
+            .then(|| text!("trust.attachments_not_protected")),
+        part,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    pieces.join(" · ").into()
+}
 
-    fn tone(&self) -> Tone {
-        match &self.signature {
-            _ if self.undecryptable.is_some() => Tone::Failed,
-            Signature::Bad | Signature::Rejected(_) => Tone::Failed,
-            Signature::Verified(_)
-                if self.protected_part.is_none() && !self.unprotected_attachments && self.subject_signed =>
-            {
-                Tone::Ok
-            }
-            _ => Tone::Unchecked,
-        }
+fn icon(tone: Tone) -> IconName {
+    match tone {
+        Tone::Ok => IconName::BadgeCheck,
+        Tone::Unchecked => IconName::TriangleAlert,
+        Tone::Failed => IconName::ShieldAlert,
     }
 }
 
-impl Tone {
-    fn icon(self) -> IconName {
-        match self {
-            Tone::Ok => IconName::BadgeCheck,
-            Tone::Unchecked => IconName::TriangleAlert,
-            Tone::Failed => IconName::ShieldAlert,
-        }
-    }
-
-    /// The glyph's colour, and the text's.
-    fn colors(self, theme: &Theme) -> (Hsla, Hsla) {
-        match self {
-            Tone::Ok => (theme.success, theme.success),
-            Tone::Unchecked => (theme.muted_foreground, theme.muted_foreground),
-            Tone::Failed => (theme.danger, theme.danger),
-        }
+/// The glyph's colour, and the text's.
+fn colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla) {
+    match tone {
+        Tone::Ok => (theme.success, theme.success),
+        Tone::Unchecked => (theme.muted_foreground, theme.muted_foreground),
+        Tone::Failed => (theme.danger, theme.danger),
     }
 }
 
@@ -279,7 +191,10 @@ impl RenderOnce for ReaderHeader {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
-        let line = self.trust.as_ref().and_then(Trust::line);
+        let line = self
+            .trust
+            .as_ref()
+            .and_then(|trust| Some((trust.line()?, summary(trust))));
         let subject = h_flex()
             .items_start()
             .gap(space.md)
@@ -357,8 +272,8 @@ impl RenderOnce for ReaderHeader {
                 .label(label)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let trust_line = line.map(|line| {
-            let (glyph, text) = line.tone.colors(theme);
+        let trust_line = line.map(|(line, words)| {
+            let (glyph, text) = colors(line.tone, theme);
             h_flex()
                 .id("trust-line")
                 .test_support()
@@ -374,9 +289,9 @@ impl RenderOnce for ReaderHeader {
                         .h(TextRole::Chrome.line_height())
                         .flex_shrink_0()
                         .text_color(glyph)
-                        .child(Icon::new(line.tone.icon()).small()),
+                        .child(Icon::new(icon(line.tone)).small()),
                 )
-                .child(div().min_w_0().child(line.text.clone()).test_text(line.text))
+                .child(div().min_w_0().child(words.clone()).test_text(words))
                 .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
                     line.child(
                         Button::new("review-key")
@@ -440,126 +355,72 @@ impl RenderOnce for ReaderHeader {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use engine::KeyOrigin;
+    use mail_service::trust::{Doubt, Undecryptable};
 
-    fn trust(encrypted: bool, signature: Signature) -> Trust {
-        Trust {
-            encrypted,
+    use super::*;
+    use crate::texts::tests::in_the_test_language;
+
+    #[test]
+    fn the_trust_line_is_the_shared_one_in_english_and_every_part_of_it_is_translated() {
+        let who = || "ann@example.org".to_owned();
+        let signed = |signature| Trust {
             signature,
             subject_signed: true,
             ..Trust::default()
-        }
-    }
-
-    #[test]
-    fn the_trust_line_says_what_is_protected_and_warns_about_what_is_not() {
-        assert_eq!(Trust::default().line(), None, "plain mail has no line");
-        let alice = || "Alice".into();
-        let verified = |encrypted| trust(encrypted, Signature::Verified(alice()));
-        let nested = |part| Trust {
+        };
+        let unreadable = |reason| Trust {
+            undecryptable: Some(reason),
+            ..Trust::default()
+        };
+        let part = |part| Trust {
             protected_part: Some(part),
             ..Trust::default()
         };
-        let cases = [
-            (verified(true), "Encrypted · Signed by Alice", Tone::Ok, false),
-            (
-                trust(true, Signature::None),
-                "Encrypted · Not signed",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                trust(true, Signature::Bad),
-                "Encrypted · Signature failed: it doesn't match the message",
-                Tone::Failed,
-                false,
-            ),
-            (
-                trust(false, Signature::Rejected(alice())),
-                "Signed by Alice with a key you rejected",
-                Tone::Failed,
-                false,
-            ),
-            (
-                trust(false, Signature::Accepted(alice())),
-                "Signed by Alice · Key not verified",
-                Tone::Unchecked,
-                true,
-            ),
-            (
-                trust(false, Signature::Undecided(alice(), "Autocrypt".into())),
-                "Signed by Alice · Key not verified, offered by Autocrypt",
-                Tone::Unchecked,
-                true,
-            ),
-            (
-                trust(false, Signature::UnknownKey("bob@example.org".into())),
-                "Signed · No key for bob@example.org to check it",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                trust(false, Signature::OtherSigner("eve@example.org".into())),
-                "Signed by eve@example.org, not the sender",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                trust(
-                    true,
-                    Signature::Unverified("Carol".into(), "the certificate has expired".into()),
-                ),
-                "Encrypted · Signed by Carol · Not verified: the certificate has expired",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                Trust {
-                    encrypted: true,
-                    undecryptable: Some("none of your keys opens it".into()),
-                    ..Trust::default()
-                },
-                "Encrypted · Can't decrypt: none of your keys opens it",
-                Tone::Failed,
-                false,
-            ),
-            (
-                Trust {
-                    subject_signed: false,
-                    ..verified(false)
-                },
-                "Signed by Alice · Subject not signed",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                Trust {
-                    unprotected_attachments: true,
-                    ..verified(false)
-                },
-                "Signed by Alice · Attachments not protected",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                nested(ProtectedPart::Signed),
-                "Contains a signed part, not checked",
-                Tone::Unchecked,
-                false,
-            ),
-            (
-                nested(ProtectedPart::Encrypted),
-                "Contains an encrypted part, not opened",
-                Tone::Unchecked,
-                false,
-            ),
-        ];
-        for (trust, text, tone, review_key) in cases {
-            let line = trust.line().expect("a trust line");
-            assert_eq!(
-                (line.text.as_ref(), line.tone, line.review_key),
-                (text, tone, review_key)
-            );
+        let lines: Vec<(Trust, String)> = [
+            Trust {
+                encrypted: true,
+                ..Trust::default()
+            },
+            Trust {
+                subject_signed: false,
+                unprotected_attachments: true,
+                ..signed(Signature::Verified(who()))
+            },
+            signed(Signature::Accepted(who())),
+            signed(Signature::Undecided(who(), KeyOrigin::Autocrypt)),
+            signed(Signature::Undecided(who(), KeyOrigin::Wkd)),
+            signed(Signature::Undecided(who(), KeyOrigin::Keyserver)),
+            signed(Signature::Rejected(who())),
+            signed(Signature::UnknownKey(who())),
+            signed(Signature::OtherSigner(who())),
+            signed(Signature::Bad),
+            signed(Signature::Unverified(who(), Doubt::Expired)),
+            signed(Signature::Unverified(who(), Doubt::SelfSigned)),
+            signed(Signature::Unverified(who(), Doubt::Untrusted)),
+            signed(Signature::Unverified(who(), Doubt::Revoked)),
+            signed(Signature::Unverified(who(), Doubt::Uncheckable)),
+            unreadable(Undecryptable::NoKey),
+            unreadable(Undecryptable::NoCertificate),
+            unreadable(Undecryptable::TooLarge),
+            unreadable(Undecryptable::Unsupported),
+            unreadable(Undecryptable::Damaged),
+            part(ProtectedPart::Signed),
+            part(ProtectedPart::Encrypted),
+        ]
+        .map(|trust| {
+            let english = trust.summary();
+            (trust, english)
+        })
+        .into();
+        for (trust, english) in &lines {
+            assert_eq!(summary(trust).as_ref(), english);
+        }
+        in_the_test_language();
+        for (trust, english) in &lines {
+            for piece in summary(trust).split(" · ") {
+                assert!(!english.split(" · ").any(|told| told == piece), "{piece}");
+            }
         }
     }
 }
