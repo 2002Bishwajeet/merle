@@ -21,6 +21,7 @@ pub mod desktop;
 pub mod diagnostics;
 #[cfg(any(test, feature = "driver"))]
 pub mod driver;
+mod editor;
 #[cfg(any(test, feature = "driver"))]
 mod fake_homebase;
 #[cfg(test)]
@@ -36,7 +37,6 @@ mod inbox_tabs;
 mod keys;
 mod later;
 pub mod mail;
-mod markup;
 mod meeting;
 pub mod memory;
 mod menu;

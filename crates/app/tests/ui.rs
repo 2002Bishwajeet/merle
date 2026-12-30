@@ -414,7 +414,7 @@ async fn ctrl_enter_sends_the_draft(cx: &mut TestAppContext) {
             inbox.compose().is_some(),
             queued
                 .into_iter()
-                .map(|draft| draft.text.trim().to_owned())
+                .map(|draft| draft.text.as_str().trim().to_owned())
                 .collect::<Vec<_>>(),
         )
     });
@@ -787,7 +787,7 @@ async fn opening_a_message_keeps_the_new_one_beside_it_and_closes_an_answer(cx: 
         (
             inbox.compose().is_some(),
             kept(None).map(|draft| draft.to[0].email.clone()),
-            kept(Some((answered, Answer::Reply))).map(|draft| draft.text.trim().to_owned()),
+            kept(Some((answered, Answer::Reply))).map(|draft| draft.text.as_str().trim().to_owned()),
         )
     });
     assert_eq!(

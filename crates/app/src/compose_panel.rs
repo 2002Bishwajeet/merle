@@ -263,7 +263,7 @@ mod tests {
         }
 
         fn text(&self, cx: &mut TestAppContext) -> Option<String> {
-            self.draft(cx).map(|draft| draft.text)
+            self.draft(cx).map(|draft| draft.text.as_str().to_owned())
         }
 
         fn shown(&self, cx: &mut TestAppContext) -> Option<MessageId> {
@@ -424,7 +424,7 @@ mod tests {
                 let mail = opened.inbox.read(cx).mail().read(cx);
                 mail.store().draft(written.id).unwrap()
             });
-            assert_eq!(kept.map(|draft| draft.text).as_deref(), Some("See you at nine"));
+            assert_eq!(kept.map(|draft| draft.text), Some("See you at nine".into()));
         }
     }
 

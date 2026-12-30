@@ -501,7 +501,9 @@ pub(crate) fn in_json(command: &str) -> Option<String> {
 }
 
 fn linked(store: &Store, call: &AgentCall) -> Option<String> {
-    let kept = call.draft.and_then(|draft| store.draft(draft).ok().flatten());
+    let kept = call
+        .draft
+        .and_then(|draft| store.draft_without_images(draft).ok().flatten());
     let subject = kept
         .as_ref()
         .map(|kept| plain_line(&format::subject(Some(&kept.subject)), LINE_SHOWN));
@@ -578,7 +580,7 @@ pub(crate) fn ask_for_demo_send_quoting(store: &mut Store, quoted_html: &str) ->
             email: "ada@example.org".into(),
         }],
         subject: "Notes from Tuesday".into(),
-        text: mail_mime::markdown_to_text(DEMO_NOTES),
+        text: mail_mime::markdown_to_text(DEMO_NOTES).into(),
         written_html: mail_mime::sanitize_agent_html(&mail_mime::markdown_to_html(DEMO_NOTES)),
         quoted_html: quoted_html.into(),
         ..LocalDraft::new(0, account.id, account.identities.default_identity().address())

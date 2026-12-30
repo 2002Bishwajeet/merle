@@ -38,7 +38,8 @@ pub(crate) const SIGN: &str = command!("shift-s");
 pub(crate) const PLAIN_TEXT: &str = command!("shift-p");
 pub(crate) const BOLD: &str = command!("b");
 pub(crate) const ITALIC: &str = command!("i");
-pub(crate) const LINK: &str = command!("k");
+/// Not the plain K of other editors, which opens the palette from the text too.
+pub(crate) const LINK: &str = command!("shift-k");
 pub(crate) const BULLETS: &str = command!("shift-8");
 pub(crate) const NUMBERS: &str = command!("shift-7");
 

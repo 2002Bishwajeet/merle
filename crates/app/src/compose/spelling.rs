@@ -3,15 +3,15 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::input::{InputBaseState, TextareaExtras};
+use engine::document::Block;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputModeKind, TextDecoration, default_context_menu};
+use gpui_kit::component::input::{TextDecoration, default_context_menu};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem, ShowContextMenu};
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    Action, App, Context, Entity, Focusable as _, HighlightStyle, IntoElement, Pixels, Point, SharedString,
-    Window,
+    Action, App, Context, Focusable as _, HighlightStyle, IntoElement, MouseDownEvent, Pixels, Point,
+    SharedString, Window,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -76,59 +76,13 @@ pub(super) struct AddToDictionary(SharedString);
 #[action(namespace = compose, no_json)]
 pub(super) struct IgnoreWord(SharedString);
 
-/// Underlines `misspelt` in `state`.
-fn underline<M: InputModeKind<Extras = TextareaExtras>>(
-    state: &Entity<InputBaseState<M>>,
-    misspelt: Vec<Range<usize>>,
-    cx: &mut App,
-) {
-    let style = HighlightStyle {
-        underline: Some(theme::misspelt(cx.theme())),
-        ..HighlightStyle::default()
-    };
-    let decorations = misspelt
-        .into_iter()
-        .map(|range| TextDecoration::new(range, style))
-        .collect();
-    state.update(cx, |state, cx| state.set_decorations(decorations, cx));
-}
-
-/// Where a word being typed in `state` ends, if the user is typing there: at the caret, or before an
+/// Where a word being typed in `text` ends, with the caret and nothing selected at `at`: there, or before an
 /// apostrophe that may go on to a contraction.
-fn typed_to<M: InputModeKind>(state: &Entity<InputBaseState<M>>, window: &Window, cx: &App) -> Option<usize> {
-    let typing = state.focus_handle(cx).is_focused(window);
-    let state = state.read(cx);
-    if !typing || !state.selected_range().is_empty() {
-        return None;
-    }
-    let caret = state.cursor();
-    let before = state.text().chars_at(caret).prev();
+fn typed_to(text: &str, at: Range<usize>) -> Option<usize> {
+    let caret = at.is_empty().then_some(at.end)?;
+    let before = text[..caret].chars().next_back();
     let apostrophe = before.filter(|char| matches!(char, '\'' | '\u{2019}'));
     Some(caret - apostrophe.map_or(0, char::len_utf8))
-}
-
-/// Puts `with` in place of `range` of `state`, which undo takes back at once.
-fn put<M: InputModeKind>(
-    state: &Entity<InputBaseState<M>>,
-    range: Range<usize>,
-    with: SharedString,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    state.update(cx, |state, cx| {
-        state.set_selected_range(range, cx);
-        state.replace(with, window, cx);
-        state.focus(window, cx);
-    });
-}
-
-/// Where a menu opened with the keyboard goes: under the caret.
-fn under_caret<M: InputModeKind>(state: &InputBaseState<M>) -> Point<Pixels> {
-    let caret = state.cursor();
-    state
-        .range_to_bounds(&(caret..caret))
-        .unwrap_or_else(|| state.input_bounds())
-        .bottom_left()
 }
 
 impl Compose {
@@ -151,12 +105,29 @@ impl Compose {
             let words = misspelt[field as usize].iter();
             words
                 .filter(|word| !self.is_typed(field, word))
+                .filter(|word| field == TextField::Subject || !self.is_quoted(word, cx))
                 .cloned()
                 .collect()
         });
-        underline(&self.subject, subject, cx);
-        underline(&self.body, body, cx);
+        let style = HighlightStyle {
+            underline: Some(theme::misspelt(cx.theme())),
+            ..HighlightStyle::default()
+        };
+        let subject: Vec<Range<usize>> = subject;
+        let subject = subject
+            .into_iter()
+            .map(|range| TextDecoration::new(range, style))
+            .collect();
+        self.subject
+            .update(cx, |field, cx| field.set_decorations(subject, cx));
+        self.body.update(cx, |field, cx| field.set_misspelt(body, cx));
         cx.notify();
+    }
+
+    /// Whether `word` of the text is in a quoted line, which isn't the user's to correct.
+    fn is_quoted(&self, word: &Range<usize>, cx: &App) -> bool {
+        let text = self.body.read(cx).document();
+        word.end <= text.as_str().len() && text.block_over(word) == Some(Block::Quote)
     }
 
     fn is_typed(&self, field: TextField, word: &Range<usize>) -> bool {
@@ -166,8 +137,14 @@ impl Compose {
     }
 
     fn typing_at(&self, window: &Window, cx: &App) -> Option<(TextField, usize)> {
-        let subject = typed_to(&self.subject, window, cx).map(|at| (TextField::Subject, at));
-        subject.or_else(|| typed_to(&self.body, window, cx).map(|at| (TextField::Body, at)))
+        let (field, at) = if self.subject.focus_handle(cx).is_focused(window) {
+            (TextField::Subject, self.subject.read(cx).selected_range())
+        } else if self.body.focus_handle(cx).is_focused(window) {
+            (TextField::Body, self.body.read(cx).selected_range())
+        } else {
+            return None;
+        };
+        typed_to(&self.text_of(field, cx), at).map(|at| (field, at))
     }
 
     /// Takes in an edit of the subject or the text.
@@ -207,20 +184,22 @@ impl Compose {
         }
     }
 
-    /// The menu of a right click in `field`, on the word under it.
-    pub(super) fn text_menu(
-        field: TextField,
+    /// The menu of a right click in the text, on the word under it.
+    pub(super) fn body_menu(&mut self, click: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let offset = self.body.read(cx).offset_at(click.position);
+        self.open_text_menu(TextField::Body, offset, click.position, window, cx);
+    }
+
+    /// The same menu in the subject.
+    pub(super) fn subject_menu(
         cx: &Context<Self>,
     ) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
         let this = cx.weak_entity();
         move |menu, window, cx| {
             let position = window.mouse_position();
             this.update(cx, |this, cx| {
-                let offset = match field {
-                    TextField::Subject => this.subject.read(cx).context_menu_offset(),
-                    TextField::Body => this.body.read(cx).context_menu_offset(),
-                };
-                this.open_text_menu(field, offset.unwrap_or_default(), position, window, cx);
+                let offset = this.subject.read(cx).context_menu_offset().unwrap_or_default();
+                this.open_text_menu(TextField::Subject, offset, position, window, cx);
             })
             .ok();
             // Without items it doesn't show: the one opened here takes its place.
@@ -237,10 +216,13 @@ impl Compose {
     ) {
         let (field, offset, position) = if self.subject.focus_handle(cx).is_focused(window) {
             let subject = self.subject.read(cx);
-            (TextField::Subject, subject.cursor(), under_caret(subject))
+            let caret = subject.range_to_bounds(&(subject.cursor()..subject.cursor()));
+            let caret = caret.unwrap_or_else(|| subject.input_bounds());
+            (TextField::Subject, subject.cursor(), caret.bottom_left())
         } else if self.body.focus_handle(cx).is_focused(window) {
             let body = self.body.read(cx);
-            (TextField::Body, body.cursor(), under_caret(body))
+            let caret = body.caret_bounds().unwrap_or_default();
+            (TextField::Body, body.cursor(), caret.bottom_left())
         } else {
             cx.propagate();
             return;
@@ -317,8 +299,15 @@ impl Compose {
             return;
         }
         match field {
-            TextField::Subject => put(&self.subject, range, with, window, cx),
-            TextField::Body => put(&self.body, range, with, window, cx),
+            TextField::Subject => self.subject.update(cx, |subject, cx| {
+                subject.set_selected_range(range, cx);
+                subject.replace(with, window, cx);
+                subject.focus(window, cx);
+            }),
+            TextField::Body => self.body.update(cx, |body, cx| {
+                body.correct(range, &with, cx);
+                body.focus(window, cx);
+            }),
         }
         self.changed(cx);
     }
@@ -384,7 +373,7 @@ mod tests {
 
     use engine::{LocalDraft, SpellCheck};
     use gpui_kit::test::{ClickOptions, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, AppContext as _, MouseButton, Role, TestAppContext, point};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, MouseButton, Role, TestAppContext, point};
 
     use super::super::tests::{draft, opened, press, written, written_text};
     use super::*;
@@ -407,19 +396,16 @@ mod tests {
 
     /// The words underlined in the subject and in the text.
     fn underlined(compose: &Entity<Compose>, cx: &mut TestAppContext) -> [Vec<String>; 2] {
-        fn words<M: InputModeKind<Extras = TextareaExtras>>(field: &InputBaseState<M>) -> Vec<String> {
-            let value = field.value();
-            let found = field.decorations().iter();
-            found
-                .map(|word| {
-                    assert!(word.style.underline.is_some_and(|line| line.wavy));
-                    value[word.range.clone()].to_owned()
-                })
-                .collect()
-        }
         cx.update(|cx| {
             let compose = compose.read(cx);
-            [words(compose.subject.read(cx)), words(compose.body.read(cx))]
+            let (subject, body) = (compose.subject.read(cx), compose.body.read(cx));
+            let in_subject = subject.decorations().iter().map(|word| {
+                assert!(word.style.underline.is_some_and(|line| line.wavy));
+                subject.value()[word.range.clone()].to_owned()
+            });
+            let in_body = body.misspelt().iter();
+            let in_body = in_body.map(|word| body.value()[word.clone()].to_owned());
+            [in_subject.collect(), in_body.collect()]
         })
     }
 
@@ -566,9 +552,10 @@ mod tests {
         let click = |word: Range<usize>, cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
                 window.render_frame(cx);
-                let word = compose.read(cx).body.read(cx).range_to_bounds(&word).unwrap();
+                let body = compose.read(cx).body.read(cx);
+                let [start, end] = [word.start, word.end].map(|at| body.bounds_at(at).unwrap());
                 let field = window.find("compose-body").bounds();
-                let middle = word.origin + point(word.size.width / 2., word.size.height / 2.);
+                let middle = point(start.left() + (end.left() - start.left()) / 2., start.center().y);
                 let options = ClickOptions::new()
                     .with_button(MouseButton::Right)
                     .with_offset(middle - field.origin);

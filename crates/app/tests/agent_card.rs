@@ -87,7 +87,7 @@ fn notes(account: AccountId, from: Address, text: String) -> LocalDraft {
     LocalDraft {
         to: vec![address("grace@example.org")],
         subject: "Notes".into(),
-        text,
+        text: text.into(),
         plain: true,
         ..LocalDraft::new(0, account, from)
     }

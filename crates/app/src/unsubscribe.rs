@@ -127,7 +127,7 @@ fn send(
         email: to,
     }];
     draft.subject = subject;
-    draft.text = body;
+    draft.text = body.into();
     let draft = compose::local_draft(mail.new_draft_id(), key.account, None, draft);
     mail.send(draft, cx).map(drop)
 }

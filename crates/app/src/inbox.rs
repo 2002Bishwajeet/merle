@@ -2737,7 +2737,7 @@ impl Inbox {
             Undoable::Send(draft) | Undoable::Scheduled(draft) => {
                 match self.mail.update(cx, |mail, cx| mail.unsend(draft, cx)) {
                     Ok(Some(draft)) => {
-                        self.open_compose(draft, window, cx);
+                        self.open_kept(draft, window, cx);
                         Ok(())
                     }
                     Ok(None) => Err("the message is already on its way".into()),
@@ -3629,9 +3629,9 @@ impl Inbox {
         if !self.leave_compose(window, cx) {
             return;
         }
-        let latest = self.mail.read(cx).store().draft(id).ok().flatten();
-        match latest.filter(|draft| !draft.sending) {
-            Some(draft) => self.open_compose(draft, window, cx),
+        let latest = self.mail.read(cx).store().draft_without_images(id);
+        match latest.ok().flatten().filter(|draft| !draft.sending) {
+            Some(draft) => self.open_kept(draft, window, cx),
             None => self.refresh(window, cx),
         }
     }
@@ -3649,7 +3649,7 @@ impl Inbox {
             Ok(Some(draft)) => {
                 self.forget_undo(window, cx);
                 self.refresh(window, cx);
-                self.open_compose(draft, window, cx);
+                self.open_kept(draft, window, cx);
                 window.push_notification("It won't be sent until you send or schedule it again.", cx);
             }
             Ok(None) => self.already_on_its_way(window, cx),
@@ -3852,7 +3852,7 @@ impl Inbox {
         }
         let mail = self.mail.read(cx);
         if let Some(draft) = mail.draft_for(account, Some((message, answer))) {
-            self.open_compose(draft, window, cx);
+            self.open_kept(draft, window, cx);
             return;
         }
         let Some(state) = mail.accounts().iter().find(|state| state.account.id == account) else {
@@ -3927,7 +3927,7 @@ impl Inbox {
         // Closing the pane may have just kept newer typing in this very draft.
         let copy = match mail.in_drafts(key).unwrap_or(copy) {
             InDrafts::Kept(draft) => {
-                self.open_compose(*draft, window, cx);
+                self.open_kept(*draft, window, cx);
                 return;
             }
             InDrafts::Elsewhere(copy) => copy,
@@ -4067,7 +4067,29 @@ impl Inbox {
         }
     }
 
-    fn open_compose(&mut self, draft: engine::LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens `draft`, read from the store without its images, once those are read off the UI thread. It never opens
+    /// without them: keeping it would then drop them.
+    fn open_kept(&mut self, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(images) = self.mail.read(cx).draft_images(draft.id, cx) else {
+            self.open_compose(draft, window, cx);
+            return;
+        };
+        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+            let images = images.await;
+            this.update_in(cx, |this, window, cx| {
+                this.opening = None;
+                match images {
+                    Ok(inline) => this.open_compose(LocalDraft { inline, ..draft }, window, cx),
+                    Err(error) => {
+                        window.push_notification(format!("The draft can't be opened: {error}"), cx);
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn open_compose(&mut self, draft: LocalDraft, window: &mut Window, cx: &mut Context<Self>) {
         if !self.leave_compose(window, cx) {
             return;
         }
@@ -5388,7 +5410,11 @@ impl Inbox {
                             ),
                     )
             }))
-            .child(div().text_role(TextRole::Reader).child(draft.text.clone()))
+            .child(
+                div()
+                    .text_role(TextRole::Reader)
+                    .child(mail_mime::document_to_text(&draft.text)),
+            )
             .test_support()
             .into_any_element()
     }
@@ -7541,7 +7567,7 @@ pub(crate) mod tests {
                 draft.map(|draft| draft.text),
             )
         });
-        assert_eq!(read, (false, Some(send), Some("Kept".to_owned())));
+        assert_eq!(read, (false, Some(send), Some("Kept".into())));
     }
 
     #[gpui_kit::test]
@@ -7737,6 +7763,21 @@ pub(crate) mod tests {
             (first.id, true, vec![]),
             "Compose leaves a draft reopened from Drafts too"
         );
+    }
+
+    #[gpui_kit::test]
+    async fn the_palette_opens_from_the_body_of_a_message(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 1).await;
+        compose_new(&demo, cx);
+        click(&demo, cx, "compose-body");
+        type_in(&demo, cx, "Hello");
+        demo.press(cx, keys::PALETTE);
+        // What is typed now goes to the palette's field.
+        type_in(&demo, cx, "settings");
+        let open = cx
+            .update_window(demo.window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert_eq!((open, composed(&demo, cx).text), (true, "Hello".into()));
     }
 
     #[gpui_kit::test]
@@ -10839,7 +10880,7 @@ pub(crate) mod tests {
             let resumed = compose.read(cx).draft(cx);
             Some((resumed.id, resumed.text))
         });
-        assert_eq!(opened, Some((41, "Make it one o'clock.".to_owned())));
+        assert_eq!(opened, Some((41, "Make it one o'clock.".into())));
     }
 
     #[gpui_kit::test]
