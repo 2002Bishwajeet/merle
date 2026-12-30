@@ -173,6 +173,17 @@ mod tests {
     }
 
     #[test]
+    fn mail_the_server_could_not_find_again_says_its_move_cannot_be_undone() {
+        let raw = "From: Ada <ada@example.org>\r\nTo: bea@example.org\r\nSubject: Boat\r\n\r\nSunday?\r\n";
+        for (mail, can_undo) in [(letter(), true), (received(raw), false)] {
+            let archived = mail.store.archive(mail.inbox, mail.thread).unwrap();
+            assert_eq!(archived.can_undo(), can_undo);
+            replay(&mail);
+            assert_eq!(mail.store.undo(&archived).is_ok(), can_undo);
+        }
+    }
+
+    #[test]
     fn a_snoozed_conversation_leaves_the_list_and_undo_brings_it_back_as_it_was() {
         let mail = letter();
         let until = SystemTime::now() + HOUR;

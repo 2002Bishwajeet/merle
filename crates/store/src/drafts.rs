@@ -290,7 +290,10 @@ impl Store {
 
     /// Takes `draft` back from being sent, unless the sender has it. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
-        unsend(&self.conn, draft)
+        let tx = self.write()?;
+        let taken_back = unsend(&tx, draft)?;
+        tx.commit()?;
+        Ok(taken_back)
     }
 
     /// Gives `draft`, handed over before, another time to be sent at, or none to send it as soon as the

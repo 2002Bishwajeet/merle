@@ -260,19 +260,19 @@ impl MailStore {
 
     /// Goes on with the message being written that has this `id`. One that waits to be sent is taken back first.
     pub fn open_draft(self: Arc<Self>, id: u64) -> Result<Arc<Writing>, MailError> {
-        let (draft, taken_back) = {
-            let mut store = self.lock();
-            let sending = store.draft(id)?.ok_or(MailError::Gone)?.sending;
+        let (mut draft, scheduled) = {
+            let store = self.lock();
+            let draft = store.draft(id)?.ok_or(MailError::Gone)?;
             let mut scheduled = store.scheduled_drafts()?.into_iter();
-            let scheduled = scheduled.find(|(draft, _)| draft.id == id);
-            if sending && !store.unsend(id)? {
-                return Err(MailError::BeingSent);
-            }
-            let taken_back = scheduled.map(|(_, departure)| departure.into());
-            (store.draft(id)?.ok_or(MailError::Gone)?, taken_back)
+            (draft, scheduled.find(|(draft, _)| draft.id == id))
         };
-        let writing = self.writing(draft, true)?;
-        writing.lock().taken_back = taken_back;
+        let sending = std::mem::take(&mut draft.sending);
+        let writing = self.clone().writing(draft, true)?;
+        // Last, so that it still goes out if it can't be shown.
+        if sending && !self.lock().unsend(id)? {
+            return Err(MailError::BeingSent);
+        }
+        writing.lock().taken_back = scheduled.map(|(_, departure)| departure.into());
         Ok(writing)
     }
 

@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, Action, Category, Flags, MailboxId, MailboxRole, MessageId, Messages, StoreMode, ThreadId,
-    Undo,
+    AccountId, Action, Category, Flags, MailboxId, MailboxRole, MessageId, Messages, Reverse, StoreMode,
+    ThreadId, Undo,
 };
 use mail_store::{DeletedTab, FormerCategory, Store};
 
 use crate::filing::{away, cannot};
 use crate::reader::copies_of;
+use crate::session::save_back_from_trash;
 use crate::tabs::category;
 use crate::{MailError, MailStore, place_of};
 
@@ -60,9 +61,13 @@ pub struct Undoable(pub(crate) Vec<Change>);
 #[uniffi::export]
 impl Undoable {
     /// Whether to offer Undo: not for mail archived or deleted in an account that has no such folder yet, as it is
-    /// gone from this phone until the server has made one.
+    /// gone from this phone until the server has made one, nor for mail that couldn't be found again on the server.
     pub fn can_undo(&self) -> bool {
-        !self.0.iter().any(|change| matches!(change, Change::ForGood))
+        !self.0.iter().any(|change| match change {
+            Change::Queued(undo) => undo.reverse == Reverse::Impossible,
+            Change::ForGood => true,
+            Change::Snoozed { .. } | Change::Filed(_) | Change::TabDeleted(_) => false,
+        })
     }
 }
 
@@ -114,6 +119,8 @@ impl MailStore {
         if steps.is_empty() {
             return Err(MailError::Gone);
         }
+        // What can't be taken back waits until the rest has worked.
+        steps.sort_by_key(Step::is_for_good);
         let mut done = Vec::with_capacity(steps.len());
         for step in steps {
             match step.take(&mut store) {
@@ -163,7 +170,11 @@ impl MailStore {
 
     /// Takes a change back: before the server has made it, or after with its opposite.
     pub fn undo(&self, change: &Undoable) -> Result<(), MailError> {
-        take_back(&mut self.lock(), &change.0)
+        let mut store = self.lock();
+        let undone = take_back(&mut store, &change.0);
+        // What can't be saved now is when the next sync starts.
+        save_back_from_trash(&mut store).ok();
+        undone
     }
 }
 

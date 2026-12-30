@@ -343,6 +343,10 @@ fn a_changed_draft_that_goes_to_trash_is_not_saved_to_drafts_after() {
         };
         assert!(matches!(waiting(), Some(engine::Action::Move { .. })));
         store.undo(&trashed.unwrap()).unwrap();
+        assert!(
+            matches!(waiting(), Some(engine::Action::AppendDraft { .. })),
+            "the server gets what was written last"
+        );
         let back = store.clone().edit_draft(drafts, thread, None).unwrap();
         assert_eq!(
             back.draft().unwrap().fields.subject,
@@ -350,6 +354,26 @@ fn a_changed_draft_that_goes_to_trash_is_not_saved_to_drafts_after() {
         );
         back.put_away().unwrap();
     }
+}
+
+#[test]
+fn a_draft_left_in_trash_is_gone_once_the_app_starts_again() {
+    let (directory, store) = samples();
+    let drafts = folder(&store, FolderRole::Drafts);
+    let (thread, _) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
+    let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
+    changed(&writing, |fields| fields.subject = "Lease".into());
+    assert!(writing.put_away().unwrap());
+    let trashed = store.trash(drafts, thread).unwrap();
+    drop((writing, store));
+    let store = open(directory.path());
+    store.undo(&trashed).unwrap();
+    let begun = store.edit_draft(drafts, thread, None).unwrap();
+    let subject = begun.draft().unwrap().fields.subject;
+    assert_eq!(
+        subject, "Questions about the lease",
+        "only the server's copy is left"
+    );
 }
 
 #[test]

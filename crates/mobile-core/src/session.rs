@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{Account, AccountId, Error, SyncEvent, Wake};
+use engine::{Account, AccountId, Error, LocalDraft, SyncEvent, Wake};
 use mail_service::{Report, Sending, Status, Worker, runtime};
 use mail_store::Store;
 use tokio::runtime::Runtime;
@@ -61,7 +61,11 @@ impl MailStore {
     ) -> Result<Arc<Syncing>, MailError> {
         let (account, login) = self.login(AccountId(account), password)?;
         self.wake_snoozed()?;
-        save_owed(&mut self.lock(), &account)?;
+        {
+            let mut store = self.lock();
+            let owed = store.drafts_owed()?;
+            save_owed(&mut store, &account, &owed);
+        }
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();
         let worker = Worker::start(
@@ -90,6 +94,13 @@ impl MailStore {
                     && !failed.insert(mailbox.clone())
                 {
                     continue;
+                }
+                // An undo may have come after the server had moved the draft: it can be saved once its copy is back.
+                if let Report::Sync(_, SyncEvent::Watching) = &report
+                    && let Ok(mut store) = Store::open(&place.0, &place.1)
+                    && let Ok(true) = save_back_from_trash(&mut store)
+                {
+                    wake();
                 }
                 if let Some(news) = news(report, &account.host, account.port) {
                     watcher.heard(news);
@@ -147,15 +158,25 @@ impl Syncing {
     }
 }
 
-/// Queues saving to the server what was written since it was last saved there, as when the app was ended.
-fn save_owed(store: &mut Store, account: &Account) -> Result<(), MailError> {
-    for draft in store.drafts_owed()? {
+/// Queues saving to the server those of `owed`, written since they were last saved there, that are `account`'s.
+/// Whether any was.
+fn save_owed(store: &mut Store, account: &Account, owed: &[LocalDraft]) -> bool {
+    let mut saved = false;
+    for draft in owed.iter().filter(|draft| draft.account == account.id) {
         // One whose file can't be read stays owed, and doesn't keep the others or the sync.
-        if draft.account == account.id {
-            save_to_server(store, &account.identities, &draft).ok();
-        }
+        saved |= save_to_server(store, &account.identities, draft).is_ok();
     }
-    Ok(())
+    saved
+}
+
+/// Queues saving to the server the drafts back from Trash, as going there dropped what was queued. Whether any was.
+pub(crate) fn save_back_from_trash(store: &mut Store) -> Result<bool, MailError> {
+    let owed = store.drafts_owed_since_trash()?;
+    let mut saved = false;
+    for account in store.accounts()? {
+        saved |= save_owed(store, &account, &owed);
+    }
+    Ok(saved)
 }
 
 /// Deletes the server's copy of what was sent, and saves there what wasn't.
@@ -165,7 +186,9 @@ fn tidy(store: &mut Store, account: &Account, news: &[SyncNews]) -> Result<(), M
             store.delete_draft_saves(account.id, *draft)?;
         }
     }
-    save_owed(store, account)
+    let owed = store.drafts_owed()?;
+    save_owed(store, account, &owed);
+    Ok(())
 }
 
 fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {

@@ -251,7 +251,9 @@ impl MailStore {
             length: u64::try_from(key.len()).unwrap_or(u64::MAX),
         })?;
         let place = (PathBuf::from(path), Key::from_bytes(*bytes));
-        let store = Store::open(&place.0, &place.1)?;
+        let mut store = Store::open(&place.0, &place.1)?;
+        // No undo is on offer yet. What can't be deleted now is at the next start.
+        store.forget_trashed_drafts().ok();
         Ok(Self {
             store: Mutex::new(store),
             place,
