@@ -9,9 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
-use mail_pgp::{
-    Fingerprint, KeyClient, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key,
-};
+use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key};
 pub use mail_service::openpgp::{KeyStatus, Keys, Readable, key_status, outgoing, own_keys, read};
 use mail_service::openpgp::{contact_key, decide, usable_keys};
 use mail_service::{put_in_place, staged};
@@ -127,42 +125,6 @@ pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String>
     let contact =
         contact_key(store, email).ok_or_else(|| text!("keys.none_kept", email = email).to_string())?;
     contact.key.to_armored().map_err(said)
-}
-
-/// Looks up `email`'s key online (WKD, then keys.openpgp.org) and keeps what it finds, undecided
-/// until the user accepts it. Says what came of it. Blocks on the network: call it off the UI
-/// thread.
-pub fn find_key(store: &mut Store, client: &dyn KeyClient, email: &str) -> Result<String, String> {
-    let typed = email.trim();
-    let email = typed.to_lowercase();
-    let found = mail_pgp::find_key(typed, client)
-        .map_err(|error| text!("keys.lookup_failed", email = email, error = said(error)).to_string())?;
-    let Some((key, origin)) = found else {
-        return Ok(text!("keys.none_found", email = email).into());
-    };
-    let bytes = key.to_bytes().map_err(said)?;
-    let kept = store.keep_found_key(&email, &bytes, origin).map_err(said)?;
-    let from = origin_label(origin);
-    if kept {
-        return Ok(text!("keys.found", email = email, from = from).into());
-    }
-    let undecided = store
-        .public_key(&email)
-        .map_err(said)?
-        .filter(|had| had.acceptance == Acceptance::Undecided);
-    Ok(match undecided {
-        Some(had) if had.origin == KeyOrigin::Imported => {
-            text!("keys.found_kept_imported", email = email, from = from)
-        }
-        Some(had) => text!(
-            "keys.found_kept_online",
-            email = email,
-            from = from,
-            had = origin_label(had.origin)
-        ),
-        None => text!("keys.found_decided", email = email, from = from),
-    }
-    .into())
 }
 
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
@@ -1507,88 +1469,6 @@ pub(crate) mod tests {
         assert_eq!(
             (status.missing, status.unaccepted, status.unknown),
             (vec!["bob@example.org".to_owned()], Vec::new(), Vec::new())
-        );
-    }
-
-    const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\
-                           jycbiujnsxs47xrkethgtj69xuunurok?l=bob";
-
-    #[test]
-    fn a_key_found_on_wkd_is_kept_undecided() {
-        let (_dir, mut store) = store();
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let bob_as_typed = BOB_WKD.replace("?l=bob", "?l=Bob");
-        let server = fixture::HttpServer::start(vec![(bob_as_typed, 200, bob_key.to_bytes().unwrap())]);
-        let client = mail_pgp::HttpsKeys::via(&server.base());
-        let note = find_key(&mut store, &client, "Bob@example.org").unwrap();
-        let kept = contact_keys(&store).unwrap();
-        assert_eq!(
-            (note.as_str(), kept),
-            (
-                "Found a key for bob@example.org (Web Key Directory). Compare it, or use it without checking.",
-                vec![ContactKey {
-                    origin: KeyOrigin::Wkd,
-                    acceptance: Acceptance::Undecided,
-                    encrypts: false,
-                    ..contact("bob@example.org", &bob_key)
-                }]
-            )
-        );
-    }
-
-    /// What `Look for a key` says of bob's key on WKD when `kept` already holds another key for him.
-    fn found_beside(kept: impl FnOnce(&mut Store)) -> String {
-        let (_dir, mut store) = store();
-        kept(&mut store);
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let server = fixture::HttpServer::start(vec![(BOB_WKD.to_owned(), 200, bob_key.to_bytes().unwrap())]);
-        find_key(
-            &mut store,
-            &mail_pgp::HttpsKeys::via(&server.base()),
-            "bob@example.org",
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn a_key_found_beside_an_undecided_autocrypt_key_says_that_one_is_kept() {
-        let (_dir, _, other) = with_key(&bob());
-        let note = found_beside(|store| {
-            store
-                .collect_autocrypt_key(
-                    "bob@example.org",
-                    &other.to_bytes().unwrap(),
-                    SystemTime::UNIX_EPOCH,
-                )
-                .unwrap();
-        });
-        assert_eq!(
-            note,
-            "Found a key for bob@example.org (Web Key Directory), but kept the Autocrypt key you already have."
-        );
-    }
-
-    #[test]
-    fn a_key_found_beside_an_accepted_one_says_that_one_is_kept() {
-        let (_dir, _, other) = with_key(&bob());
-        let note = found_beside(|store| found(store, "bob@example.org", &other, Acceptance::Accepted));
-        assert_eq!(
-            note,
-            "Found a key for bob@example.org (Web Key Directory), but kept the one you already decided on."
-        );
-    }
-
-    #[test]
-    fn an_address_with_no_key_online_keeps_none() {
-        let (_dir, mut store) = store();
-        let server = fixture::HttpServer::start(Vec::new());
-        let client = mail_pgp::HttpsKeys::via(&server.base());
-        assert_eq!(
-            (
-                find_key(&mut store, &client, "bob@example.org"),
-                store.public_keys().unwrap()
-            ),
-            (Ok("No key found for bob@example.org.".to_owned()), Vec::new())
         );
     }
 
