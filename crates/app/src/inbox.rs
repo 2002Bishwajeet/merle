@@ -64,6 +64,7 @@ use crate::format;
 use crate::import_dialog;
 use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
+use crate::keyboard_sheet;
 use crate::mail::{AccountState, BodyState, InDrafts, Mail, MailEvent, ServerPage, Status, SyncProgress};
 use crate::meeting::{self, Card};
 use crate::memory;
@@ -129,6 +130,8 @@ actions!(
         /// Asks each account's server for more messages matching the search, 25 at a time.
         SearchOnServer,
         OpenPalette,
+        /// Opens the sheet that lists the keys.
+        ShowKeyboard,
         AddAccount,
         /// Brings in the mail another app keeps in files.
         ImportMail,
@@ -4774,6 +4777,10 @@ impl Inbox {
         });
     }
 
+    pub(crate) fn show_keyboard(&mut self, _: &ShowKeyboard, window: &mut Window, cx: &mut Context<Self>) {
+        keyboard_sheet::open(self.mail.clone(), window, cx);
+    }
+
     fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
         if window.has_active_dialog(cx) {
             return;
@@ -6630,6 +6637,7 @@ impl Render for Inbox {
             .child(use_probe(self.mail.downgrade()))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::show_keyboard))
             .on_action(cx.listener(Self::add_account))
             .on_action(cx.listener(|this, _: &ImportMail, window, cx| {
                 this.import_mail(Vec::new(), window, cx);
@@ -8688,7 +8696,7 @@ pub(crate) mod tests {
     }
 
     impl Demo {
-        async fn open(cx: &mut TestAppContext, count: usize) -> Demo {
+        pub(crate) async fn open(cx: &mut TestAppContext, count: usize) -> Demo {
             Self::open_on(cx, |store| {
                 crate::demo::seed(store, count).unwrap();
             })
