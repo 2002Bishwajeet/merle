@@ -2921,7 +2921,7 @@ impl Mail {
                         SyncEvent::TooLarge { uidl, size } => {
                             if self.announced_failures.insert((account, uidl)) {
                                 let email = self.email(account).unwrap_or_default();
-                                let size = format::size(size);
+                                let size = format::format_size(size);
                                 let problem = text!("sync.too_large", size = size, email = email);
                                 cx.emit(MailEvent::Problem(problem.into()));
                             }

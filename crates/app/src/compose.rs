@@ -41,7 +41,6 @@ use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
 use crate::compose_panel;
 use crate::format;
-use crate::labels;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
@@ -360,26 +359,23 @@ pub fn local_draft(
     }
 }
 
-/// A file size as people read it.
 /// The line under `files` attachments and the `images` in the text, of `total` bytes, and
 /// whether it warns that they are too large for many servers.
 fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
     let files = match (files, images) {
         (0, _) => "Images".to_owned(),
-        (1, false) => "1 file".to_owned(),
-        (1, true) => "1 file and images".to_owned(),
-        (count, false) => format!("{count} files"),
-        (count, true) => format!("{count} files and images"),
+        (files, false) => format::count(files, "file"),
+        (files, true) => format!("{} and images", format::count(files, "file")),
     };
     if total > LARGE_ATTACHMENTS {
         let note = format!(
             "{files}, {} in total. Many mail servers refuse messages over {}.",
-            format::size(total),
-            format::size(LARGE_ATTACHMENTS)
+            format::format_size(total),
+            format::format_size(LARGE_ATTACHMENTS)
         );
         (note, true)
     } else {
-        (format!("{files}, {}", format::size(total)), false)
+        (format!("{files}, {}", format::format_size(total)), false)
     }
 }
 
@@ -1241,7 +1237,7 @@ impl Compose {
                     window.push_notification(
                         format!(
                             "The pasted image is over {}. Save it to a file and attach that instead.",
-                            format::size(INLINE_MAX)
+                            format::format_size(INLINE_MAX)
                         ),
                         cx,
                     );
@@ -1278,7 +1274,7 @@ impl Compose {
             window.push_notification(
                 format!(
                     "{name} is over {}, so it is attached rather than shown in the text.",
-                    format::size(INLINE_MAX)
+                    format::format_size(INLINE_MAX)
                 ),
                 cx,
             );
@@ -1533,11 +1529,10 @@ impl Compose {
     /// The recipients and the subject, as the collapsed header line shows them.
     fn summed_up(&self, cx: &App) -> (String, String) {
         let draft = self.headers(cx);
-        let recipients = labels::recipients(
-            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            "No recipients yet",
-        );
-        (recipients, labels::subject(Some(&draft.subject)))
+        (
+            format::recipients(&draft.recipients()),
+            format::subject(Some(&draft.subject)),
+        )
     }
 
     fn render_headers(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1927,7 +1922,9 @@ impl Compose {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(file.name.clone()))
-                        .description(AttachmentDescription::new(format::size(file.size)).tabular_figures()),
+                        .description(
+                            AttachmentDescription::new(format::format_size(file.size)).tabular_figures(),
+                        ),
                 )
                 .tooltip(file.path.clone())
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
