@@ -625,13 +625,7 @@ async fn fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
     if !fresh_fixture() {
         return;
     }
-    let mut writer = login(fixture::BOB).await;
-    for n in 0..1000 {
-        writer
-            .append("INBOX", &message(n), &Flags::default())
-            .await
-            .unwrap();
-    }
+    fixture::Imap::login(&fixture::BOB).append_all("INBOX", (0..1000).map(message));
     let (mut session, state) = inbox(fixture::BOB).await;
 
     // Writing 5 resets VmHWM to the current RSS (proc(5), /proc/pid/clear_refs).

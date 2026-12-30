@@ -5,10 +5,11 @@
 `scripts/gate.sh` is the definition of done. It runs:
 - migrations (`scripts/harness/migrations.sh`), first because it is cheap: no two store migrations share a number, in the tree or with one `origin/main` added meanwhile. `ergane ci-gate` also runs it before pushing. `scripts/harness/migrations-test.sh` checks it against throwaway repos;
 - the memory report (`scripts/rss-test.sh`): `scripts/rss.sh` against a made-up `/proc`;
+- the affected crates (`scripts/affected-test.sh`): `scripts/affected.sh` against a throwaway workspace;
 - patched copies (`scripts/harness/patches.sh`): Cargo uses every crate in `third_party/`, and no published version of one next to it, so an upgrade can't drop our fix. `scripts/harness/patches-test.sh` checks it against made-up lockfiles;
 - `cargo fmt --check`;
 - `cargo clippy --all-targets -- -D warnings`;
-- `cargo nextest run`, with the tests of the patched copies when everything is checked;
+- `cargo nextest run`, with the tests of the patched copies when everything is checked. On CI it uses the `ci` profile (`.config/nextest.toml`), which ends a hung test and writes JUnit to `target/nextest/ci/junit.xml`;
 - `cargo deny check`;
 - the diff guard: no new `#[ignore]`, `todo!()`, `unimplemented!()`, `dbg!`, `allow(clippy::…)` or deleted tests, unless the PR says why. The escape hatch is `// guard: <reason>`.
 - crate boundaries (`scripts/harness/boundaries.sh`): which workspace crates each crate may depend on, and that only `app` and `mail-render` use UI crates. A new edge needs a reason and an edit to its `ALLOWED` table;
@@ -24,7 +25,7 @@ Tests named `perf_*` assert wall-clock budgets. The local gate skips them (a bus
 It writes its result to `.harness/gate.json`.
 
 - Agents run it on GitHub, not on the G14: `ergane ci-gate` runs `cargo fmt --all` and commits what it changes (so formatting never costs a fix round), pushes the branch, dispatches CI (gate + ui jobs, GUI tests included) and waits; exit 75 means still running, so run it again. Locally they only run the tests they are working on. A person can still run `scripts/harness/serial.sh scripts/gate.sh --changed`.
-- `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
+- `--changed` checks the crates `scripts/affected.sh` lists: the touched crates plus their dependents. A change under `scripts/fixture/` counts as one to the `fixture` crate. It checks everything when a workspace-wide file changes, and runs no clippy or tests for docs-only changes.
 - Locally the gate skips the tests of the GUI crates (`app`, `mail-render`); clippy still checks them. Linking their debug test binaries swapped the 16 GB G14 until the OOM killer took the desktop session (2026-12-10). The PR's CI runs those tests, and the lander reports failures. Don't run `cargo test`/`nextest` on those crates by hand.
 - CI (GitHub-hosted, `.github/workflows/ci.yml`) runs the same selection on PRs, plus the `ui` job when the app is affected. On `main` it runs everything.
 - On a PR or a harness run, CI's `test` job also runs the branch's acceptance contract after the suite, as the check `verify`: `verify.sh` from the branch's trail ref, `refs/ergane/trail/<branch>`.

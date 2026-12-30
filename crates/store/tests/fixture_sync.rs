@@ -608,41 +608,13 @@ fn proc_status_kib(field: &str) -> u64 {
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
-fn reply(conn: &mut fixture::Connection, tag: &str) -> String {
-    loop {
-        let line = conn.line().unwrap();
-        if let Some(status) = line.strip_prefix(tag) {
-            return status.trim().to_owned();
-        }
-    }
-}
-
-/// Appends `messages` to the INBOX of `account` in one MULTIAPPEND (RFC 3502) with LITERAL+
-/// (RFC 7888) literals: the fixture refuses thousands of separate APPENDs a minute.
-fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
-    let mut conn = fixture::Connection::open(fixture::IMAPS_PORT).unwrap();
-    conn.line().unwrap();
-    conn.send(&format!("a LOGIN \"{}\" \"{}\"", account.email, account.password))
-        .unwrap();
-    assert!(reply(&mut conn, "a ").starts_with("OK"));
-    let mut command = b"b APPEND INBOX".to_vec();
-    for message in messages {
-        command.extend(format!(" {{{}+}}\r\n", message.len()).as_bytes());
-        command.extend(message);
-    }
-    command.extend(b"\r\n");
-    conn.write(&command).unwrap();
-    let status = reply(&mut conn, "b ");
-    assert!(status.starts_with("OK"), "{status}");
-}
-
 #[tokio::test]
 async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() {
     const HISTORY: usize = 10_000;
     if !fresh_fixture() {
         return;
     }
-    multiappend(&BOB, (0..HISTORY).map(message));
+    fixture::Imap::login(&BOB).append_all("INBOX", (0..HISTORY).map(message));
     let mut store = open().store;
     let mut backfilled = 0;
     let mut waited = Duration::MAX;
@@ -674,7 +646,7 @@ async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb() {
     if !fresh_fixture() {
         return;
     }
-    multiappend(&BOB, (0..2000).map(message));
+    fixture::Imap::login(&BOB).append_all("INBOX", (0..2000).map(message));
     let mut store = open().store;
     let mut imap = login(BOB).await.unwrap();
 
