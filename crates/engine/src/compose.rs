@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::{AccountId, Address, MessageId};
+use crate::{AccountId, Address, Document, MessageId};
 
 /// Attachments over this many bytes in total get a warning: many servers refuse such mail.
 pub const LARGE_ATTACHMENTS: u64 = 20_000_000;
@@ -65,8 +65,8 @@ pub struct LocalDraft {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub subject: String,
-    /// The user's own words: Markdown, unless the draft is plain.
-    pub text: String,
+    /// The user's own words. Those of a plain draft have no formatting.
+    pub text: Document,
     /// Sent as plain text only, rather than as HTML with a plain-text alternative.
     pub plain: bool,
     /// The quoted or forwarded message below them, which the user doesn't edit.
@@ -103,7 +103,7 @@ impl LocalDraft {
             cc: Vec::new(),
             bcc: Vec::new(),
             subject: String::new(),
-            text: String::new(),
+            text: Document::default(),
             plain: false,
             quoted: String::new(),
             quoted_html: String::new(),

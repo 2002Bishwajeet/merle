@@ -5,6 +5,7 @@ mod agent;
 mod build;
 mod colour;
 mod decode;
+mod document;
 mod files;
 mod invitation;
 mod mbox;
@@ -25,6 +26,7 @@ pub use build::{
     prefixed, read_attachments, references, shown_address, shown_images, signature, smime_signed_entity,
 };
 pub use decode::{TransferDecoder, TransferEncoding};
+pub use document::{document_to_html, document_to_text, html_to_document, links, markdown_to_document};
 pub use files::{declared_type_fits, is_executable, portable_filename, sanitize_filename, sniffed_type};
 pub use invitation::{Invitation, Moment};
 pub use mbox::{Entry as MboxEntry, Mbox, is_mbox};
