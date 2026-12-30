@@ -359,8 +359,9 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     writing.attach("Plan.pdf", &path.to_string_lossy()).unwrap();
 
     let (syncing, next) = watch(&store, account, ALICE.password);
+    store.set_undo_seconds(5).unwrap();
     let id = writing.draft().unwrap().id;
-    writing.send().unwrap();
+    writing.send(None).unwrap();
     syncing.wake();
     loop {
         match next() {
@@ -375,7 +376,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
 
     let refused = write("nobody@rust-mail.test", "To nobody");
     let id = refused.draft().unwrap().id;
-    refused.send().unwrap();
+    refused.send(None).unwrap();
     syncing.wake();
     let words = loop {
         match next() {

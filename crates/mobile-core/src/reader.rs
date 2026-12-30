@@ -104,6 +104,8 @@ pub enum RemoteImages {
 pub enum KeyDecision {
     /// The user compared the fingerprint with its owner.
     Checked,
+    /// Use it without having compared it.
+    Accepted,
     Rejected,
 }
 
@@ -216,6 +218,7 @@ impl MailStore {
     ) -> Result<(), MailError> {
         let acceptance = match decision {
             KeyDecision::Checked => Acceptance::Verified,
+            KeyDecision::Accepted => Acceptance::Accepted,
             KeyDecision::Rejected => Acceptance::Rejected,
         };
         match openpgp::decide(&mut self.lock(), email, &Fingerprint(fingerprint), acceptance)? {

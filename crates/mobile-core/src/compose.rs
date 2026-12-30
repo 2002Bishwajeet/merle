@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use engine::{
     AccountId, Address, Answer, Identities, LARGE_ATTACHMENTS, LocalDraft, MailboxId, MailboxRole, MessageId,
@@ -14,8 +14,9 @@ use mail_service::openpgp::{self, KeyStatus, Readable};
 use mail_service::{draft_save, runtime, stream_part};
 use mail_store::Store;
 
+use crate::protection::sender_key;
 use crate::sync::{WHOLE_MESSAGE_MAX, explain};
-use crate::{MailError, MailStore, Person, RichText, ThreadSummary, count, place_of};
+use crate::{MailError, MailStore, Person, RichText, SenderKey, ThreadSummary, count, place_of};
 
 /// How many people are suggested for what was typed.
 const SUGGESTED: usize = 5;
@@ -138,6 +139,51 @@ pub fn typed_people(people: Vec<Person>, typed: &str, finished: bool) -> TypedPe
             .is_some_and(|address| is_valid_email(&address.email)),
         rest: rest.trim().to_owned(),
     }
+}
+
+/// The row of `draft`, last written at `date`.
+pub(crate) fn summary(draft: LocalDraft, date: Option<SystemTime>) -> ThreadSummary {
+    let nobody = Address {
+        name: Some("(no recipients)".to_owned()),
+        email: String::new(),
+    };
+    ThreadSummary {
+        id: draft.id,
+        person: Person::of(Some(draft.to.first().unwrap_or(&nobody))),
+        subject: (!draft.subject.is_empty()).then_some(draft.subject),
+        date,
+        snippet: draft
+            .text
+            .split_whitespace()
+            .take(40)
+            .collect::<Vec<_>>()
+            .join(" "),
+        encrypted: draft.encrypt,
+        messages: 1,
+        unread: false,
+        starred: false,
+    }
+}
+
+/// Someone a message goes to, and whether it can be encrypted to them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Recipient {
+    pub person: Person,
+    pub key: RecipientKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum RecipientKey {
+    Ready,
+    /// A key found for them isn't used until [`MailStore::decide_key`] says so.
+    NotInUse {
+        key: SenderKey,
+    },
+    /// `why` goes on from "The key": "has expired".
+    Unusable {
+        why: String,
+    },
+    Missing,
 }
 
 /// A message being written. Each change is kept on the phone at once, so nothing is lost when the app ends.
@@ -269,29 +315,7 @@ impl MailStore {
     /// [`MailStore::open_draft`].
     pub fn drafts_here(&self, account: u64) -> Result<Vec<ThreadSummary>, MailError> {
         let drafts = self.lock().drafts_kept_here(AccountId(account))?;
-        let summary = |(draft, saved): (LocalDraft, SystemTime)| {
-            let to = draft.to.first();
-            let nobody = Address {
-                name: Some("(no recipients)".to_owned()),
-                email: String::new(),
-            };
-            ThreadSummary {
-                id: draft.id,
-                person: Person::of(Some(to.unwrap_or(&nobody))),
-                subject: (!draft.subject.is_empty()).then_some(draft.subject),
-                date: Some(saved),
-                snippet: draft
-                    .text
-                    .split_whitespace()
-                    .take(40)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                encrypted: draft.encrypt,
-                messages: 1,
-                unread: false,
-                starred: false,
-            }
-        };
+        let summary = |(draft, saved)| summary(draft, Some(saved));
         Ok(drafts.into_iter().map(summary).collect())
     }
 }
@@ -543,9 +567,54 @@ impl Writing {
         Ok(found.into_iter().map(suggestion).collect())
     }
 
-    /// Hands the message over to be sent, as the running sync does once it is woken. Refused with
-    /// [`MailError::CannotSend`] as long as something stops it.
-    pub fn send(&self) -> Result<(), MailError> {
+    /// Who the message goes to, each with their key.
+    pub fn recipients(&self) -> Vec<Recipient> {
+        let written = self.lock();
+        let store = self.mail.lock();
+        let keys = &written.keys;
+        let key = |address: &Address| {
+            let email = &address.email;
+            if !keys.missing.contains(email) {
+                return RecipientKey::Ready;
+            }
+            if let Some((_, why)) = keys.unusable.iter().find(|(of, _)| of == email) {
+                return RecipientKey::Unusable { why: why.to_string() };
+            }
+            match keys
+                .unaccepted
+                .contains(email)
+                .then(|| sender_key(address, &store))
+            {
+                Some(Some(key)) => RecipientKey::NotInUse { key },
+                _ => RecipientKey::Missing,
+            }
+        };
+        let mut going_to = written.typed_out();
+        going_to.to.append(&mut going_to.cc);
+        going_to.to.append(&mut going_to.bcc);
+        let recipient = |address: &Address| Recipient {
+            person: Person::of(Some(address)),
+            key: key(address),
+        };
+        going_to.to.iter().map(recipient).collect()
+    }
+
+    /// Looks at the recipients' keys again, after one was decided on.
+    pub fn check_keys(&self) -> Result<DraftState, MailError> {
+        let mut written = self.lock();
+        if !written.over {
+            let mut store = self.mail.lock();
+            written.check_keys(&mut store)?;
+            if written.kept {
+                written.keep(&mut store)?;
+            }
+        }
+        Ok(written.state())
+    }
+
+    /// Hands the message over to be sent, by the running sync once it is woken: `at` a time, or without one when
+    /// [`MailStore::undo_seconds`] are over. Refused with [`MailError::CannotSend`] as long as something stops it.
+    pub fn send(&self, at: Option<SystemTime>) -> Result<(), MailError> {
         let mut written = self.lock();
         if written.over {
             return Err(MailError::Gone);
@@ -557,7 +626,13 @@ impl Writing {
             return Err(MailError::CannotSend { why });
         }
         written.keep(&mut store)?;
-        store.hand_over(written.draft.id, None)?;
+        match at {
+            Some(at) => store.schedule(written.draft.id, at)?,
+            None => {
+                let undo = Duration::from_secs(store.undo_send_seconds()?.into());
+                store.hand_over(written.draft.id, Some(SystemTime::now() + undo))?;
+            }
+        }
         written.over = true;
         Ok(())
     }
@@ -762,11 +837,13 @@ fn file(file: &engine::AttachedFile) -> Option<DraftFile> {
 
 #[cfg(all(test, feature = "sample"))]
 mod tests {
-    use engine::Action;
+    use engine::{Action, KeyOrigin};
+    use mail_pgp::PublicKey;
+    use mail_pgp::testing::TestKey;
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{Look, Mark};
+    use crate::{KeyDecision, Look, Mark};
 
     #[test]
     fn formatted_text_is_saved_as_html_with_plain_text_beside_it() {
@@ -805,5 +882,39 @@ mod tests {
         ] {
             assert!(html.contains(part), "{html}");
         }
+    }
+    #[test]
+    fn a_found_key_waits_for_a_yes_and_an_expired_one_says_so() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("mail.db");
+        let mail = Arc::new(MailStore::open(&path.to_string_lossy(), vec![0x11; 32]).unwrap());
+        mail.add_sample_mail(1).unwrap();
+        let found = |email: &str, key: PublicKey| {
+            let key = key.to_bytes().unwrap();
+            mail.lock().keep_found_key(email, &key, KeyOrigin::Wkd).unwrap();
+        };
+        found("ada@example.org", TestKey::new(&["ada@example.org"]).public_key());
+        let expired = TestKey::new(&["tomas@example.net"]).certify(1, Some(1));
+        found("tomas@example.net", expired.public_key());
+
+        let account = mail.accounts().unwrap()[0].id;
+        let writing = mail.clone().write(account).unwrap();
+        let mut fields = writing.draft().unwrap().fields;
+        fields.to = typed_people(Vec::new(), "ada@example.org, tomas@example.net", true).people;
+        writing.change(fields).unwrap();
+        let key = |of: usize| writing.recipients().remove(of).key;
+        assert_eq!(
+            key(1),
+            RecipientKey::Unusable {
+                why: "has expired".to_owned()
+            }
+        );
+        let RecipientKey::NotInUse { key: hers } = key(0) else {
+            panic!("{:?}", key(0));
+        };
+        mail.decide_key(&hers.email, hers.fingerprint, KeyDecision::Accepted)
+            .unwrap();
+        writing.check_keys().unwrap();
+        assert_eq!(key(0), RecipientKey::Ready);
     }
 }

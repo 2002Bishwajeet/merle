@@ -13,6 +13,7 @@ mod rich;
 #[cfg(feature = "sample")]
 mod sample;
 mod search;
+mod sending;
 mod servers;
 mod session;
 mod sync;
@@ -32,8 +33,8 @@ use zeroize::Zeroizing;
 pub use actions::Undoable;
 pub use attachments::{AttachedFile, FileDownload, FileKind};
 pub use compose::{
-    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
-    Writing, typed_people,
+    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Recipient, RecipientKey,
+    Suggestion, TypedPeople, Writing, typed_people,
 };
 pub use filing::{SnoozeTime, snooze_times};
 pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
@@ -41,6 +42,7 @@ pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone}
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
 pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
+pub use sending::{Leaving, ScheduledMessage};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
