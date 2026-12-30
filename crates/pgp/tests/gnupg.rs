@@ -14,7 +14,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{MemoryStore, address, draft};
 use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
-use mail_pgp::testing::{TestKey, day};
 use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, has_passphrase,
     import_secret_key, open, protect, set_expiry,
@@ -458,39 +457,6 @@ fn gpg_reads_the_new_expiry_and_verifies_a_signature_made_after_it() {
         )
     );
     verifies_a_message_signed_with(&gpg, &store);
-}
-
-#[test]
-fn a_merged_key_expires_when_gpg_says_after_importing_both_copies() {
-    let Some(gpg) = GnuPg::with_alice("merge") else {
-        return;
-    };
-    let bob = TestKey::new(&["bob@example.org"]);
-    let both = bob.clone().add_unsigned_user("<bob@work.example>");
-    let old = both.certify(1, Some(30)).public_key();
-    let expiries = [None, Some(400)].map(|days| {
-        let renewed = bob.clone().certify(20, days).public_key();
-        gpg.import("old.asc", &old.to_armored().unwrap());
-        gpg.import("renewed.asc", &renewed.to_armored().unwrap());
-        let theirs = gpg.expiries("bob@example.org")[0].clone();
-        let delete = gpg.run(&["--delete-keys", "bob@example.org"]);
-        assert!(delete.status.success(), "{delete:?}");
-
-        let ours = old.clone().merged(renewed).unwrap().expires(day(25));
-        let ours = ours.map(|end| end.duration_since(UNIX_EPOCH).unwrap().as_secs().to_string());
-        assert_eq!(ours, Some(theirs));
-        ours
-    });
-    let end = |days| {
-        Some(
-            day(days)
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_secs()
-                .to_string(),
-        )
-    };
-    assert_eq!(expiries, [end(30), end(400)]);
 }
 
 /// The JPEG image header of RFC 9580 §5.12.1, which `gpg --attribute-file` writes before the image.

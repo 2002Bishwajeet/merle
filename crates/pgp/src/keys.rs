@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -87,10 +88,10 @@ impl PublicKey {
     }
 
     /// The key with every signature, user ID, photo and subkey that it or `copy`, another copy of it,
-    /// has. For each of those the newest signature counts, whichever copy it came in; the key expires when
-    /// GnuPG says so after importing both, so an end that only the user IDs missing from a renewed copy
-    /// still name stays. Refused when `copy` is of another key or the two are too large together, so that
-    /// a key can't grow with every copy.
+    /// has. For each of those the newest signature counts, whichever copy it came in. The copy signed last
+    /// says when the key expires: where the other one would change that, the signatures in it that name an
+    /// end are left out, and so is a user ID without any other signature. Refused when `copy` is of another
+    /// key or the two are too large together, so that a key can't grow with every copy.
     pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
         let (print, other) = (self.fingerprint(), copy.fingerprint());
         if print != other {
@@ -100,6 +101,11 @@ impl PublicKey {
         if key.write_len() + copy.write_len() > 2 * MAX_KEY_BYTES {
             return Err(Error::KeyTooLarge(print.0));
         }
+        let signed_last = match last_signed(&key.details).cmp(&last_signed(&copy.details)) {
+            Ordering::Less => Some(copy.details.clone()),
+            Ordering::Equal => None,
+            Ordering::Greater => Some(key.details.clone()),
+        };
         let (details, more) = (&mut key.details, copy.details);
         add_signatures(&mut details.revocation_signatures, more.revocation_signatures);
         add_signatures(&mut details.direct_signatures, more.direct_signatures);
@@ -115,6 +121,9 @@ impl PublicKey {
             |photo| photo.attr.to_bytes(),
             |photo| &mut photo.signatures,
         )?;
+        if let Some(signed_last) = signed_last {
+            keep_end_of(details, &signed_last);
+        }
         key.public_subkeys = united(
             key.public_subkeys.into_iter().chain(copy.public_subkeys),
             |subkey| subkey.key.to_bytes(),
@@ -357,6 +366,36 @@ fn add_signatures(signatures: &mut Vec<Signature>, more: Vec<Signature>) {
         {
             signatures.push(signature);
         }
+    }
+}
+
+/// When the primary key last signed itself or a user ID.
+fn last_signed(details: &SignedKeyDetails) -> Option<Timestamp> {
+    primary_signatures(details)
+        .filter(|sig| sig.typ() != Some(SignatureType::CertRevocation))
+        .filter_map(Signature::created)
+        .max()
+}
+
+fn primary_signatures(details: &SignedKeyDetails) -> impl Iterator<Item = &Signature> {
+    let users = details.users.iter().flat_map(|user| &user.signatures);
+    details.direct_signatures.iter().chain(users)
+}
+
+/// Drops the signatures of `merged` that name an end for the key and that `signed_last`, the copy in it
+/// that was signed last, lacks, if the key would otherwise not last as long as that copy says.
+fn keep_end_of(merged: &mut SignedKeyDetails, signed_last: &SignedKeyDetails) {
+    // No signature has expired by then, so the answer doesn't change with the day of the merge.
+    let at = SystemTime::UNIX_EPOCH;
+    if primary_lifetime(merged, at) == primary_lifetime(signed_last, at) {
+        return;
+    }
+    let stays = |sig: &Signature| {
+        !names_end(sig) || primary_signatures(signed_last).any(|known| known.signature() == sig.signature())
+    };
+    merged.direct_signatures.retain(stays);
+    for user in &mut merged.users {
+        user.signatures.retain(stays);
     }
 }
 
@@ -645,18 +684,19 @@ fn stands_for(
 /// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
 /// else from the user ID certified last among those whose newest signature names a lifetime.
 fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<ExpirationDuration> {
-    let names_end = |sig: &&Signature| {
-        sig.key_expiration_time()
-            .is_some_and(|lifetime| lifetime.as_secs().is_some())
-    };
     let users = details
         .users
         .iter()
         .filter_map(|user| newest(&user.signatures, at));
     newest(&details.direct_signatures, at)
-        .filter(names_end)
-        .or_else(|| newest(users.filter(names_end), at))?
+        .filter(|sig| names_end(sig))
+        .or_else(|| newest(users.filter(|sig| names_end(sig)), at))?
         .key_expiration_time()
+}
+
+fn names_end(sig: &Signature) -> bool {
+    sig.key_expiration_time()
+        .is_some_and(|lifetime| lifetime.as_secs().is_some())
 }
 
 /// Whether the primary key may sign mail, by its newest direct key signature or else its newest

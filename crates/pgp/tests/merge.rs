@@ -72,6 +72,44 @@ fn the_newest_signature_of_either_copy_says_when_the_key_expires() {
 }
 
 #[test]
+fn the_copy_signed_last_says_when_the_key_expires() {
+    let bob = bob();
+    let with_work = bob.clone().add_unsigned_user(&format!("<{WORK}>"));
+    let old = bob.certify(1, Some(30));
+    let renewed = |days| old.clone().certify(20, days);
+    for (older, newer, end) in [
+        (with_work.certify(1, Some(30)), renewed(None), None),
+        (
+            old.clone().sign_directly(1, Some(30)),
+            renewed(Some(400)),
+            Some(day(400)),
+        ),
+        (
+            old.clone().sign_directly(1, Some(400)),
+            renewed(Some(40)),
+            Some(day(40)),
+        ),
+    ] {
+        for merged in both_ways(&older, &newer) {
+            assert_eq!(merged.expires(day(25)), end);
+        }
+        for merged in both_ways(&older.revoke(5), &newer) {
+            assert_eq!(merged.check_encrypts_for(BOB, day(25)), Err(Unusable::Revoked));
+        }
+    }
+}
+
+#[test]
+fn a_user_id_stays_when_the_end_it_named_goes() {
+    let bob = bob();
+    let with_work = bob.clone().add_unsigned_user(&format!("<{WORK}>"));
+    let older = with_work.certify_plainly(1).certify(2, Some(30));
+    for merged in both_ways(&older, &bob.certify(20, None)) {
+        assert_eq!((merged.expires(day(25)), merged.has_email(WORK)), (None, true));
+    }
+}
+
+#[test]
 fn a_copy_that_says_nothing_new_changes_nothing() {
     let renewed = bob().with_photo(b"photo").certify(1, Some(30)).revoke_user(0, 2);
     let key = renewed.public_key();

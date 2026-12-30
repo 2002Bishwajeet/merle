@@ -678,18 +678,30 @@ mod tests {
 
     #[test]
     fn an_older_copy_sent_again_undoes_nothing() {
-        let old = bob().certify(1, Some(30));
-        let renewed = old.clone().certify(20, Some(400));
-        let revoked = renewed.clone().revoke(21);
-        for acceptance in [Acceptance::Undecided, Acceptance::Accepted] {
-            for newest in [&renewed, &revoked] {
+        let bob = bob();
+        let with_work = bob.clone().add_unsigned_user("<bob@work.example>");
+        let old = bob.certify(1, Some(30));
+        let extended = old.clone().certify(20, Some(400));
+        let unlimited = old.clone().certify(20, None);
+        for (older, newest) in [
+            (&old, &extended),
+            (&old, &extended.clone().revoke(21)),
+            (&with_work.certify(1, Some(30)), &unlimited),
+            (&old.clone().sign_directly(1, Some(30)), &extended),
+        ] {
+            for acceptance in [Acceptance::Undecided, Acceptance::Accepted] {
                 let (_dir, mut store) = store();
                 offer(&mut store, newest, 100);
                 accept(&mut store, newest, acceptance);
                 let before = kept(&store);
                 for sent in [50, 200] {
-                    offer(&mut store, &old, sent);
-                    assert_eq!(kept(&store), before, "{acceptance:?}, sent at {sent}");
+                    offer(&mut store, older, sent);
+                    assert_eq!(expires(&store, 25), newest.public_key().expires(testing::day(25)));
+                    let after = kept(&store);
+                    assert_eq!(
+                        (after.acceptance, after.pending),
+                        (before.acceptance, before.pending.clone())
+                    );
                 }
             }
         }
