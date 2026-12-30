@@ -40,5 +40,7 @@ CREATE INDEX address_book_emails_address ON address_book_emails (address);
 -- The address book on its server (CardDAV) that an account's contacts sync with. No row: they don't.
 CREATE TABLE contacts_servers (
     account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
-    url TEXT NOT NULL
+    url TEXT NOT NULL,
+    -- Whether the contacts kept only here were given to it, which happens once.
+    given INTEGER NOT NULL DEFAULT 0
 );

@@ -127,12 +127,10 @@ impl Mail {
         to: PathBuf,
         cx: &Context<Self>,
     ) -> Task<Result<(), String>> {
-        let bodies = self.bodies();
+        let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
-            let cards = bodies
-                .with_store(|store| store.export_cards(contact))
-                .map_err(said)?;
-            std::fs::write(to, cards).map_err(said)
+            let store = Store::open(&database, &key).map_err(said)?;
+            contacts::export(&store, contact, &to).map_err(said)
         })
     }
 

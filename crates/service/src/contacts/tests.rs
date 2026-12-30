@@ -245,3 +245,25 @@ fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent(
         assert_eq!((sent, store.book("").unwrap().len()), (1, left), "{what}");
     }
 }
+
+#[test]
+fn an_export_replaces_the_file_before_only_once_it_is_whole() {
+    let (dir, mut store) = store();
+    let ada = store.add_to_book(&contact("Ada")).unwrap();
+    store.add_to_book(&contact("Bea")).unwrap();
+    let to = dir.path().join("contacts.vcf");
+    let before = dir.path().join("before.vcf");
+    std::fs::write(&to, "the backup before").unwrap();
+    std::fs::hard_link(&to, &before).unwrap();
+
+    export(&store, None, &to).unwrap();
+    let cards = || mail_mime::vcard::cards(&std::fs::read_to_string(&to).unwrap()).len();
+    assert_eq!(cards(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&before).unwrap(),
+        "the backup before",
+        "it is never written over"
+    );
+    export(&store, Some(ada), &to).unwrap();
+    assert_eq!(cards(), 1);
+}

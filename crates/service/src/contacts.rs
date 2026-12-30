@@ -10,10 +10,13 @@ mod dav;
 mod xml;
 
 use std::collections::HashMap;
+use std::io::Write as _;
+use std::path::Path;
 
-use engine::{AccountId, Secret};
+use engine::{AccountId, ContactId, Secret};
 use mail_store::{Store, WaitingCard};
 
+use crate::download::{put_in_place, staged, unwritten};
 use dav::{Dav, Written};
 
 /// Cards asked for in one request, which is also how many are in memory at once.
@@ -57,7 +60,15 @@ pub fn sync(store: &mut Store, account: AccountId, username: &str, password: &Se
     };
     let dav = Dav::new(&book, username, password)?;
     pull(&dav, store, account, &book)?;
+    store.give_kept_here(account, &book)?;
     push(&dav, store, account, &book)
+}
+
+/// Writes the whole address book, or only `contact`, to the `.vcf` file `to`, which stays as it was if that fails.
+pub fn export(store: &Store, contact: Option<ContactId>, to: &Path) -> engine::Result<()> {
+    let mut file = staged(to)?;
+    store.export_cards(contact, |card| file.write_all(card.as_bytes()).map_err(unwritten))?;
+    put_in_place(file, to)
 }
 
 fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<(), Error> {

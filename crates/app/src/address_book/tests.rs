@@ -314,6 +314,43 @@ async fn a_sync_stopped_while_it_runs_reports_no_failure(cx: &mut TestAppContext
     assert_eq!(failed, None);
 }
 
+#[gpui_kit::test]
+async fn a_refused_password_is_not_sent_again_until_the_user_says_so(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = HttpServer::answering(|_| (401, Vec::new()));
+    let demo = open(cx, |_| ()).await;
+    let account = demo.mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.clone();
+        let passwords = &mail.profile.passwords;
+        passwords
+            .set(&account.host, &account.username, "correct horse")
+            .unwrap();
+        mail.store_mut()
+            .set_contacts_server(account.id, Some(&format!("{}/book/", server.base())))
+            .unwrap();
+        mail.sync_contacts(cx);
+        account.id
+    });
+    wait_for(&demo, cx, |demo, cx| !syncing(demo, account, cx));
+    let failed = cx.update(|cx| demo.mail.read(cx).contacts_sync().failed(account).cloned());
+    assert_eq!(failed, Some(mail_service::contacts::Error::SignIn));
+    let asked = server.requested().len();
+    assert!(asked > 0);
+
+    demo.mail.update(cx, |mail, cx| {
+        mail.sync_contacts(cx);
+        mail.save_contact(None, &contact("Ada", &[]), cx).unwrap();
+    });
+    assert!(!syncing(&demo, account, cx));
+    cx.run_until_parked();
+    assert_eq!(server.requested().len(), asked);
+
+    demo.mail
+        .update(cx, |mail, cx| mail.sync_contacts_of(account, cx));
+    wait_for(&demo, cx, |demo, cx| !syncing(demo, account, cx));
+    assert!(server.requested().len() > asked);
+}
+
 fn syncing(demo: &Demo, account: AccountId, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| demo.mail.read(cx).contacts_sync().running(account))
 }

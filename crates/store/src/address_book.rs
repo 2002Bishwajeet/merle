@@ -219,7 +219,7 @@ impl Store {
                     change(&tx, id, card, &contact)?;
                     import.updated += 1;
                 }
-                None if has_alike(&tx, &contact)? => import.had += 1,
+                None if has_alike(&tx, &contact, None)? => import.had += 1,
                 None => {
                     add(&tx, &vcard::with_uid(card, &random_name()?), &contact)?;
                     import.added += 1;
@@ -230,19 +230,28 @@ impl Store {
         Ok(import)
     }
 
-    /// The cards of the whole address book as the text of a `.vcf` file, or only that of `contact`.
-    pub fn export_cards(&self, contact: Option<ContactId>) -> Result<String> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT card FROM address_book WHERE waiting != 2 AND (?1 IS NULL OR id = ?1) ORDER BY sorts, id",
-        )?;
-        let mut cards = String::new();
-        for card in stmt.query_map([contact.map(|id| id.0)], |row| row.get::<_, String>(0))? {
-            cards.push_str(&card?);
-            if !cards.ends_with('\n') {
-                cards.push_str("\r\n");
+    /// Hands `write` the text of a `.vcf` file with the whole address book, or only `contact`, a card at a time.
+    pub fn export_cards<E: From<Error>>(
+        &self,
+        contact: Option<ContactId>,
+        mut write: impl FnMut(&str) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let failed = |error: rusqlite::Error| E::from(error.into());
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT card FROM address_book WHERE waiting != 2 AND (?1 IS NULL OR id = ?1) ORDER BY sorts, id",
+            )
+            .map_err(failed)?;
+        let mut rows = stmt.query([contact.map(|id| id.0)]).map_err(failed)?;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let mut card: String = row.get(0).map_err(failed)?;
+            if !card.ends_with('\n') {
+                card.push_str("\r\n");
             }
+            write(&card)?;
         }
-        Ok(cards)
+        Ok(())
     }
 
     /// The URL of the address book `account`'s contacts sync with; `None` if they don't.
@@ -355,6 +364,36 @@ impl Store {
                 "DELETE FROM address_book WHERE account_id = ?1 AND href = ?2",
                 params![account.0, href],
             )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Has the contacts kept only here sent to `account`'s address book at `url`, once each time it starts to sync.
+    /// Call it after a whole download, which has found those the server has by their UID. One that says the same as
+    /// a contact of the account stays only here.
+    pub fn give_kept_here(&mut self, account: AccountId, url: &str) -> Result<()> {
+        let tx = self.write()?;
+        let first = tx.execute(
+            "UPDATE contacts_servers SET given = 1 WHERE account_id = ?1 AND url = ?2 AND given = 0",
+            params![account.0, url],
+        )?;
+        if first == 0 {
+            return Ok(());
+        }
+        let here: Vec<ContactId> = tx
+            .prepare("SELECT id FROM address_book WHERE account_id IS NULL ORDER BY id")?
+            .query_map([], |row| row.get(0).map(ContactId))?
+            .collect::<rusqlite::Result<_>>()?;
+        for id in here {
+            let card: String = tx
+                .prepare_cached("SELECT card FROM address_book WHERE id = ?1")?
+                .query_row([id.0], |row| row.get(0))?;
+            let contact = vcard::read(&card).unwrap_or_default();
+            if !has_alike(&tx, &contact, Some(account))? {
+                tx.prepare_cached("UPDATE address_book SET account_id = ?2, waiting = 1 WHERE id = ?1")?
+                    .execute([id.0, account.0])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -606,10 +645,13 @@ fn fill(tx: &Transaction, id: ContactId, card: &str, contact: &BookContact) -> R
     Ok(())
 }
 
-/// Whether a contact here says all that `contact` does and no more.
-fn has_alike(tx: &Transaction, contact: &BookContact) -> Result<bool> {
-    let mut stmt = tx.prepare_cached("SELECT card FROM address_book WHERE sorts = ?1 AND waiting != 2")?;
-    for card in stmt.query_map([folded(contact.called())], |row| row.get::<_, String>(0))? {
+/// Whether a contact here, or one of those `account` syncs, says all that `contact` does and no more.
+fn has_alike(tx: &Transaction, contact: &BookContact, account: Option<AccountId>) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT card FROM address_book WHERE sorts = ?1 AND waiting != 2 AND (?2 IS NULL OR account_id = ?2)",
+    )?;
+    let same_name = params![folded(contact.called()), account.map(|account| account.0)];
+    for card in stmt.query_map(same_name, |row| row.get::<_, String>(0))? {
         if vcard::read(&card?).as_ref() == Some(contact) {
             return Ok(true);
         }
@@ -694,6 +736,16 @@ mod tests {
                 card: card.to_owned(),
             };
             self.store.keep_served(ACCOUNT, BOOK, &[card]).unwrap();
+        }
+
+        fn export(&self, contact: Option<ContactId>) -> String {
+            let mut file = String::new();
+            let write = |card: &str| {
+                file.push_str(card);
+                Ok::<_, Error>(())
+            };
+            self.store.export_cards(contact, write).unwrap();
+            file
         }
 
         fn waiting(&self) -> Vec<WaitingCard> {
@@ -827,11 +879,11 @@ mod tests {
         assert_eq!(book.names(""), ["Ada", "Bea"]);
 
         let ada = book.store.book("ada").unwrap()[0].id;
-        assert_eq!(book.store.export_cards(Some(ada)).unwrap(), card("Ada", "2"));
-        let all = book.store.export_cards(None).unwrap();
+        assert_eq!(book.export(Some(ada)), card("Ada", "2"));
+        let all = book.export(None);
         let mut copy = Book::new();
         assert_eq!(copy.store.import_cards(&all).unwrap(), import(2, 0, 0, 0));
-        assert_eq!(copy.store.export_cards(None).unwrap(), all);
+        assert_eq!(copy.export(None), all);
     }
 
     #[test]
@@ -968,6 +1020,37 @@ mod tests {
         let waiting = book.waiting().remove(0);
         assert_eq!(waiting.etag.as_deref(), Some("1"));
         assert!(waiting.card.contains("X-THEIRS:1"), "{}", waiting.card);
+    }
+
+    #[test]
+    fn contacts_kept_here_are_given_to_the_server_once_it_starts_to_sync() {
+        let mut book = Book::syncing();
+        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        let file = ["Ada", "Bea", "Cy"].map(|name| card(name, "1")).concat();
+        book.store.import_cards(&file).unwrap();
+        book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
+        book.serve("/a.vcf", "1", &card("Ada", "1"));
+        // Bea under a UID of the server's own.
+        book.serve("/b.vcf", "1", &card("Bea", "1").replace("UID:Bea", "UID:other"));
+        book.store
+            .give_kept_here(ACCOUNT, "https://before.example/book/")
+            .unwrap();
+        assert!(book.waiting().is_empty());
+
+        book.store.give_kept_here(ACCOUNT, BOOK).unwrap();
+        let waiting = book.waiting();
+        assert_eq!(waiting.len(), 1, "{waiting:?}");
+        assert_eq!((&waiting[0].href, &waiting[0].card), (&None, &card("Cy", "1")));
+
+        book.store
+            .sending_card(waiting[0].id, "/c.vcf", &waiting[0].card)
+            .unwrap();
+        book.store.card_refused(waiting[0].id).unwrap();
+        book.store.give_kept_here(ACCOUNT, BOOK).unwrap();
+        assert!(
+            book.waiting().is_empty(),
+            "a refused one isn't sent at every sync"
+        );
     }
 
     #[test]

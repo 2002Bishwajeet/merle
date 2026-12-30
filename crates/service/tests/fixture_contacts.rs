@@ -137,10 +137,28 @@ fn contacts_stay_in_step_between_two_computers() {
 
     // The server has the same card under an address of its own.
     let mut third = Computer::new(&book);
-    let cards = desk.store.export_cards(None).unwrap();
+    let mut cards = String::new();
+    let write = |card: &str| {
+        cards.push_str(card);
+        Ok::<_, mail_store::Error>(())
+    };
+    desk.store.export_cards(None, write).unwrap();
     third.store.import_cards(&cards).unwrap();
     third.sync();
     assert_eq!(third.contacts(), expected);
     desk.sync();
+    assert_eq!(desk.contacts(), expected);
+
+    // Contacts from before the sync go to the server too, once each.
+    let mut fourth = Computer::new(&book);
+    fourth.store.set_contacts_server(ACCOUNT, None).unwrap();
+    fourth.store.import_cards(&cards).unwrap();
+    let dee = contact("Dee", "dee@d.example");
+    fourth.store.add_to_book(&dee).unwrap();
+    fourth.store.set_contacts_server(ACCOUNT, Some(&book)).unwrap();
+    fourth.sync();
+    desk.sync();
+    let expected = [&expected[..], &[dee]].concat();
+    assert_eq!(fourth.contacts(), expected);
     assert_eq!(desk.contacts(), expected);
 }
