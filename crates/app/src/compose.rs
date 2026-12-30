@@ -833,6 +833,7 @@ impl Compose {
             account: self.draft.account,
             name: self.name(cx),
             blank: self.is_blank(),
+            protection_chosen: self.protection_chosen,
         }
     }
 
@@ -850,10 +851,19 @@ impl Compose {
         }
     }
 
-    /// Puts the caret at the end of the text of a draft brought back to the front, `large` if the one
-    /// it takes the place of was.
-    pub(crate) fn resume(&mut self, large: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Goes on with a draft brought back to the front as it `was`, `large` if the one it takes the
+    /// place of was: its recipients decide on Encrypt and Sign unless the user had, and the caret is at
+    /// the end of its text.
+    pub(crate) fn resume(
+        &mut self,
+        was: &OpenDraft,
+        large: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.large = large;
+        self.protection_chosen = was.protection_chosen;
+        self.refresh_keys(cx);
         if self.is_blank() {
             return;
         }

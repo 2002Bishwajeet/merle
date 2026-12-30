@@ -4178,8 +4178,8 @@ impl Inbox {
         let open = compose.read(cx);
         if open.floats() {
             let open = open.as_open(cx);
-            if self.open_drafts.bring(open) {
-                compose.update(cx, |compose, cx| compose.resume(large, window, cx));
+            if let Some(was) = self.open_drafts.bring(open) {
+                compose.update(cx, |compose, cx| compose.resume(&was, large, window, cx));
             }
             self.panel_rises = self.panel_place.is_none() && !window.last_input_was_keyboard();
         }

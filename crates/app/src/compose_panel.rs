@@ -29,6 +29,8 @@ pub(crate) struct OpenDraft {
     pub(crate) name: SharedString,
     /// Nobody has written in it, so the store doesn't have it.
     pub(crate) blank: bool,
+    /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
+    pub(crate) protection_chosen: bool,
 }
 
 /// The new messages open in the panel, in the order they were opened: tabs in its strip, or folded
@@ -52,14 +54,14 @@ impl OpenDrafts {
         self.drafts.iter().find(|draft| draft.id == id)
     }
 
-    /// Puts `draft` in front, at its place or after the others. Whether it was among them.
-    pub(crate) fn bring(&mut self, draft: OpenDraft) -> bool {
+    /// Puts `draft` in front, at its place or after the others. What it was if it was among them.
+    pub(crate) fn bring(&mut self, draft: OpenDraft) -> Option<OpenDraft> {
         self.front = Some(draft.id);
-        let known = self.note(&draft);
-        if !known {
+        let was = self.get(draft.id).cloned();
+        if !self.note(&draft) {
             self.drafts.push(draft);
         }
-        known
+        was
     }
 
     /// Takes over the name and state of `draft`, if it is among them.
@@ -1385,13 +1387,70 @@ mod tests {
         };
         opened.click(cx, ("more-draft", other));
         assert_eq!((opened.front(cx), opened.focus(cx)), (Some(other), "panel"));
-        opened.press(cx, &["escape", "f6"]);
-        assert_eq!(opened.focus(cx), "reader");
-        opened.press(cx, &["c"]);
+        opened.press(cx, &["escape", "c"]);
         let fourth = opened.front(cx).expect("C writes a new one");
         assert_eq!(opened.open(cx), [first, second, third, fourth]);
-        opened.press(cx, &["escape"]);
-        assert_eq!(opened.focus(cx), "reader", "back where it was");
+    }
+
+    #[gpui_kit::test]
+    async fn esc_goes_back_to_the_reader_or_the_list_as_c_left_it(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        // The focus is said to come and go only in the active window.
+        opened.act(cx, |window, _| window.activate_window());
+        for (there, left) in [(&["f6"][..], "reader"), (&["f6", "f6"], "list")] {
+            opened.press(cx, there);
+            assert_eq!(opened.focus(cx), left);
+            opened.press(cx, &["c"]);
+            assert_eq!(opened.focus(cx), "panel", "from the {left}");
+            opened.press(cx, &["escape"]);
+            assert_eq!((opened.is_open(cx), opened.focus(cx)), (false, left));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_brought_back_follows_its_recipients_keys_until_the_user_chose(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let to_self = |cx: &mut TestAppContext| {
+            let from = opened.draft(cx).expect("open").from;
+            opened.act(cx, |window, cx| {
+                let open = opened.inbox.read(cx).compose().expect("open").clone();
+                open.update(cx, |open, cx| open.edit_recipients(window, cx));
+            });
+            opened.write(cx, &from.email);
+            from
+        };
+        let encrypts = |cx: &mut TestAppContext| opened.draft(cx).expect("open").encrypt;
+        let fold = |cx: &mut TestAppContext| {
+            opened.click(cx, "compose-body");
+            opened.press(cx, &["escape"]);
+            opened.settle(cx);
+        };
+
+        let before_the_key = opened.compose(cx, "Lunch", "");
+        let from = to_self(cx);
+        assert!(!encrypts(cx), "there is no key yet");
+        fold(cx);
+        cx.update(|cx| {
+            let mail = opened.inbox.read(cx).mail().clone();
+            mail.update(cx, |mail, cx| {
+                mail.generate_key(&from).unwrap();
+                mail.change_settings(|settings| settings.auto_encrypt = true, cx)
+                    .unwrap();
+            });
+        });
+        opened.click(cx, ("folded-draft", before_the_key));
+        assert!(encrypts(cx), "the key came while it was folded");
+
+        let after_the_key = opened.compose(cx, "Lisbon", "");
+        fold(cx);
+        opened.click(cx, ("folded-draft", after_the_key));
+        to_self(cx);
+        assert!(encrypts(cx), "the recipient came after it was folded");
+        opened.click(cx, "compose-encrypt");
+        assert!(!encrypts(cx));
+        fold(cx);
+        opened.click(cx, ("folded-draft", after_the_key));
+        assert!(!encrypts(cx), "the user turned it off");
     }
 
     #[gpui_kit::test]
