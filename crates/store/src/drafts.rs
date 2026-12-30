@@ -134,24 +134,22 @@ impl Store {
     /// The drafts being written whose latest version no save to the server was queued for, and
     /// that may go there: not those to be encrypted, or whose copy there is on its way to Trash or
     /// back.
-    ///
-    /// Their images are left out: [`Store::draft_images`] reads them.
-    pub fn drafts_owed(&self) -> Result<Vec<LocalDraft>> {
+    pub fn drafts_owed(&self) -> Result<Vec<u64>> {
         self.owed_from(1)
     }
 
     /// Those of [`Store::drafts_owed`] that came back from Trash and weren't kept again since, so
     /// that no editor is about to save them.
-    pub fn drafts_owed_since_trash(&self) -> Result<Vec<LocalDraft>> {
+    pub fn drafts_owed_since_trash(&self) -> Result<Vec<u64>> {
         self.owed_from(OWED_SINCE_TRASH)
     }
 
-    fn owed_from(&self, least: u8) -> Result<Vec<LocalDraft>> {
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {DRAFT_COLUMNS} FROM drafts WHERE owed >= ?1 AND sending = 0 AND encrypt = 0
-             AND id NOT IN (SELECT draft FROM trashed_drafts) ORDER BY id"
-        ))?;
-        let drafts = stmt.query_map([least], draft)?;
+    fn owed_from(&self, least: u8) -> Result<Vec<u64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM drafts WHERE owed >= ?1 AND sending = 0 AND encrypt = 0
+             AND id NOT IN (SELECT draft FROM trashed_drafts) ORDER BY id",
+        )?;
+        let drafts = stmt.query_map([least], |row| row.get(0))?;
         Ok(drafts.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -812,14 +810,7 @@ pub(crate) mod tests {
             encrypt: false,
             ..draft(1, None)
         };
-        let owed = |store: &Store| -> Vec<u64> {
-            store
-                .drafts_owed()
-                .unwrap()
-                .into_iter()
-                .map(|draft| draft.id)
-                .collect()
-        };
+        let owed = |store: &Store| store.drafts_owed().unwrap();
         store.put_draft(&first).unwrap();
         let kept = owed(&store);
         store.draft_queued_for_server(&first).unwrap();
@@ -845,18 +836,14 @@ pub(crate) mod tests {
             ..draft(1, None)
         };
         store.put_draft(&kept).unwrap();
-        let mut owed = store.drafts_owed().unwrap().remove(0);
-        assert!(owed.inline.is_empty());
-        store.draft_queued_for_server(&owed).unwrap();
-        let without_images = store.drafts_owed().unwrap().len();
-        store.draft_queued_for_server(&kept).unwrap();
-        let queued = store.drafts_owed().unwrap().len();
-
-        store.put_draft(&kept).unwrap();
-        owed.inline = store.draft_images(1).unwrap();
-        store.draft_queued_for_server(&owed).unwrap();
-        let read_back = store.drafts_owed().unwrap().len();
-        assert_eq!((without_images, queued, read_back), (1, 0, 0));
+        let without_images = store.draft_without_images(1);
+        let mut owed = Vec::new();
+        for saved in [without_images, store.draft(1), Ok(Some(kept.clone()))] {
+            store.put_draft(&kept).unwrap();
+            store.draft_queued_for_server(&saved.unwrap().unwrap()).unwrap();
+            owed.push(store.drafts_owed().unwrap());
+        }
+        assert_eq!(owed, [vec![1], vec![], vec![]]);
     }
 
     #[test]
@@ -871,7 +858,7 @@ pub(crate) mod tests {
                 ..draft(2, None)
             })
             .unwrap();
-        assert_eq!(store.drafts_owed().unwrap(), Vec::new());
+        assert!(store.drafts_owed().unwrap().is_empty());
     }
 
     fn kept_here(store: &Store) -> Vec<u64> {
@@ -1237,7 +1224,7 @@ pub(crate) mod tests {
             Some(engine::Action::AppendDraft { replaces, .. }) => replaces,
             _ => Vec::new(),
         };
-        assert_eq!((replaces, store.drafts_owed().unwrap()), (vec![copy], Vec::new()));
+        assert_eq!((replaces, store.drafts_owed().unwrap().len()), (vec![copy], 0));
     }
 
     #[test]

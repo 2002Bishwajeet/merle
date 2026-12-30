@@ -13,24 +13,23 @@ use std::os::unix::net::UnixDatagram;
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-use common::{Home, Running, alice, asked, person, random_secret, run, with_mail};
+use common::{Home, Running, STOPS_WITHIN, alice, asked, person, random_secret, run, with_mail};
 use engine::{AccountId, LocalDraft};
-use gateway::{Owner, gateway, link, wait_until_open, web};
+use gateway::{Gateway, Owner, gateway, link, wait_until_open, web};
 use mail_store::{Agreement, AskedBy, ClientAction, SEND_WAITS};
 use rmcp::ServiceExt as _;
+use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::auth::{AuthClient, AuthorizationRequest, OAuthState};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_mcp_client_signs_in_through_a_gateway_and_calls_a_tool() {
-    let home = Home::new();
-    with_mail(&home, "Lunch at noon");
-    let gateway = gateway(&home);
-    let link = link(asked(&home, "passkey add"));
+/// Signs an MCP client in through `gateway` to a server started on `home`, which holds mail, and has
+/// it read a message. The client stays connected.
+async fn signed_in_agent(home: &Home, gateway: &Gateway) -> (Running, RunningService<RoleClient, ()>) {
+    let link = link(asked(home, "passkey add"));
     let server = home.start();
-    wait_until_open(&server, &gateway);
+    wait_until_open(&server, gateway);
     let mut owner = Owner::with(&link).await;
 
     let endpoint = format!("{}/mcp", gateway.origin());
@@ -53,6 +52,16 @@ async fn an_mcp_client_signs_in_through_a_gateway_and_calls_a_tool() {
     let read = mcp::call(&client, "read_message", json!({ "id": 1 })).await;
     assert!(mcp::text(&read).contains("Lunch at noon"));
 
+    (server, client)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_mcp_client_signs_in_through_a_gateway_and_calls_a_tool() {
+    let home = Home::new();
+    with_mail(&home, "Lunch at noon");
+    let gateway = gateway(&home);
+    let (server, client) = signed_in_agent(&home, &gateway).await;
+
     let grants = asked(&home, "grant list").printed();
     let grant: Vec<&str> = grants.trim_end().split('\t').collect();
     assert_eq!(grant[1..5], ["Notes", "read,draft", "1", &*gateway.client()]);
@@ -63,6 +72,22 @@ async fn an_mcp_client_signs_in_through_a_gateway_and_calls_a_tool() {
         log.contains(&format!("the owner gave an agent the grant {}", grant[0])),
         "{log}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn perf_a_server_with_an_agent_connected_stops_in_time() {
+    let home = Home::new();
+    with_mail(&home, "Lunch at noon");
+    let gateway = gateway(&home);
+    let (server, _client) = signed_in_agent(&home, &gateway).await;
+    let stopped = server.stop("TERM");
+    assert!(
+        stopped.took < STOPS_WITHIN,
+        "it took {:?}:\n{}",
+        stopped.took,
+        stopped.log
+    );
+    stopped.cleanly();
 }
 
 #[test]

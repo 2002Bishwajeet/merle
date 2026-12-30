@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -8,6 +9,8 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
+    // Without it Gradle packages the Rust library with its symbol table, 1 MB of the download.
+    ndkVersion = "27.1.12297006"
 
     defaultConfig {
         applicationId = "email.merle.android"
@@ -26,6 +29,9 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
+
+    // The etchings of the empty mailboxes are the desktop app's own files.
+    sourceSets["main"].assets.directories.add("../../../crates/app/assets/quiet")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -62,6 +68,10 @@ androidComponents {
     }
 }
 
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("stability.conf"))
+}
+
 dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.activity.compose)
@@ -69,8 +79,13 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.navigation.compose)
+    implementation(libs.serialization.core)
     implementation(libs.jna) { artifact { type = "aar" } }
 
+    debugImplementation(libs.compose.ui.test.manifest)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.test.junit)
     androidTestImplementation(libs.test.runner)
 }

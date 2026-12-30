@@ -1561,10 +1561,14 @@ impl Mail {
         self.save_drafts(self.store.drafts_owed_since_trash(), cx);
     }
 
-    fn save_drafts(&mut self, owed: mail_store::Result<Vec<LocalDraft>>, cx: &mut Context<Self>) {
-        match owed {
-            Ok(owed) => {
-                for draft in owed {
+    fn save_drafts(&mut self, owed: mail_store::Result<Vec<u64>>, cx: &mut Context<Self>) {
+        let drafts = owed.and_then(|owed| {
+            let drafts = owed.into_iter().map(|id| self.store.draft_without_images(id));
+            drafts.collect::<mail_store::Result<Vec<_>>>()
+        });
+        match drafts {
+            Ok(drafts) => {
+                for draft in drafts.into_iter().flatten() {
                     self.queue_draft(draft, true, cx).detach();
                 }
             }

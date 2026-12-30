@@ -210,7 +210,7 @@ fn a_draft_owed_to_its_server_is_saved_there_once_and_with_its_images() {
     let images = mail_mime::parse(&message).attachments.into_iter();
     let images: Vec<_> = images.map(|image| image.content_id).collect();
     assert_eq!(images, [Some("chart@x".to_owned())]);
-    assert_eq!(store.drafts_owed().unwrap(), []);
+    assert_eq!(store.drafts_owed().unwrap(), Vec::<u64>::new());
 }
 
 #[test]

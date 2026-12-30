@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="aegean">#1f5fa6</color>
+    <color name="ink">#19202a</color>
 </resources>

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use engine::{Account, AccountId, LocalDraft, Protocol, SyncEvent};
+use engine::{Account, AccountId, Protocol, SyncEvent};
 use mail_mcp::{KeyringConnect, MailServer};
 use mail_service::{
     Login, Report, Sending, SmtpLogin, Status, Worker, draft_save, runtime, wait_for, wait_for_rounds,
@@ -552,20 +552,20 @@ impl Server<'_> {
             log::warn!("the drafts owed to the servers weren't read: {error}");
             Vec::new()
         });
-        for draft in owed {
-            let id = draft.id;
-            if let Err(error) = self.save_draft(draft) {
+        for id in owed {
+            if let Err(error) = self.save_draft(id) {
                 log::warn!("draft {id} wasn't saved to its server: {error}");
             }
         }
     }
 
-    /// Queues saving `draft`, which comes without its images.
-    fn save_draft(&mut self, mut draft: LocalDraft) -> Result<(), Unsaved> {
+    fn save_draft(&mut self, id: u64) -> Result<(), Unsaved> {
+        let Some(draft) = self.store.draft(id)? else {
+            return Ok(());
+        };
         let Some(syncing) = self.accounts.get(&draft.account) else {
             return Ok(());
         };
-        draft.inline = self.store.draft_images(draft.id)?;
         let save = draft_save(&syncing.account.identities, &draft, Some(&self.store))
             .map_err(|_| Unsaved::Attachment)?;
         self.store.queue(draft.account, &save)?;
