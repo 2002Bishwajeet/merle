@@ -111,21 +111,21 @@ fn a_message_nothing_was_written_in_leaves_nothing_behind() {
     let account = account(&store);
     let untouched = store.clone().write(account).unwrap();
     let id = untouched.draft().unwrap().id;
-    untouched.close().unwrap();
+    assert!(!untouched.put_away().unwrap());
     assert!(matches!(store.clone().open_draft(id), Err(MailError::Gone)));
 
     let emptied = store.clone().write(account).unwrap();
     changed(&emptied, |fields| fields.body = text("Hello"));
     assert_eq!(store.drafts_here(account).unwrap().len(), 1);
     changed(&emptied, |fields| fields.body = text(" \n"));
-    emptied.close().unwrap();
+    assert!(!emptied.put_away().unwrap());
     assert!(store.drafts_here(account).unwrap().is_empty());
 
     // An answer has recipients and a subject of its own accord.
     let answer = answer(&store, "Minutes", AnswerKind::ReplyAll);
     changed(&answer, |fields| fields.body = text("Hello"));
     changed(&answer, |fields| fields.body = text(""));
-    answer.close().unwrap();
+    assert!(!answer.put_away().unwrap());
     assert!(store.drafts_here(account).unwrap().is_empty());
 }
 
@@ -162,7 +162,7 @@ fn reply_all_leaves_out_the_user_and_a_second_answer_goes_on_with_the_first() {
     assert!(answered.quoted.contains("> Short this time."), "{answered:?}");
 
     changed(&all, |fields| fields.body = text("I can bring one."));
-    all.close().unwrap();
+    assert!(all.put_away().unwrap());
     let again = answer(&store, "Minutes", AnswerKind::ReplyAll).draft().unwrap();
     assert_eq!(
         (again.id, again.fields.body.text.as_str()),
@@ -201,7 +201,7 @@ fn a_file_is_copied_so_the_app_can_delete_its_own() {
     assert!(matches!(gone, Err(MailError::FileUnreadable { name }) if name == "Other.txt"));
     changed(&writing, |fields| fields.to = people("ada@example.org"));
     // Saving to the server reads the copy.
-    writing.close().unwrap();
+    writing.put_away().unwrap();
     let reopened = store.open_draft(writing.draft().unwrap().id).unwrap();
     assert_eq!(reopened.draft().unwrap().files, [file]);
 }
@@ -245,7 +245,7 @@ fn the_answer_to_an_encrypted_email_is_encrypted_and_stays_on_the_phone() {
     let reply = answer(&store, "Keys to the flat", AnswerKind::Reply);
     assert!(reply.state().encrypted);
     changed(&reply, |fields| fields.body = text("Thank you"));
-    reply.close().unwrap();
+    reply.put_away().unwrap();
     let here = store.drafts_here(account(&store)).unwrap();
     assert!(here[0].encrypted && here[0].person.name == "Inès Laurent");
 }
@@ -270,7 +270,7 @@ fn a_message_that_cannot_go_says_why_and_one_handed_over_can_be_taken_back() {
     writing.send().unwrap();
     assert!(store.drafts_here(account).unwrap().is_empty(), "it is being sent");
     changed(&writing, |fields| fields.body = text("too late"));
-    writing.close().unwrap();
+    writing.put_away().unwrap();
     let Draft { id, .. } = writing.draft().unwrap();
     let back = store.clone().open_draft(id).unwrap().draft().unwrap();
     assert_eq!(back.fields.body.text, "I attached the plan.");

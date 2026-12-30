@@ -32,7 +32,7 @@ private const val BETWEEN_READS = 300L
 private const val CHECKING_SHOWS = 600L
 
 /** The mailbox on screen, and what is filed out of it, from the list or from the reader over it. */
-class MailListViewModel(private val mail: MailRepository, account: MailAccount, private val saved: SavedStateHandle) : ViewModel() {
+class MailListViewModel(private val mail: MailRepository, private val account: MailAccount, private val saved: SavedStateHandle) : ViewModel() {
     private val _uiState = MutableStateFlow(MailListUiState(account))
     val uiState: StateFlow<MailListUiState> = _uiState.asStateFlow()
 
@@ -58,7 +58,7 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
     private fun startOver(key: String, chosen: Any, change: (MailListUiState) -> MailListUiState) {
         saved[key] = chosen
         loading.clear()
-        _uiState.update { change(it).copy(isRead = false, lines = emptyList(), rows = emptyMap()) }
+        _uiState.update { change(it).copy(isRead = false, lines = emptyList(), rows = emptyMap(), draftsHere = emptyList()) }
         attempt { refresh() }
     }
 
@@ -72,8 +72,9 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
             val folder = folders.firstOrNull { it.id == wanted } ?: folders.firstOrNull { it.role == FolderRole.INBOX } ?: folders.firstOrNull() ?: return@read null
             val tab = tabs.firstOrNull { it.id == wantedTab } ?: tabs.firstOrNull()
             val lines = linesOf(store.conversations(folder.id, tab?.id), ZoneId.systemDefault())
-            val rows = store.threads(folder.id, held.toList()).associateBy(ThreadSummary::id);
-            { now: MailListUiState -> now.copy(folders = folders, tabs = tabs, folder = folder, tab = tab, isRead = true, lines = lines, rows = now.rows - held + rows) }
+            val rows = store.threads(folder.id, held.toList()).associateBy(ThreadSummary::id)
+            val draftsHere = if (folder.role == FolderRole.DRAFTS) store.draftsHere(account.id) else emptyList();
+            { now: MailListUiState -> now.copy(folders = folders, tabs = tabs, folder = folder, tab = tab, isRead = true, lines = lines, rows = now.rows - held + rows, draftsHere = draftsHere) }
         }
         // Another mailbox was chosen meanwhile, which reads its own.
         if (change == null || wanted != saved.get<Long>(FOLDER)?.toULong() || wantedTab != saved.get<String>(TAB)) return@withLock
@@ -120,7 +121,9 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
         }
     }
 
-    fun sayNotBuilt(@StringRes feature: Int) = say(Notice(Words.Own(R.string.not_built, Words.Own(feature))))
+    fun sayNotBuilt(@StringRes feature: Int) = say(Words.Own(R.string.not_built, Words.Own(feature)))
+
+    fun say(words: Words) = say(Notice(words))
 
     private fun say(notice: Notice) = _uiState.update { it.copy(notice = notice) }
 

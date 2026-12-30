@@ -31,7 +31,7 @@ pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone}
 pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
-pub use rich::{Look, Mark, RichText, link_address};
+pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };

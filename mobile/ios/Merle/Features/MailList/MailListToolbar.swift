@@ -7,6 +7,7 @@ struct MailListToolbar: ToolbarContent {
     let list: MailList
     let zoom: Namespace.ID
     let chooseMailbox: () -> Void
+    let compose: () -> Void
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
@@ -27,7 +28,7 @@ struct MailListToolbar: ToolbarContent {
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
-            Button { list.notBuilt("Compose") } label: {
+            Button(action: compose) {
                 Label("Compose", image: .squarePen).foregroundStyle(Color.ctaInk)
             }
             .buttonStyle(.glassProminent)

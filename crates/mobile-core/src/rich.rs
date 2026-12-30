@@ -52,6 +52,90 @@ pub fn link_address(typed: &str) -> Option<String> {
     }
 }
 
+/// A change to a text: `text` in place of what is from `start` to `end`, counted as in [`Mark`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TextEdit {
+    pub start: u32,
+    pub end: u32,
+    pub text: String,
+}
+
+/// What follows once Return was typed and the cursor is at `at`, on the new line: a list goes on with its next
+/// marker, and an item left empty ends it.
+#[uniffi::export]
+pub fn after_return(text: &str, at: u32) -> Option<TextEdit> {
+    let (start, line) = lines(text).find(|(start, line)| start + units(line) + 1 == at)?;
+    let item = Item::of(line)?;
+    if line.len() == item.marker {
+        return Some(TextEdit {
+            start,
+            end: at,
+            text: String::new(),
+        });
+    }
+    let text = match item.number {
+        Some(number) => format!("{}. ", number.saturating_add(1)),
+        None => BULLET.to_owned(),
+    };
+    Some(TextEdit {
+        start: at,
+        end: at,
+        text,
+    })
+}
+
+/// Whether every line from `start` to `end` that has text is in a list.
+#[uniffi::export]
+pub fn is_list(text: &str, start: u32, end: u32) -> bool {
+    let lines = chosen(text, start, end);
+    !lines.is_empty() && lines.iter().all(|(_, line)| Item::of(line).is_some())
+}
+
+/// Makes the lines from `start` to `end` a bulleted list, or takes them out of theirs when all are in one. The last
+/// change comes first, so each one leaves the places of the next as they are.
+#[uniffi::export]
+pub fn toggle_list(text: &str, start: u32, end: u32) -> Vec<TextEdit> {
+    let ends = is_list(text, start, end);
+    let mut edits: Vec<TextEdit> = chosen(text, start, end)
+        .into_iter()
+        .filter_map(|(start, line)| match (Item::of(line), ends) {
+            (Some(item), true) => Some(TextEdit {
+                start,
+                end: start + units(&line[..item.marker]),
+                text: String::new(),
+            }),
+            (None, false) => Some(TextEdit {
+                start,
+                end: start,
+                text: BULLET.to_owned(),
+            }),
+            _ => None,
+        })
+        .collect();
+    edits.reverse();
+    edits
+}
+
+/// The lines from `start` to `end` and where they start. Of several, those without text don't count.
+fn chosen(text: &str, start: u32, end: u32) -> Vec<(u32, &str)> {
+    let mut lines: Vec<(u32, &str)> = lines(text)
+        .filter(|(at, line)| *at <= end && start <= at + units(line))
+        .collect();
+    if lines.len() > 1 {
+        lines.retain(|(_, line)| !line.trim().is_empty());
+    }
+    lines
+}
+
+fn lines(text: &str) -> impl Iterator<Item = (u32, &str)> {
+    let mut at = 0;
+    text.split('\n').map(move |line| {
+        let start = at;
+        at += units(line) + 1;
+        (start, line)
+    })
+}
+
 impl RichText {
     /// The HTML it goes out as; empty for no text.
     pub(crate) fn html(&self) -> String {
@@ -284,6 +368,47 @@ mod tests {
         Look::Link {
             address: address.to_owned(),
         }
+    }
+
+    fn edited(text: &str, edits: &[TextEdit]) -> String {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        for edit in edits {
+            units.splice(edit.start as usize..edit.end as usize, edit.text.encode_utf16());
+        }
+        String::from_utf16(&units).expect("no edit cuts a character in two")
+    }
+
+    #[test]
+    fn return_goes_on_with_a_list_and_ends_it_on_an_empty_item() {
+        // `|` is where the cursor is once Return was typed.
+        for (typed, wanted) in [
+            ("• 🥐\n|", "• 🥐\n• "),
+            ("• milk\n|tea", "• milk\n• tea"),
+            ("9. nine\n|", "9. nine\n10. "),
+            ("• milk\n• \n|", "• milk\n"),
+            ("1. \n|\nEnd", "\nEnd"),
+            ("Hi Nora,\n|", "Hi Nora,\n"),
+            ("\n|• milk", "\n• milk"),
+        ] {
+            let at = units(typed.split('|').next().unwrap_or_default());
+            let text = typed.replace('|', "");
+            let edits: Vec<TextEdit> = after_return(&text, at).into_iter().collect();
+            assert_eq!(edited(&text, &edits), wanted, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn the_list_button_makes_a_list_of_the_chosen_lines_and_takes_them_out_again() {
+        let text = "🥐\nmilk\n\ntea\nEnd";
+        let list = "• 🥐\n• milk\n\n• tea\nEnd";
+        assert!(!is_list(text, 1, 9));
+        assert_eq!(edited(text, &toggle_list(text, 1, 9)), list);
+        assert!(is_list(list, 0, 15));
+        assert_eq!(edited(list, &toggle_list(list, 0, 15)), text);
+        // Half a list becomes a whole one, and an empty line starts one.
+        assert_eq!(edited("• a\nb", &toggle_list("• a\nb", 0, 5)), "• a\n• b");
+        assert_eq!(edited("", &toggle_list("", 0, 0)), "• ");
+        assert_eq!(edited("3. c", &toggle_list("3. c", 4, 4)), "c");
     }
 
     #[test]

@@ -16,6 +16,16 @@ extension Date {
         return "\(shortDay), \(time)"
     }
 
+    /// "today at 08:49", "19 December 2026 at 10:02".
+    var inSentence: String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .long
+        formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
+        formatter.formattingContext = .middleOfSentence
+        return formatter.string(from: self)
+    }
+
     /// "Today", "Yesterday", "19 Dec".
     var shortDay: String {
         let calendar = Calendar.current

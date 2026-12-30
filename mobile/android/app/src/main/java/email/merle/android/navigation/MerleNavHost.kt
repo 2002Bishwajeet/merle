@@ -21,20 +21,29 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import email.merle.android.R
+import email.merle.android.compose.ComposeScreen
+import email.merle.android.compose.ComposeUiState.Ending
+import email.merle.android.compose.ComposeViewModel
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Words
 import email.merle.android.design.enter
 import email.merle.android.design.exit
+import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListScreen
 import email.merle.android.list.MailListViewModel
 import email.merle.android.reader.ReaderScreen
 import email.merle.android.reader.ReaderViewModel
+import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
+import email.merle.core.AnswerKind
+import email.merle.core.FolderRole
 import email.merle.core.MailAccount
 
 /** The app's screens, and the notice over them. */
@@ -46,6 +55,18 @@ fun MerleNavHost(
     list: MailListViewModel = viewModel { MailListViewModel(mail, account, createSavedStateHandle()) },
 ) {
     val nav = rememberNavController()
+    val current by nav.currentBackStackEntryAsState()
+    val signedIn by session.uiState.collectAsStateWithLifecycle()
+    val ended = { ending: Ending ->
+        nav.popBackStack()
+        val isOffline = signedIn.link is Link.Waiting
+        when (ending) {
+            Ending.Sent -> list.say(Words.Own(if (isOffline) R.string.sends_when_online else R.string.sending))
+            Ending.InDrafts -> list.say(Words.Own(R.string.saved_in_drafts))
+            Ending.Gone -> Unit
+            is Ending.NotOpened -> list.say(ending.reason)
+        }
+    }
     val motion = MaterialTheme.motionScheme
     Box(Modifier.fillMaxSize()) {
         NavHost(
@@ -57,16 +78,48 @@ fun MerleNavHost(
             popExitTransition = { motion.exit(-1) },
         ) {
             composable<MailListRoute> {
-                MailListScreen(list, session) { thread, folder ->
-                    nav.navigate(ReaderRoute(folder.toLong(), thread.toLong())) { launchSingleTop = true }
+                MailListScreen(list, session) { action ->
+                    val route: Any = when (action) {
+                        is MailListAction.OpenDraft -> DraftRoute(action.draft.toLong())
+                        is MailListAction.OpenUnsent -> DraftRoute(action.message.draft.toLong(), action.message.reason)
+                        is MailListAction.Open -> {
+                            val isDraft = list.uiState.value.folder?.role == FolderRole.DRAFTS
+                            val (folder, thread) = action.folder.toLong() to action.thread.toLong()
+                            if (isDraft) SavedDraftRoute(folder, thread) else ReaderRoute(folder, thread)
+                        }
+                        else -> WriteRoute
+                    }
+                    nav.navigate(route) { launchSingleTop = true }
                 }
             }
             composable<ReaderRoute> { entry ->
-                val current by nav.currentBackStackEntryAsState()
-                val isLeft = current != null && current?.id != entry.id
+                // Not while an answer is written over it.
+                val isLeft = current?.destination?.hasRoute<MailListRoute>() == true
                 val route = entry.toRoute<ReaderRoute>()
                 val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong()) }
-                ReaderScreen(reader, list, isLeft) { nav.popBackStack<MailListRoute>(inclusive = false) }
+                val answer = { message: ULong, kind: AnswerKind -> nav.navigate(AnswerRoute(message.toLong(), kind.ordinal)) { launchSingleTop = true } }
+                ReaderScreen(reader, list, isLeft, answer) { nav.popBackStack<MailListRoute>(inclusive = false) }
+            }
+            composable<WriteRoute> {
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account.id) } } }, ended)
+            }
+            composable<DraftRoute> { entry ->
+                val route = entry.toRoute<DraftRoute>()
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle(), route.refusal) { mail.read { it.openDraft(route.draft.toULong()) } } }, ended)
+            }
+            composable<SavedDraftRoute> { entry ->
+                val route = entry.toRoute<SavedDraftRoute>()
+                val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong()) } } }
+                ComposeScreen(draft) { ending ->
+                    ended(ending)
+                    // One that can't be edited here can still be read.
+                    if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread))
+                }
+            }
+            composable<AnswerRoute> { entry ->
+                val route = entry.toRoute<AnswerRoute>()
+                val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), AnswerKind.entries[route.kind], account.id) } }
+                ComposeScreen(answer, ended)
             }
         }
         Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))

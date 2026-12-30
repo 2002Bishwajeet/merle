@@ -23,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
+import email.merle.core.AnswerKind
 
 /** What to do with a conversation, floating over it: filing it, and answering it as the main thing. */
 @Composable
@@ -32,7 +33,7 @@ fun ReaderToolbar(state: ReaderUiState, onAction: (ReaderAction) -> Unit, modifi
     HorizontalFloatingToolbar(
         expanded = true,
         floatingActionButton = {
-            FloatingToolbarDefaults.VibrantFloatingActionButton({ onAction(ReaderAction.Reply) }, containerColor = fab, contentColor = MaterialTheme.colorScheme.onPrimary) {
+            FloatingToolbarDefaults.VibrantFloatingActionButton({ onAction(ReaderAction.Answer(AnswerKind.REPLY)) }, containerColor = fab, contentColor = MaterialTheme.colorScheme.onPrimary) {
                 Icon(painterResource(R.drawable.ic_reply), stringResource(R.string.reply))
             }
         },
@@ -50,8 +51,9 @@ fun ReaderToolbar(state: ReaderUiState, onAction: (ReaderAction) -> Unit, modifi
             ToolbarButton(R.drawable.ic_ellipsis, R.string.more) { isOpen = true }
             DropdownMenu(isOpen, { isOpen = false }, offset = DpOffset(0.dp, (-16).dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
                 if ((state.newest?.correspondents ?: 0uL) > 1uL) {
-                    DropdownMenuItem({ Text(stringResource(R.string.reply_all)) }, { pick(ReaderAction.ReplyAll) })
+                    DropdownMenuItem({ Text(stringResource(R.string.reply_all)) }, { pick(ReaderAction.Answer(AnswerKind.REPLY_ALL)) })
                 }
+                DropdownMenuItem({ Text(stringResource(R.string.forward)) }, { pick(ReaderAction.Answer(AnswerKind.FORWARD)) })
                 DropdownMenuItem({ Text(stringResource(R.string.mark_unread)) }, { pick(ReaderAction.MarkUnread) })
             }
         }

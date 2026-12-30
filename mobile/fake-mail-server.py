@@ -2,7 +2,8 @@
 """A mail server for the iPhone app's UI tests, which scripts/mobile-ios.sh starts: the simulator shares the Mac's
 network. IMAP on port 31994 and SMTP on 31466 of 127.0.0.1, with a certificate made here, which only debug builds take
 and only from this computer. It has one account, whose password is "right-password", with one email in its inbox. It
-prints what it hears, and refuses a command it doesn't know. How sync copes with a real server is tested in
+takes any message to send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't
+know. How sync copes with a real server is tested in
 crates/mobile-core/tests/fixture_sync.rs.
 """
 
@@ -116,6 +117,13 @@ class Smtp(Mail):
         while line := self.rfile.readline().decode().strip():
             print("SMTP", line, flush=True)
             name = line.split()[0].upper()
+            if name == "DATA":
+                self.say("354 go on\r\n")
+                while (text := self.rfile.readline().decode().rstrip("\r\n")) != ".":
+                    print("SMTP text", text, flush=True)
+            if "REFUSED@EXAMPLE.ORG" in line.upper():
+                self.say("550 5.1.1 nobody here has that address\r\n")
+                continue
             answers = {"EHLO": "250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN LOGIN", "AUTH": "235 signed in", "STARTTLS": "220 go on", "QUIT": "221 bye"}
             self.say(f"{answers.get(name, '250 fine')}\r\n")
             if name == "STARTTLS":

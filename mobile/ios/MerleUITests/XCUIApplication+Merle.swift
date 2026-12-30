@@ -9,6 +9,24 @@ extension XCUIApplication {
         return app
     }
 
+    /// Signs in to mobile/fake-mail-server.py with `password`.
+    func enterServers(password: String) {
+        buttons["Get started"].tap()
+        fill(textFields["Email address"], with: "bea@merle.invalid\n")
+        XCTAssert(secureTextFields["App password"].waitForExistence(timeout: 30))
+        fill(secureTextFields["App password"], with: password)
+        fill(textFields["Incoming, IMAP"], with: "127.0.0.1")
+        fill(textFields["Port"].firstMatch, with: "31994")
+        fill(textFields["Outgoing, SMTP"], with: "127.0.0.1")
+        fill(textFields.matching(identifier: "Port").element(boundBy: 1), with: "31466")
+        buttons["Sign in"].tap()
+    }
+
+    func signIn() {
+        enterServers(password: "right-password")
+        XCTAssert(staticTexts["Your mail is here"].waitForExistence(timeout: 30))
+    }
+
     func row(from name: String) -> XCUIElement {
         buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
     }
@@ -35,6 +53,8 @@ extension XCTestCase {
         let measurable = XCUIAccessibilityAuditType.all.subtracting([.contrast, .dynamicType, .textClipped]).subtracting(skipped)
         try app.performAccessibilityAudit(for: measurable) { issue in
             let element = issue.element
+            // The keyboard is the system's.
+            if app.keyboards.count > 0, let element, element.frame.minY >= app.keyboards.firstMatch.frame.minY - 50 { return true }
             // The step mark only informs, and an address is as readable as its owner made it.
             if issue.auditType == .hitRegion, element?.elementType == .other { return true }
             if issue.auditType == .sufficientElementDescription, element?.label.contains("@") == true { return true }

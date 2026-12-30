@@ -4,6 +4,7 @@ import SwiftUI
 struct ReaderView: View {
     @State var reader: Reader
     let list: MailList
+    let answer: (UInt64, AnswerKind) -> Void
 
     var body: some View {
         ScrollView {
@@ -32,7 +33,7 @@ struct ReaderView: View {
         .navigationTitle(reader.conversation?.subject ?? "")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
-        .toolbar { ReaderToolbar(reader: reader, list: list) }
+        .toolbar { ReaderToolbar(reader: reader, list: list, answer: answer) }
         .onDisappear { reader.isShown = false }
         .task {
             await reader.load()

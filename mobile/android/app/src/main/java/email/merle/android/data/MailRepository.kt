@@ -1,5 +1,7 @@
 package email.merle.android.data
 
+import email.merle.core.AnswerKind
+import email.merle.core.DraftFile
 import email.merle.core.MailAccount
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
@@ -7,7 +9,10 @@ import email.merle.core.Servers
 import email.merle.core.SyncNews
 import email.merle.core.SyncWatcher
 import email.merle.core.Syncing
+import email.merle.core.Writing
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
@@ -20,6 +25,8 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private const val ATTACHING = "attaching-"
 
 /**
  * The mail in [directory], open for as long as the app runs. Every call into the Rust side blocks, so none is made on
@@ -85,7 +92,7 @@ open class MailRepository(
         try {
             read { running = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
-                if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep) changes.tryEmit(Unit)
+                if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep || one is SyncNews.Sent || one is SyncNews.NotSent) changes.tryEmit(Unit)
                 hear(one)
             }
         } finally {
@@ -109,9 +116,31 @@ open class MailRepository(
     /** Gets the text of an email that isn't here yet. */
     open suspend fun download(message: ULong, account: ULong) = read { it.download(message, passwords.load(account)) }
 
+    /** The answer to [message]. A forward gets the files that are still on the server. */
+    suspend fun answer(message: ULong, kind: AnswerKind, account: ULong): Writing = read { store ->
+        val password = if (kind == AnswerKind.FORWARD) runCatching { passwords.load(account) }.getOrNull() else null
+        store.answer(message, kind, password)
+    }
+
+    /** Attaches a copy of [picked] to the message being written. */
+    suspend fun attach(writing: Writing, picked: PickedFile): DraftFile = read {
+        val name = picked.name
+        val copy = File(directory, "$ATTACHING${UUID.randomUUID()}")
+        try {
+            picked.copyTo(copy)
+            writing.attach(name, copy.path)
+        } catch (error: IOException) {
+            throw Unreadable(name, error)
+        } finally {
+            copy.delete()
+        }
+    }
+
     private suspend fun opened(): MailStore = opening.withLock {
         store ?: run {
             directory.mkdirs()
+            // Copies the app was ended over.
+            directory.listFiles { file -> file.name.startsWith(ATTACHING) }?.forEach(File::delete)
             val opened = MailStore.open(File(directory, "mail.db").path, key())
             if (opened.accounts().isEmpty()) passwords.removeAll()
             prepare(opened)
@@ -126,3 +155,6 @@ private class Feed(private val news: Channel<SyncNews>) : SyncWatcher {
         this.news.trySend(news)
     }
 }
+
+/** A picked file that the app it is in didn't hand over. */
+class Unreadable(val name: String, cause: Exception) : Exception(cause)

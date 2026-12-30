@@ -7,9 +7,16 @@ import email.merle.android.session.Link
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionUiState.SignInAgain
 import email.merle.android.session.SessionViewModel
+import email.merle.core.DraftFields
 import email.merle.core.Folder
 import email.merle.core.FolderRole
+import email.merle.core.Look
+import email.merle.core.Mark
+import email.merle.core.RichText
 import email.merle.core.SyncNews
+import email.merle.core.typedPeople
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -86,6 +93,39 @@ class SessionTest {
             eventually { server.imapClients == 0 }
             session.isOnScreen(true)
             eventually { server.imapClients > 0 }
+            session.isOnScreen(false)
+        }
+    }
+
+    @Test
+    fun aMessageGoesOutAndOneThatIsRefusedComesBack() = onMain {
+        FakeMailServer("secret").use { server ->
+            val mail = place.open()
+            val account = mail.signIn("bea@example.org", "secret", server.servers)
+            val session = opened(mail)
+            session.isOnScreen(true)
+            session.uiState.until { it.link == Link.InStep }
+
+            suspend fun send(address: String, text: String): ULong {
+                val writing = mail.read { it.write(account) }
+                val fields = DraftFields(typedPeople(address, true).people, emptyList(), emptyList(), "Thursday", RichText(text, listOf(Mark(0u, 4u, Look.Bold))))
+                mail.read { writing.change(fields) }
+                mail.change { writing.send() }
+                return mail.read { writing.draft().id }
+            }
+            send("ada@example.org", "Till Thursday.")
+            val sent = withTimeout(30_000) { mail.told.first() }
+            assertEquals(Words.Own(R.string.message_sent), sent)
+            val arrived = server.sent.single()
+            assertTrue(arrived, "Till Thursday." in arrived && "text/plain" in arrived && "text/html" in arrived)
+
+            val refused = send("refused@example.org", "Is this you?")
+            val unsent = session.uiState.until { it.unsent.isNotEmpty() }.unsent.single()
+            assertEquals(refused, unsent.draft)
+            assertTrue(unsent.reason, "nobody here has that address" in unsent.reason)
+            assertEquals("Is this you?", mail.read { it.openDraft(refused).draft().fields.body.text })
+            session.forget(refused)
+            assertTrue(session.uiState.value.unsent.isEmpty())
             session.isOnScreen(false)
         }
     }

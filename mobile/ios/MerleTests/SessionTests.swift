@@ -65,6 +65,19 @@ struct SessionTests {
         #expect(session.link == .ended("broken"))
     }
 
+    @Test func aMessageThatWasNotSentStaysUntilItIsSeenTo() async throws {
+        let session = try await signedIn()
+        session.hear(.notSent(draft: 7, words: "nobody has that address"))
+        session.hear(.notSent(draft: 9, words: "too large"))
+        session.hear(.problem(words: "put back"))
+        #expect(session.unsent.map(\.id) == [7, 9])
+        // Tried again, it comes back once.
+        session.hear(.notSent(draft: 7, words: "still nobody"))
+        #expect(session.unsent.map(\.reason) == ["too large", "still nobody"])
+        session.forget(7)
+        #expect(session.unsent.map(\.id) == [9])
+    }
+
     @Test func aMissingPasswordAsksToSignInAgain() async throws {
         let session = try await signedIn()
         session.isOnScreen(true)

@@ -7,6 +7,7 @@ import java.io.IOException
 import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -14,8 +15,8 @@ import javax.net.ssl.SSLServerSocket
 import kotlin.concurrent.thread
 
 /**
- * An IMAP and an SMTP server on this phone that take one password and have an empty inbox. Debug builds take their self-signed
- * certificate on 127.0.0.1.
+ * An IMAP and an SMTP server on this phone that take one password and have an empty inbox. Any message can be sent, but none to
+ * refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
  */
 class FakeMailServer(private val password: String) : AutoCloseable {
     private val connected = AtomicInteger()
@@ -32,19 +33,33 @@ class FakeMailServer(private val password: String) : AutoCloseable {
         }
     }
     private val smtp = serve("220 ready") { line ->
-        when (line.substringBefore(' ').uppercase()) {
-            "EHLO" -> "250-fake\r\n250 AUTH PLAIN LOGIN"
-            "AUTH" -> "235 signed in"
+        val message = arriving.get()
+        when {
+            message != null && line != "." -> null.also { message.append(line).append('\n') }
+            message != null -> "250 taken".also {
+                arriving.remove()
+                sent += message.toString()
+            }
+            line.startsWith("EHLO", ignoreCase = true) -> "250-fake\r\n250 AUTH PLAIN LOGIN"
+            line.startsWith("AUTH", ignoreCase = true) -> "235 signed in"
+            line.startsWith("DATA", ignoreCase = true) -> "354 go on".also { arriving.set(StringBuilder()) }
+            "refused@example.org" in line -> "550 5.1.1 nobody here has that address"
             else -> "250 fine"
         }
     }
+
+    /** The message a client is sending; each client has its own thread. */
+    private val arriving = ThreadLocal<StringBuilder?>()
+
+    /** The messages that were sent, as they arrived. */
+    val sent = CopyOnWriteArrayList<String>()
 
     val servers = Servers("127.0.0.1", imap.localPort.toUShort(), "bea", "127.0.0.1", smtp.localPort.toUShort(), false, "bea")
 
     /** How many are connected over IMAP now. */
     val imapClients: Int get() = connected.get()
 
-    private fun serve(greeting: String, clients: AtomicInteger = AtomicInteger(), answer: (String) -> String): SSLServerSocket {
+    private fun serve(greeting: String, clients: AtomicInteger = AtomicInteger(), answer: (String) -> String?): SSLServerSocket {
         val server = tls.serverSocketFactory.createServerSocket(0, 5, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         thread(isDaemon = true) {
             while (true) {
@@ -56,7 +71,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
                             val output = client.getOutputStream()
                             fun say(words: String) = output.run { write("$words\r\n".toByteArray()); flush() }
                             say(greeting)
-                            client.getInputStream().bufferedReader().forEachLine { say(answer(it)) }
+                            client.getInputStream().bufferedReader().forEachLine { line -> answer(line)?.let(::say) }
                         }
                     } catch (_: IOException) {
                         // The app hung up.

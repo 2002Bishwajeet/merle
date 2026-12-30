@@ -134,6 +134,34 @@ actor Mail {
         try store.undo(change: change)
     }
 
+    // MARK: Writing
+
+    func write(from account: UInt64) throws -> Writing { try store.write(account: account) }
+
+    /// The answer to `message`. A forward gets the files that are still on the server.
+    nonisolated func answer(_ message: UInt64, _ kind: AnswerKind, of account: UInt64) async throws -> Writing {
+        try await blocking { [store, passwords] in
+            try store.answer(message: message, kind: kind, password: kind == .forward ? try? passwords.load(account) : nil)
+        }
+    }
+
+    func draft(_ id: UInt64) throws -> Writing { try store.openDraft(id: id) }
+    func draft(_ thread: UInt64, in folder: Folder) throws -> Writing { try store.editDraft(folder: folder.id, thread: thread) }
+
+    /// The drafts of `account` that only this phone has.
+    func draftsHere(_ account: UInt64) throws -> [DraftSummary] { try store.draftsHere(account: account) }
+
+    /// Does `work` to a message being written.
+    func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
+        try work(writing)
+    }
+
+    /// Ends the writing of a message with `work`, which leaves the running sync something to send or save.
+    func end<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
+        defer { running?.wake() }
+        return try work(writing)
+    }
+
     #if DEBUG
     func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }
     #endif

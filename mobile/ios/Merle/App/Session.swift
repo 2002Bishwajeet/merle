@@ -22,8 +22,16 @@ final class Session {
         case ended(String)
     }
 
+    struct Unsent: Identifiable, Equatable {
+        /// The draft it is again.
+        let id: UInt64
+        let reason: String
+    }
+
     private(set) var phase = Phase.opening
     private(set) var link = Link.connecting
+    /// Messages that came back, until they are opened.
+    private(set) var unsent: [Unsent] = []
     private var list: MailList?
     private var isOnScreen = false
     private var syncing: Task<Void, Never>?
@@ -112,11 +120,21 @@ final class Session {
             link = .inStep
             readAgain()
         case .problem(let words): list?.toast = Toast(text: words)
+        case .sent:
+            list?.toast = Toast(text: String(localized: "Sent"))
+            readAgain()
+        case .notSent(let draft, let words):
+            forget(draft)
+            unsent.append(Unsent(id: draft, reason: words))
+            readAgain()
         case .waiting(let reason): link = .waiting(reason)
         case .refused(let reason): link = .refused(reason)
         case .ended(let reason): link = .ended(reason)
         }
     }
+
+    /// The message `draft`, which wasn't sent, is being seen to.
+    func forget(_ draft: UInt64) { unsent.removeAll { $0.id == draft } }
 
     /// Reads the list again, a few times a second at most: a first sync changes it with every message.
     private func readAgain() {

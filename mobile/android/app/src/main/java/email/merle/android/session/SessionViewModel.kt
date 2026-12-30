@@ -4,12 +4,14 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import email.merle.android.R
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionUiState.SignInAgain
+import email.merle.android.session.SessionUiState.Unsent
 import email.merle.android.signin.typed
 import email.merle.core.MailAccount
 import email.merle.core.MailException
@@ -84,6 +86,11 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
             is SyncNews.Inbox -> Link.GettingMail(news.stored, news.total)
             is SyncNews.Changed -> return
             is SyncNews.Problem -> return mail.tell(Words.Said(news.words))
+            is SyncNews.Sent -> return mail.tell(Words.Own(R.string.message_sent))
+            is SyncNews.NotSent -> {
+                forget(news.draft)
+                return _uiState.update { it.copy(unsent = it.unsent + Unsent(news.draft, news.words)) }
+            }
             is SyncNews.InStep -> Link.InStep
             is SyncNews.Waiting -> Link.Waiting(Words.Said(news.reason))
             is SyncNews.Refused -> Link.Refused(Words.Said(news.reason))
@@ -91,6 +98,9 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
         }
         _uiState.update { it.copy(link = link) }
     }
+
+    /** The message [draft], which wasn't sent, is being seen to. */
+    fun forget(draft: ULong) = _uiState.update { state -> state.copy(unsent = state.unsent.filter { it.draft != draft }) }
 
     fun askToSignInAgain() = _uiState.update { it.copy(signInAgain = SignInAgain()) }
 

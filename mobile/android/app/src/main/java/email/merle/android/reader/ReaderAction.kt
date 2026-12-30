@@ -1,5 +1,6 @@
 package email.merle.android.reader
 
+import email.merle.core.AnswerKind
 import email.merle.core.KeyDecision
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
@@ -22,9 +23,7 @@ sealed interface ReaderAction {
 
     data object Star : ReaderAction
 
-    data object Reply : ReaderAction
-
-    data object ReplyAll : ReaderAction
+    data class Answer(val kind: AnswerKind) : ReaderAction
 
     data object Back : ReaderAction
 

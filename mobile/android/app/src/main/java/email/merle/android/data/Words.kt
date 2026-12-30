@@ -22,4 +22,4 @@ sealed interface Words {
 val Words.shown: String @Composable get() = text(LocalResources.current)
 
 /** What went wrong, as a sentence to show. */
-val Exception.words: Words get() = message?.takeIf(String::isNotEmpty)?.let(Words::Said) ?: Words.Own(R.string.unexpected, Words.Said(javaClass.simpleName))
+val Exception.words: Words get() = if (this is Unreadable) Words.Own(R.string.cannot_read_file, Words.Said(name)) else message?.takeIf(String::isNotEmpty)?.let(Words::Said) ?: Words.Own(R.string.unexpected, Words.Said(javaClass.simpleName))

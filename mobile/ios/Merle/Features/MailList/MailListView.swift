@@ -6,6 +6,9 @@ struct MailListView: View {
     let list: MailList
     let session: Session
     let open: (UInt64) -> Void
+    let compose: () -> Void
+    /// Opens a draft, with the reason it wasn't sent if it came back.
+    let openDraft: (UInt64, String?) -> Void
     @State private var choosesMailbox = false
     @State private var signsInAgain = false
     @Namespace private var zoom
@@ -13,9 +16,13 @@ struct MailListView: View {
     var body: some View {
         List {
             SyncNotice(link: session.link) { signsInAgain = true }.plainRow()
-            if list.isRead, list.lines.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
+            ForEach(session.unsent) { message in
+                Notice(words: message.reason, action: "Open message") { openDraft(message.id, message.reason) }.plainRow()
+            }
+            if list.isRead, list.lines.isEmpty, list.draftsHere.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
                 QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
             }
+            if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere) { openDraft($0, nil) }.plainRow() }
             ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
         }
         .listStyle(.plain)
@@ -27,7 +34,7 @@ struct MailListView: View {
         .navigationTitle(list.folder?.title ?? String(localized: "Inbox"))
         .navigationSubtitle(session.link.progress ?? list.folder?.status ?? "")
         .toolbarTitleDisplayMode(.large)
-        .toolbar { MailListToolbar(list: list, zoom: zoom) { choosesMailbox = true } }
+        .toolbar { MailListToolbar(list: list, zoom: zoom, chooseMailbox: { choosesMailbox = true }, compose: compose) }
         // After the title and the toolbar: before them it is placed too low when the inbox follows the sign-in.
         .safeAreaBar(edge: .top, spacing: 0) {
             if list.folder?.role == .inbox, list.tabs.count > 1 {

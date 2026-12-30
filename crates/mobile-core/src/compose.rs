@@ -542,24 +542,25 @@ impl Writing {
     }
 
     /// Ends the writing and leaves the message in Drafts, there and on the server; one with nothing in it is
-    /// discarded. The running sync is woken to save it.
-    pub fn close(&self) -> Result<(), MailError> {
+    /// discarded. The running sync is woken to save it. True when it is in Drafts.
+    pub fn put_away(&self) -> Result<bool, MailError> {
         let mut written = self.lock();
         if written.over || !(written.kept || written.behind) {
             written.over = true;
-            return Ok(());
+            return Ok(false);
         }
         let mut store = self.mail.lock();
         if written.behind {
             written.keep(&mut store)?;
         }
-        if written.is_empty() {
+        let empty = written.is_empty();
+        if empty {
             discard(&mut store, &written.draft)?;
         } else {
             save_to_server(&mut store, &written.identities, &written.draft)?;
         }
         written.over = true;
-        Ok(())
+        Ok(!empty)
     }
 
     /// Deletes the message, here and on the server.
@@ -763,7 +764,7 @@ mod tests {
             }],
         };
         writing.change(fields).unwrap();
-        writing.close().unwrap();
+        writing.put_away().unwrap();
         let queued = mail.lock().next_action(AccountId(account)).unwrap().unwrap();
         let Action::AppendDraft { message, .. } = queued.action else {
             panic!("{queued:?}");
