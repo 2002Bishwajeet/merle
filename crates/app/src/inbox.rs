@@ -654,10 +654,7 @@ impl Inbox {
             moved_on: false,
             marked: false,
             compose: None,
-            open_drafts: match cx.has_global::<OpenDrafts>() {
-                true => cx.remove_global(),
-                false => OpenDrafts::default(),
-            },
+            open_drafts: std::mem::take(cx.default_global()),
             folded_focus: cx.focus_handle(),
             first_folded: cx.focus_handle(),
             read_last: false,
@@ -5294,7 +5291,7 @@ impl Inbox {
         let rows = self.list.read(cx).delegate().len();
         let width = theme::message_list_width(self.list_width(cx));
         let across = match one_pane {
-            true => window.viewport_size().width - theme::rail_width(),
+            true => beside_rail(window),
             false => width.to_pixels(window.rem_size()),
         };
         let tabs = self.render_tabs(across, window, cx);
@@ -5385,7 +5382,6 @@ impl Inbox {
                         ),
                     }),
             )
-            // Under the list, which ends above it: it covers no mail.
             .children(folded)
     }
 
@@ -6727,6 +6723,11 @@ impl TakesFiles for Inbox {
     }
 }
 
+/// How wide the window is beside the icon rail.
+fn beside_rail(window: &Window) -> Pixels {
+    window.viewport_size().width - theme::rail_width()
+}
+
 impl Inbox {
     /// `sheet` where no list is beside it, which ends above the drafts folded away as the list does.
     fn over_folded(
@@ -6735,8 +6736,7 @@ impl Inbox {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let across = window.viewport_size().width - theme::rail_width();
-        match self.render_folded(across, window, cx) {
+        match self.render_folded(beside_rail(window), window, cx) {
             Some(folded) => v_flex()
                 .flex_1()
                 .min_w_0()
