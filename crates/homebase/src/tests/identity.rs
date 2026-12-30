@@ -30,6 +30,8 @@ pub(super) const PASSWORD: &str = "app-password-9f3c";
 pub(super) const OLD: (&str, &str) = ("AAAA", "an old keyring\nin armour");
 pub(super) const CURRENT: (&str, &str) = ("BBBB", "the current keyring\nin armour");
 
+/// What anyone may ask an identity.
+pub(super) const IDENT: &str = "GET /api/guest/v1/auth/ident";
 const FILES: &str = "/api/v2/drives/92bbcad8-3558-417b-9376-9976c086a674/files";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -273,7 +275,8 @@ impl Identity {
             body: body.clone(),
         });
         let authorization = header(head, "Authorization");
-        let is_ours = is_token || authorization == format!("Bearer {}", STANDARD.encode(&self.token));
+        let is_open = is_token || line == IDENT;
+        let is_ours = is_open || authorization == format!("Bearer {}", STANDARD.encode(&self.token));
         let failing = self.failing.iter().find(|(failing, _)| *failing == line);
         let (status, answer) = match failing {
             // What a careless server says of a request that went wrong.
@@ -281,7 +284,7 @@ impl Identity {
             None if is_ours => self.reply(&line, &body),
             None => (401, Value::Null),
         };
-        let (mark, answer) = match status == 200 && !is_token && !is_upload {
+        let (mark, answer) = match status == 200 && !is_open && !is_upload {
             true => {
                 let sealed = Envelope::seal(&self.shared_secret, answer.to_string().as_bytes()).unwrap();
                 ("X-SSE: 1\r\n", serde_json::to_string(&sealed).unwrap())
@@ -307,6 +310,7 @@ impl Identity {
                 Some((digest, login)) if body["secret_digest"] == digest => (200, login),
                 _ => (404, Value::Null),
             },
+            IDENT => (200, json!({ "odinId": DOMAIN, "version": 1.0 })),
             "GET /api/v2/mail/status" => {
                 let has_drive = self.drive != Drive::Missing;
                 (
@@ -436,7 +440,9 @@ pub(super) fn come_back(url: &str, answer: &str) -> String {
     let redirect = query(url)["redirect_uri"].as_str().unwrap().to_owned();
     let host = redirect.strip_prefix("http://").unwrap().trim_end_matches('/');
     let mut merle = TcpStream::connect(host).unwrap();
-    write!(merle, "GET /?{answer} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    // In one write, as browsers do: Merle answers and closes after its first read.
+    let request = format!("GET /?{answer} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    merle.write_all(request.as_bytes()).unwrap();
     let mut shown = String::new();
     BufReader::new(merle).read_line(&mut shown).unwrap();
     shown.trim_end().to_owned()

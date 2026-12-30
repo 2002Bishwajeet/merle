@@ -19,6 +19,8 @@ pub mod desktop;
 pub mod diagnostics;
 #[cfg(any(test, feature = "driver"))]
 pub mod driver;
+#[cfg(any(test, feature = "driver"))]
+mod fake_homebase;
 #[cfg(test)]
 mod fake_smtp;
 mod format;
@@ -50,6 +52,7 @@ mod reasons;
 mod recipients;
 #[cfg(any(test, feature = "driver"))]
 pub mod reopen;
+mod sender_card;
 mod sender_photos;
 pub mod settings;
 pub mod setup;

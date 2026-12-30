@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(test)]
@@ -25,6 +25,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation, NewAttachment};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::homebase::Kept;
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -38,6 +39,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
+use crate::components::initial;
 use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
@@ -50,6 +52,7 @@ use crate::sender_photos::SenderPhotos;
 use crate::smime;
 
 mod google_photo;
+pub(crate) mod homebase;
 mod on_gravatar;
 mod tabs;
 
@@ -214,6 +217,8 @@ pub struct AccountState {
     pub failing_since: Option<SystemTime>,
     pub photo: Option<Photo>,
     pub(crate) photo_from_google: bool,
+    /// The user said no thanks to the offer of a photo.
+    photo_declined: bool,
     /// The user went to Google to change the photo there and hasn't come back yet.
     photo_changing: bool,
     /// What gravatar.com last answered for the account; [`AccountState::on_gravatar`] says whether it holds.
@@ -236,6 +241,11 @@ impl AccountState {
             self.furthest.insert(mailbox, (uids, furthest.clone()));
         }
         furthest
+    }
+
+    /// The letter the people written to see, while a photo is still to be offered.
+    pub(crate) fn photo_offer(&self) -> Option<SharedString> {
+        (self.photo.is_none() && !self.photo_declined).then(|| initial(&self.seen_as()))
     }
 
     /// The account's address.
@@ -451,6 +461,8 @@ pub enum AccountField {
     SmtpUsername,
     /// The confirmation that untrusted servers were checked.
     Trust,
+    /// The name of a Homebase identity.
+    Identity,
     /// The form as a whole, such as the keyring refusing the password.
     Form,
 }
@@ -526,6 +538,8 @@ pub struct Mail {
     announced_waiting: HashSet<u64>,
     /// Removed accounts whose mail is still being deleted from the store.
     removing: HashSet<AccountId>,
+    /// Closed as each app password of a removed account has been revoked, or couldn't be.
+    revoking: Vec<mpsc::Receiver<()>>,
     /// Rules running on a folder.
     ruling: Option<Task<()>>,
     runtime: Option<Runtime>,
@@ -611,13 +625,20 @@ impl Mail {
                 sending: HashSet::new(),
                 announced_waiting: HashSet::new(),
                 removing: HashSet::new(),
+                revoking: Vec::new(),
                 ruling: None,
                 runtime: None,
                 reports,
                 #[cfg(test)]
                 fake_imap: None,
                 _listening: listening,
-                _quitting: cx.on_app_quit(|mail: &mut Mail, _| mail.send_held_now()),
+                _quitting: cx.on_app_quit(|mail: &mut Mail, _| {
+                    let (sending, revoking) = (mail.send_held_now(), mail.finish_revoking());
+                    async move {
+                        sending.await;
+                        revoking.await;
+                    }
+                }),
                 waking: None,
                 giving_back: None,
                 code_unused: false,
@@ -1139,6 +1160,7 @@ impl Mail {
                 failing_since: self.store.failing_since(id).ok().flatten(),
                 photo_from_google: photo.is_some() && !self.photo_is_chosen(id),
                 photo_changing: false,
+                photo_declined: self.store.photo_offer_declined(id).unwrap_or(false),
                 gravatar: gravatar.map(OnGravatar::kept),
                 photo,
                 worker: None,
@@ -2425,16 +2447,26 @@ impl Mail {
         let moved = previous
             .as_ref()
             .is_some_and(|previous| !previous.same_login(&account));
-        let checked = account.clone();
         let editing = previous.is_some();
         let keep = move || -> Result<Secret, PasswordError> {
+            let left = previous.filter(|_| moved);
+            let homebase = match &left {
+                Some(left) => Kept::of(&passwords, left)?,
+                None => None,
+            };
             let secret = login.credential.secret();
             passwords.set(&login.account.host, &login.account.username, secret.expose())?;
-            match previous {
-                Some(previous) if !previous.same_login(&checked) => {
-                    passwords.delete(&previous.host, &previous.username)?;
+            if let Some(homebase) = &homebase {
+                homebase.keep(&passwords, &login.account)?;
+            }
+            // Last, so that a keyring which fails to answer leaves the login of before whole.
+            if let Some(left) = left {
+                passwords.delete(&left.host, &left.username)?;
+                if homebase.is_some()
+                    && let Err(error) = Kept::forget(&passwords, &left)
+                {
+                    log::warn!("a Homebase login stays under the account's login of before: {error}");
                 }
-                _ => {}
             }
             Ok(secret)
         };
@@ -2602,15 +2634,28 @@ impl Mail {
         Ok(())
     }
 
+    /// Stops offering a photo for `account`, for good.
+    pub(crate) fn decline_photo(&mut self, account: AccountId, cx: &mut Context<Self>) -> Result<(), String> {
+        self.store.decline_photo_offer(account).map_err(said)?;
+        if let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) {
+            state.photo_declined = true;
+        }
+        cx.emit(MailEvent::Changed);
+        cx.notify();
+        Ok(())
+    }
+
     fn show_photo(&mut self, account: AccountId, photo: Option<Photo>, cx: &mut Context<Self>) {
         let from_google = photo.is_some() && !self.photo_is_chosen(account);
         let Some(state) = self.accounts.iter_mut().find(|state| state.account.id == account) else {
             return;
         };
         state.photo_from_google = from_google;
+        let email = state.email();
         if let Some(old) = std::mem::replace(&mut state.photo, photo) {
             old.drop_images(cx);
         }
+        self.look_again(&email, cx);
         cx.emit(MailEvent::Changed);
         cx.notify();
     }
@@ -2680,7 +2725,7 @@ impl Mail {
             if let Err(error) = passwords.delete(&removed.host, &removed.username) {
                 log::warn!("{error}");
             }
-            Ok::<_, mail_store::Error>(())
+            Ok::<_, mail_store::Error>(homebase::Left::take(&passwords, &removed))
         });
         cx.spawn(async move |this, cx| {
             let removed = match removing.await {
@@ -2689,10 +2734,11 @@ impl Mail {
             };
             this.update(cx, |mail, cx| {
                 mail.removing.remove(&account);
-                if let Err(error) = removed {
-                    cx.emit(MailEvent::Problem(format!(
+                match removed {
+                    Ok(left) => mail.leave_homebase(email, left, cx),
+                    Err(error) => cx.emit(MailEvent::Problem(format!(
                         "Couldn't delete the mail of {email}: {error}"
-                    )));
+                    ))),
                 }
                 cx.emit(MailEvent::Changed);
                 cx.notify();
@@ -2815,6 +2861,7 @@ impl Mail {
                     photo: None,
                     photo_from_google: false,
                     photo_changing: false,
+                    photo_declined: false,
                     gravatar: None,
                     worker: None,
                     restarting: false,
@@ -2922,7 +2969,10 @@ impl Mail {
                     cx.emit(MailEvent::Body(message));
                 }
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
-                Report::Filtered => reported = true,
+                Report::Filtered => {
+                    reported = true;
+                    self.sender_photos.look_for_missing();
+                }
                 Report::Delivering => changed = true,
                 Report::Sending(account, outcomes) => {
                     changed = true;

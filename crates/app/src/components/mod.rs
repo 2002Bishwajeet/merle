@@ -33,7 +33,7 @@ pub use message_row::{Density, MessageRow};
 pub(crate) use message_row::{ROW_GROUP, check_disc};
 pub(crate) use page::{
     choice, choices, error_line, first_button, labelled_field, note_card, page_button, page_cancel,
-    page_field, page_heading, small_button,
+    page_field, page_heading, photo_offer, small_button,
 };
 pub(crate) use provider_button::{BrowserSignIn, provider_button};
 pub use reader_header::{ReaderHeader, Signature, Trust};

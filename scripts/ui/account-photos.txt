@@ -1,5 +1,6 @@
 # Account photos and since when an account fails, on demo accounts that never sync. The first
-# account's menu opens the photo dialog, empty; a file that isn't a picture is refused in it; Gravatar,
+# account has no photo, so its button has a plus and its menu offers one, which opens the photo
+# dialog, empty; a file that isn't a picture is refused in it; Gravatar,
 # which this app never reaches, can be tried again; then a picture (an etching from the first launch)
 # is dropped on the circle, moved and zoomed, and saved. The account then has its photo beside one
 # whose password was refused three days ago and one out of reach for 45 minutes, in Settings, its
@@ -9,9 +10,15 @@ resize 1280x800
 seed 30
 synced
 wait-idle
+expect account-photo-badge
 click account
 wait 300
-click account-photo
+expect account-photo-offer
+appearance light
+screenshot account-photos-00-offer-light.png
+appearance dark
+screenshot account-photos-00-offer-dark.png
+click account-add-photo
 wait 500
 expect photo-circle
 expect-gone photo-remove
@@ -112,3 +119,15 @@ expect-gone avatar-photo
 screenshot account-photos-11-removed-light.png
 appearance dark
 screenshot account-photos-11-removed-dark.png
+key escape
+wait-idle
+# The account without a photo again: its offer is back, and it is told no.
+click demo1@example.org/Inbox
+wait-idle
+expect account-photo-badge
+click account
+wait 300
+click account-no-thanks
+wait 300
+expect-gone account-photo-badge
+screenshot account-photos-12-declined-dark.png

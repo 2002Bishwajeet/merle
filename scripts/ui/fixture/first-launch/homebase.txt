@@ -1,0 +1,62 @@
+# The first launch with a Homebase account (#885), against the local mail fixture (scripts/fixture/, seeded) as
+# its mail server; the identity is made up. The choice under the address, the name, then what Homebase set
+# up in place of the seal step, and the first sync. Then the same account from inside the window, whose last
+# page says the same. Light and dark.
+key enter
+wait-idle
+expect setup-homebase
+appearance light
+wait-idle
+wait 600
+screenshot homebase-first-choice-light.png
+appearance dark
+wait-idle
+wait 600
+screenshot homebase-first-choice-dark.png
+click setup-homebase
+wait-idle
+expect setup-homebase-name
+wait 600
+appearance light
+wait-idle
+wait 600
+screenshot homebase-first-name-light.png
+appearance dark
+wait-idle
+wait 600
+screenshot homebase-first-name-dark.png
+type ada@example.org
+key enter
+wait-idle
+expect setup-error-identity
+screenshot homebase-first-error-dark.png
+key ctrl-a
+type frodo.example.com
+key enter
+wait-idle 60000
+expect homebase-ready
+appearance dark
+wait-idle
+wait 600
+screenshot homebase-first-added-dark.png
+appearance light
+wait-idle
+wait 600
+screenshot homebase-first-added-light.png
+key enter
+wait-idle 60000
+expect first-sync
+click first-sync-continue
+wait-idle 60000
+key ctrl-k
+type add an account
+key enter
+click setup-homebase
+type frodo.example.com
+key enter
+wait-idle 60000
+expect account-added
+expect homebase-added
+screenshot homebase-added-light.png
+appearance dark
+screenshot homebase-added-dark.png

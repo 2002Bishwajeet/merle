@@ -4,7 +4,7 @@
 use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_pgp::Unusable;
-use mail_service::{Stopped, Unprotected};
+use mail_service::{Stopped, Unprotected, homebase};
 use mail_store::PasswordError;
 
 use crate::mail::NotKept;
@@ -219,6 +219,24 @@ impl Said for mail_pgp::Error {
             Self::NoEncryptionSubkey(key) => text!("pgp.no_encryption_subkey", key = key),
             Self::Store(detail) => text!("pgp.store", detail = detail),
             Self::Lookup(detail) => text!("pgp.lookup", detail = detail),
+        }
+        .into()
+    }
+}
+
+impl Said for homebase::Error {
+    fn said(&self) -> String {
+        match self {
+            Self::NotAnIdentity => text!("homebase.not_an_identity"),
+            Self::SignIn(_) => text!("homebase.not_back"),
+            Self::Declined => text!("homebase.declined"),
+            Self::Network(_) => text!("homebase.unreachable"),
+            Self::Refused { status, .. } => text!("homebase.refused", status = status),
+            Self::SignInAgain => text!("homebase.sign_in_again"),
+            Self::EmailNotSetUp => text!("homebase.email_not_set_up"),
+            Self::Protocol(_) => text!("homebase.unreadable"),
+            Self::PasswordRevoked { .. } => text!("homebase.password_revoked"),
+            Self::PasswordNotRevoked { .. } => text!("homebase.password_not_revoked"),
         }
         .into()
     }

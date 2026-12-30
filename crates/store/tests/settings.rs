@@ -1160,6 +1160,22 @@ fn a_new_and_an_updated_profile_ask_before_loading_pictures() {
 }
 
 #[test]
+fn a_new_and_an_updated_profile_ask_nobody_about_senders() {
+    let mut fixture = open();
+    let new = fixture.store.settings().unwrap().sender_photos;
+    let used = Settings {
+        density: Density::Compact,
+        ..Settings::default()
+    };
+    fixture.store.save_settings(&used).unwrap();
+    common::database(&fixture)
+        .execute("DELETE FROM settings WHERE name = 'sender_photos'", [])
+        .unwrap();
+    let updated = fixture.store.settings().unwrap().sender_photos;
+    assert_eq!([new, updated], [SenderPhotos::KeysOnly; 2]);
+}
+
+#[test]
 fn the_language_chosen_is_kept_until_the_system_default_is_chosen_again() {
     let store = &mut open().store;
     let kept = [Some("pt-BR"), None].map(|tag| {
