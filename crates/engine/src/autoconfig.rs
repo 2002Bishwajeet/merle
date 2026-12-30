@@ -602,12 +602,15 @@ mod tests {
     }
 
     #[test]
-    fn a_better_answer_is_used_without_waiting_for_worse_ones() {
+    fn perf_a_better_answer_is_used_without_waiting_for_worse_ones() {
         let net = FakeNet::default()
             .page(OWN, config("own.example.org"), Duration::ZERO)
             .page(LISTED, config("listed.example.org"), Duration::from_secs(5));
         let started = Instant::now();
-        assert!(found(net).is_some());
+        assert_eq!(
+            host_and_source(found(net)),
+            Some(("own.example.org".into(), Source::Domain))
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "{:?}",

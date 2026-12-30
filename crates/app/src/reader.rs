@@ -4220,18 +4220,19 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     async fn a_parsed_body_replaces_only_a_body_still_on_its_way(cx: &mut TestAppContext) {
         let reader = cx.new(Reader::new);
-        let notices = reader.update(cx, |reader, cx| {
+        let (text, notices) = reader.update(cx, |reader, cx| {
             reader.show(message(1, Body::Preparing), cx);
             reader.set_body(key(1), MessageId(1), Body::text("Hello").into(), cx);
+            let text = reader.plain_text.as_ref().map(|plain| plain.text.to_string());
             let arrived = reader.notice();
             reader.set_body(key(1), MessageId(1), Body::Empty.into(), cx);
             reader.set_body(key(2), MessageId(2), Body::Empty.into(), cx);
             let kept = reader.notice();
             reader.show(message(3, Body::Fetching), cx);
             reader.show(message(3, Body::text("Hello")), cx);
-            [arrived, kept, reader.notice()]
+            (text, [arrived, kept, reader.notice()])
         });
-        assert_eq!(notices, [None, None, None]);
+        assert_eq!((text.as_deref(), notices), (Some("Hello"), [None, None, None]));
     }
 
     /// After a UIDVALIDITY change the server may give its UIDs to other messages.

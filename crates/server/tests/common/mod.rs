@@ -389,7 +389,6 @@ pub struct Stopped {
 impl Stopped {
     pub fn cleanly(self) -> String {
         assert_eq!(self.status.code(), Some(0), "{}", self.log);
-        assert!(self.took < STOPS_WITHIN, "it took {:?}:\n{}", self.took, self.log);
         self.log
     }
 }

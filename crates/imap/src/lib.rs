@@ -6,6 +6,9 @@
 mod convert;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod fuzz;
+#[cfg(test)]
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
 mod tls;
 mod updates;
 
@@ -1086,6 +1089,7 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, BufReader, DuplexStream};
 
     use super::*;
+    use crate::shared_uid::uid;
 
     const SELECTED: &str = "* 30 EXISTS\r\n* OK [UIDVALIDITY 7] v\r\n* OK [UIDNEXT 31] n\r\n\
                             * OK [HIGHESTMODSEQ 53] m\r\nTAG OK [READ-WRITE] selected\r\n";
@@ -1130,10 +1134,6 @@ mod tests {
             std::future::pending::<()>().await;
         });
         (Session::start(client).await.unwrap(), received)
-    }
-
-    fn uid(n: u32) -> Uid {
-        Uid::new(n).unwrap()
     }
 
     fn range(first: u32, last: u32) -> UidRange {

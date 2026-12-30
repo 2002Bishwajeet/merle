@@ -13,8 +13,8 @@ use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use common::{
-    Home, Link, Running, account, alice, allowed_core_files, due, has_systemd_and_sudo, holds, id,
-    random_secret, stored, sudo, wait_until,
+    Home, Link, Running, STOPS_WITHIN, account, alice, allowed_core_files, due, has_systemd_and_sudo, holds,
+    id, random_secret, stored, sudo, wait_until,
 };
 use engine::{Action, Flags, Messages, Protocol, StoreMode};
 use fixture::{ALICE, BOB, Imap};
@@ -190,7 +190,7 @@ fn snoozed_mail_due_comes_back_while_the_server_runs() {
 
 /// The link goes quiet part way through the mail, so the signal always comes in the middle of the sync.
 #[test]
-fn sigterm_during_a_sync_exits_0_in_time_and_leaves_the_store_consistent() {
+fn perf_sigterm_during_a_sync_exits_0_in_time_and_leaves_the_store_consistent() {
     if !fresh_fixture() {
         return;
     }
@@ -200,7 +200,14 @@ fn sigterm_during_a_sync_exits_0_in_time_and_leaves_the_store_consistent() {
     home.save(&through, ALICE.password);
     let running = home.start();
     wait_until("quiet link", || link.is_quiet(), || running.log());
-    let log = running.stop("TERM").cleanly();
+    let stopped = running.stop("TERM");
+    assert!(
+        stopped.took < STOPS_WITHIN,
+        "it took {:?}:\n{}",
+        stopped.took,
+        stopped.log
+    );
+    let log = stopped.cleanly();
     assert!(!log.contains(UP_TO_DATE), "{log}");
 
     let count = |home: &Home| {
@@ -321,7 +328,7 @@ fn resident_kib(id: u32) -> u64 {
 
 #[test]
 #[allow(clippy::print_stderr)] // guard: the measurement is the point of the test
-fn idle_memory_with_one_account_is_measured() {
+fn perf_idle_memory_with_one_account_is_measured() {
     if !fresh_fixture() {
         return;
     }

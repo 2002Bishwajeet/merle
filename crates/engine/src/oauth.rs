@@ -1257,7 +1257,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_sign_in_frees_its_port_at_once() {
+    fn perf_a_cancelled_sign_in_frees_its_port_at_once() {
         let endpoint = TokenEndpoint::start(Vec::new());
         let sign_in = SignIn::start(test_client(&endpoint), "ada@example.org").unwrap();
         let (port, _) = redirect_parts(sign_in.url());

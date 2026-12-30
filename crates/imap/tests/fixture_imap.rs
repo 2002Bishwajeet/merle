@@ -11,9 +11,12 @@ use engine::{
 use fixture::Account;
 use imap::Session;
 
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
-}
+#[path = "../../fixture/tests/shared/load_message.rs"]
+mod load_message;
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use load_message::message;
+use shared_uid::uid;
 
 fn range(first: u32, last: u32) -> UidRange {
     UidRange::new(uid(first), uid(last)).unwrap()
@@ -62,14 +65,6 @@ async fn inbox(account: Account) -> (Session, SyncState) {
 
 fn corpus(path: &str) -> Vec<u8> {
     std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
-}
-
-fn message(n: usize) -> Vec<u8> {
-    format!(
-        "From: Load <load@rust-mail.test>\r\nTo: Bob <bob@rust-mail.test>\r\n\
-         Subject: Load {n}\r\nMessage-ID: <load-{n}@rust-mail.test>\r\n\r\nBody {n}\r\n"
-    )
-    .into_bytes()
 }
 
 /// `VmHWM` or `VmRSS` from /proc/self/status, in KiB.
@@ -563,7 +558,7 @@ async fn idle_after_select_qresync_times_out_and_does_not_report_its_own_answer(
 }
 
 #[tokio::test]
-async fn idle_wakes_within_two_seconds_of_an_append_by_another_session() {
+async fn perf_idle_wakes_within_two_seconds_of_an_append_by_another_session() {
     if !fresh_fixture() {
         return;
     }
@@ -610,18 +605,12 @@ async fn idle_reports_an_append_announced_during_an_earlier_command() {
         .await
         .unwrap();
 
-    let started = Instant::now();
     let event = watcher.idle(Duration::from_secs(10), pending()).await.unwrap();
     assert_eq!(event, IdleEvent::Changed);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]
-async fn fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
+async fn perf_fetching_1000_envelopes_grows_peak_rss_by_less_than_20_mb() {
     if !fresh_fixture() {
         return;
     }

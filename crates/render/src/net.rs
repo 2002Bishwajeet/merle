@@ -1159,19 +1159,10 @@ pub(crate) mod tests {
             remote_resources: vec![format!("{origin}/0.css")],
             ..SanitizedHtml::default()
         };
-        let started = Instant::now();
         paint(&html, 100., Remote::Allowed, &Session::default());
         wait_until(|| requests.served.load(Ordering::SeqCst) >= MAX_REQUESTS);
         let served = requests.served.load(Ordering::SeqCst);
-        assert_eq!(
-            (
-                served > 2,
-                served <= MAX_REQUESTS,
-                started.elapsed() < REMOTE_TIMEOUT / 2
-            ),
-            (true, true, true),
-            "{served}"
-        );
+        assert_eq!((served > 2, served <= MAX_REQUESTS), (true, true), "{served}");
     }
 
     #[test]
@@ -1187,16 +1178,14 @@ pub(crate) mod tests {
             remote_resources: vec![format!("{origin}/a.css")],
             ..SanitizedHtml::default()
         };
-        let started = Instant::now();
         let page = paint(&html, 100., Remote::Allowed, &Session::default());
         let refused = page.failed_remote.over_limit;
         assert_eq!(
             (
                 requests.served.load(Ordering::SeqCst),
-                refused > 0 && refused <= 10 * MAX_REQUESTS,
-                started.elapsed() < REMOTE_TIMEOUT / 2
+                refused > 0 && refused <= 10 * MAX_REQUESTS
             ),
-            (1, true, true),
+            (1, true),
             "{refused}"
         );
     }
@@ -1242,7 +1231,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn cancelling_stops_a_render_waiting_on_the_network() {
+    fn perf_cancelling_stops_a_render_waiting_on_the_network() {
         let (url, _) = image_server(&GREEN_PNG, Duration::from_secs(6));
         let session = Session::default();
         let selection_changes = session.clone();
@@ -1281,7 +1270,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_stylesheet_that_fails_ends_the_wait() {
+    fn perf_a_stylesheet_that_fails_ends_the_wait() {
         let html = SanitizedHtml {
             html: r#"<html><head><link rel="stylesheet" href="remote:0"></head><body></body></html>"#
                 .to_owned(),

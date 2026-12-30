@@ -544,7 +544,9 @@ async fn a_key_and_two_buttons_switch_between_the_original_and_the_simplified_te
     let view = |cx: &mut TestAppContext| {
         let checked = ["show-original", "show-simplified"]
             .map(|id| find_in(cx, *window, id).and_then(|button| button.checked()) == Some(true));
-        let markdown = is_shown(cx, *window, ("simplified-text", NEWEST_NEWSLETTER));
+        let markdown = texts_in(cx, *window, ("simplified-text", NEWEST_NEWSLETTER))
+            .concat()
+            .contains("This week in Rust mail clients");
         cx.update(|cx| {
             (
                 reader.read(cx).view(),
@@ -2884,12 +2886,13 @@ fn key(chord: &'static str) -> String {
 }
 
 /// The small texts drawn inside the element `id`, such as a key.
-fn texts_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) -> Vec<String> {
+fn texts_in(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<ElementId>) -> Vec<String> {
+    let id = id.into();
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         texts(window)
             .into_iter()
-            .filter(|text| text.path().contains(&ElementId::from(id)))
+            .filter(|text| text.path().contains(&id))
             .map(|text| text.text().to_owned())
             .collect()
     })
