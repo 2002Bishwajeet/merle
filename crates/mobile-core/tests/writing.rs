@@ -565,3 +565,31 @@ fn everyone_a_message_goes_to_is_named_with_their_key() {
     );
     assert_eq!(keys()[0].1, RecipientKey::Ready);
 }
+
+#[test]
+fn a_key_found_online_is_used_once_it_is_accepted() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("paola@example.net"));
+    let key = || writing.recipients().remove(0).key;
+    assert_eq!(key(), RecipientKey::Missing);
+
+    assert!(store.find_key("Paola@example.net").unwrap());
+    assert!(!writing.check_keys().unwrap().encrypted, "nobody accepted it");
+    let RecipientKey::NotInUse { key: found } = key() else {
+        panic!("it isn't kept: {:?}", key());
+    };
+    assert_eq!(found.email, "paola@example.net");
+    store
+        .decide_key("paola@example.net", found.fingerprint, KeyDecision::Accepted)
+        .unwrap();
+    assert!(writing.check_keys().unwrap().encrypted);
+    assert_eq!(key(), RecipientKey::Ready);
+
+    assert!(!store.find_key("nora@example.org").unwrap());
+    let failed = store.find_key("offline@example.net").unwrap_err().to_string();
+    assert_eq!(
+        failed,
+        "Merle couldn't look for the key of offline@example.net. Try again once this phone is online."
+    );
+}

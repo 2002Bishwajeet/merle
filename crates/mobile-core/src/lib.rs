@@ -7,6 +7,7 @@ mod attachments;
 mod compose;
 mod filing;
 mod invitation;
+mod keys;
 mod protection;
 mod reader;
 mod rich;
