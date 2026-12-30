@@ -104,7 +104,11 @@ fn encrypted_message_reaches_every_recipient() {
     message.cc = vec![cy.address.clone()];
     let keys = [bob.kept(), cy.kept()];
     let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
-    assert!(open(&raw, &[], &cy.store).is_ok());
+    let opened = open(&raw, &[], &cy.store).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.message.text.as_deref()),
+        (true, Some("Meet at noon.\r\n"))
+    );
 }
 
 #[test]
@@ -113,7 +117,11 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
     let mut message = to(&ann, &bob);
     message.cc = vec![address("Ann", "Ann@Example.org")];
     let raw = protect(&message, Protection::Encrypt, &[bob.kept()], &ann.store).unwrap();
-    assert!(open(&raw, &[], &ann.store).is_ok());
+    let opened = open(&raw, &[], &ann.store).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.message.text.as_deref()),
+        (true, Some("Meet at noon.\r\n"))
+    );
 }
 
 #[test]

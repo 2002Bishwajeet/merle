@@ -42,10 +42,10 @@ use mail_store::IMPORTED;
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
+use crate::commands::WINDOW_KEY_CONTEXT;
 use crate::components::{
     Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
 };
-use crate::inbox::WINDOW_KEY_CONTEXT;
 use crate::mail::{Download, Transfer};
 use crate::meeting::{ANSWERS, Card};
 use crate::sender_card::SenderCard;
@@ -1380,7 +1380,7 @@ impl Reader {
         }
     }
 
-    fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         match &self.plain_text {
             Some(plain_text) => plain_text.list.scroll_to(ListOffset::default()),
             None => self
@@ -4163,7 +4163,7 @@ pub(crate) mod tests {
             open_reader(cx, html(1, r#"<div style="height:300000px"></div>"#, Vec::new())).await;
         let (key, notice, hint) = cx
             .update_window(window, |_, window, _| {
-                let context = KeyContext::parse(crate::inbox::WINDOW_KEY_CONTEXT).unwrap();
+                let context = KeyContext::parse(crate::commands::WINDOW_KEY_CONTEXT).unwrap();
                 let binding = window
                     .highest_precedence_binding_for_action_in_context(&ToggleSimplified, context)
                     .expect("Simplified view has a key");
