@@ -289,7 +289,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     };
 
     // Closed first, so that the server has a copy in Drafts for sending to delete.
-    write(BOB.email, "The plan").close().unwrap();
+    write(BOB.email, "The plan").put_away().unwrap();
     store.sync(account, ALICE.password).unwrap();
     let saved = || {
         let drafts = folder_of(&store, FolderRole::Drafts);
