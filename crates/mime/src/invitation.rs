@@ -267,13 +267,17 @@ impl<'t> Property<'t> {
         self.name.eq_ignore_ascii_case(name)
     }
 
-    pub(crate) fn param(&self, name: &str) -> Option<&'t str> {
+    /// Its parameters as they are written, after an empty one.
+    pub(crate) fn each_param(&self) -> impl Iterator<Item = &'t str> + use<'t> {
         let mut quoted = false;
-        self.params
-            .split(|c| {
-                quoted ^= c == '"';
-                c == ';' && !quoted
-            })
+        self.params.split(move |c| {
+            quoted ^= c == '"';
+            c == ';' && !quoted
+        })
+    }
+
+    pub(crate) fn param(&self, name: &str) -> Option<&'t str> {
+        self.each_param()
             .filter_map(|param| param.split_once('='))
             .find(|(named, _)| named.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim_matches('"'))

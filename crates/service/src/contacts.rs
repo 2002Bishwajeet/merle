@@ -56,20 +56,20 @@ pub fn sync(store: &mut Store, account: AccountId, username: &str, password: &Se
         return Ok(());
     };
     let dav = Dav::new(&book, username, password)?;
-    pull(&dav, store, account)?;
+    pull(&dav, store, account, &book)?;
     push(&dav, store, account, &book)
 }
 
-fn pull(dav: &Dav, store: &mut Store, account: AccountId) -> Result<(), Error> {
+fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<(), Error> {
     let mut had: HashMap<String, Option<String>> = store.served_versions(account)?.into_iter().collect();
     let mut changed = dav.versions()?;
     changed.retain(|(href, etag)| had.remove(href).flatten().as_ref() != Some(etag));
     let changed: Vec<String> = changed.into_iter().map(|(href, _)| href).collect();
     for batch in changed.chunks(BATCH) {
-        store.keep_served(account, &dav.cards(batch)?)?;
+        store.keep_served(account, book, &dav.cards(batch)?)?;
     }
     let gone: Vec<String> = had.into_keys().collect();
-    Ok(store.drop_served(account, &gone)?)
+    Ok(store.drop_served(account, book, &gone)?)
 }
 
 fn push(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<(), Error> {
@@ -80,7 +80,7 @@ fn push(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
             let Some(waiting) = store.waiting_card(account, book, id)? else {
                 continue;
             };
-            refused |= tell(dav, store, account, &waiting)? == Some(Written::Refused);
+            refused |= tell(dav, store, account, book, &waiting)? == Some(Written::Refused);
         }
     }
     if refused { Err(Error::Refused) } else { Ok(()) }
@@ -91,6 +91,7 @@ fn tell(
     dav: &Dav,
     store: &mut Store,
     account: AccountId,
+    book: &str,
     waiting: &WaitingCard,
 ) -> Result<Option<Written>, Error> {
     let Some(written) = send(dav, store, waiting)? else {
@@ -106,9 +107,9 @@ fn tell(
             if let Some(href) = store.card_href(waiting.id)? {
                 let card = dav.cards(std::slice::from_ref(&href))?;
                 if card.is_empty() {
-                    store.drop_served(account, &[href])?;
+                    store.drop_served(account, book, &[href])?;
                 } else {
-                    store.keep_served(account, &card)?;
+                    store.keep_served(account, book, &card)?;
                 }
             }
         }

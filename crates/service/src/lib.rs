@@ -5,6 +5,7 @@
 
 pub mod approval;
 pub mod autoconfig;
+pub mod avatar;
 pub mod contacts;
 pub mod diagnostics;
 mod download;
@@ -16,6 +17,7 @@ mod outbox;
 pub mod smime;
 #[cfg(test)]
 mod tests;
+pub mod trust;
 mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};

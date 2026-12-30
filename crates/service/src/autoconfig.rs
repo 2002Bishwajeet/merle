@@ -4,8 +4,6 @@
 use std::time::Duration;
 
 use engine::autoconfig::Net;
-use hickory_resolver::Resolver;
-use hickory_resolver::proto::rr::RData;
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
 
@@ -65,7 +63,18 @@ impl Net for HttpNet {
             .ok()
     }
 
+    /// ponytail: no mail exchangers on phones, so a company's own domain hosted elsewhere is typed in by hand
+    /// there. `NWPathMonitor` and `ConnectivityManager` can give the DNS servers when phones add accounts.
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn mx(&self, _: &str) -> Option<String> {
+        None
+    }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn mx(&self, domain: &str) -> Option<String> {
+        use hickory_resolver::Resolver;
+        use hickory_resolver::proto::rr::RData;
+
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

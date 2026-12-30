@@ -149,11 +149,18 @@ impl Line {
         one_line(without_scheme(&self.value(), "tel:"))
     }
 
-    /// Puts `value` in the place of its own, and keeps its parameters.
-    fn set_value(&mut self, value: &str) {
-        let had = self.property().value;
-        let head = self.unfolded.trim_end().strip_suffix(had).unwrap_or_default();
-        *self = Self::new(format!("{head}{value}"));
+    /// Puts `text` in the place of its value, and keeps its parameters but the one that says the value is a URI.
+    fn set_text(&mut self, text: &str) {
+        let Some(had) = Property::read(&self.unfolded) else {
+            return;
+        };
+        let says_kind = |param: &str| {
+            param
+                .split_once('=')
+                .is_some_and(|(name, _)| name.eq_ignore_ascii_case("VALUE"))
+        };
+        let params: Vec<&str> = had.each_param().filter(|param| !says_kind(param)).collect();
+        *self = Self::new(format!("{}{}:{text}", had.name, params.join(";")));
     }
 }
 
@@ -248,7 +255,7 @@ impl Card {
     /// Sets the value of the line `at`, or of a new `name`; an empty one removes the line.
     fn set(&mut self, name: &str, at: Option<usize>, value: &str) {
         match (at, value.is_empty()) {
-            (Some(at), false) => self.lines[at].set_value(value),
+            (Some(at), false) => self.lines[at].set_text(value),
             (Some(at), true) => drop(self.lines.remove(at)),
             (None, false) => self.add(format!("{name}:{value}")),
             (None, true) => {}
@@ -313,7 +320,7 @@ impl Card {
                     let had = had.map(|at| self.lines[at].unfolded.clone());
                     move |line| Some(&line.unfolded) != had.as_ref()
                 }),
-                Some(at) => self.lines[at].set_value(&text_value(email)),
+                Some(at) => self.lines[at].set_text(&text_value(email)),
                 None => {
                     let line = Line::new(format!("EMAIL:{}", text_value(email)));
                     let last = self.lines.iter().rposition(|line| line.is("EMAIL"));
@@ -470,6 +477,21 @@ mod tests {
             .replace("NOTE:Prefers mornings\\, not Fridays.\\nCall first.\r\n", "")
             .replace("REV:20261101T120000Z\r\n", "");
         assert_eq!(card, expected);
+    }
+
+    #[test]
+    fn a_phone_that_was_a_uri_becomes_text() {
+        let before = read(VERSION_4).unwrap();
+        let after = BookContact {
+            phone: "+33 1 99".to_owned(),
+            ..before.clone()
+        };
+        let card = edited(VERSION_4, &before, &after);
+        assert!(
+            card.contains("\nTEL;PREF=1;TYPE=\"voice,home\":+33 1 99\r\n"),
+            "{card}"
+        );
+        assert_eq!(read(&card), Some(after));
     }
 
     #[test]

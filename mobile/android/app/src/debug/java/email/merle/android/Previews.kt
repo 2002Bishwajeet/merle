@@ -1,0 +1,21 @@
+package email.merle.android
+
+import android.content.Context
+import android.content.res.Configuration
+
+/** The app in a look the test phone isn't set to, so that nobody has to change its settings to see it. */
+open class PreviewActivity(private val night: Int, private val textSize: Float) : MainActivity() {
+    override fun attachBaseContext(base: Context) {
+        val look = Configuration().apply {
+            uiMode = night
+            fontScale = textSize
+        }
+        super.attachBaseContext(base.createConfigurationContext(look))
+    }
+}
+
+class LightActivity : PreviewActivity(Configuration.UI_MODE_NIGHT_NO, 1f)
+
+class DarkActivity : PreviewActivity(Configuration.UI_MODE_NIGHT_YES, 1f)
+
+class LargeTextActivity : PreviewActivity(Configuration.UI_MODE_NIGHT_NO, 2f)

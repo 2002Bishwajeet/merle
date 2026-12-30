@@ -9,6 +9,7 @@ mod client;
 mod http;
 mod leak;
 
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -82,16 +83,27 @@ fn run_with(script: &str, arguments: &[&str]) {
 }
 
 /// Starts the fixture server if it isn't running. Returns `false`, after printing why, when
-/// podman isn't installed: the caller should return early so the test is skipped.
+/// podman isn't installed: the caller should return early so the test is skipped. On CI (`CI` set)
+/// it panics instead, unless `FIXTURE_OPTIONAL=1` says the runner has no podman.
 #[allow(clippy::print_stderr)] // guard: a skipped test says why on the test console
 pub fn start() -> bool {
     if Command::new("podman").arg("--version").output().is_err() {
+        let [ci, optional] = ["CI", "FIXTURE_OPTIONAL"].map(std::env::var_os);
+        assert!(
+            !needs_podman(ci.as_deref(), optional.as_deref()),
+            "podman not found; fixture tests need it on CI (FIXTURE_OPTIONAL=1 skips them)"
+        );
         eprintln!("SKIP: podman not found; fixture tests need it (see scripts/fixture/README.md)");
         return false;
     }
     hold_host_lock();
     run("up.sh");
     true
+}
+
+/// Whether a missing podman fails the test, given the values of `CI` and `FIXTURE_OPTIONAL`.
+fn needs_podman(ci: Option<&OsStr>, optional: Option<&OsStr>) -> bool {
+    ci.is_some_and(|ci| !ci.is_empty()) && optional.is_none_or(|optional| optional != "1")
 }
 
 /// `scripts/ui-check.sh` takes the same file. It isn't in `$TMPDIR`, which differs per harness lane.
@@ -225,7 +237,24 @@ impl ServerCertVerifier for AnyCertificate {
 mod tests {
     use rustls::crypto::CryptoProvider;
 
-    use super::{ring_provider, tls_config};
+    use super::{needs_podman, ring_provider, tls_config};
+
+    #[test]
+    fn missing_podman_fails_on_ci_unless_the_fixture_is_optional() {
+        for (ci, optional, fails) in [
+            (Some("true"), None, true),
+            (Some("true"), Some("0"), true),
+            (Some("true"), Some("1"), false),
+            (Some(""), None, false),
+            (None, None, false),
+        ] {
+            assert_eq!(
+                needs_podman(ci.map(AsRef::as_ref), optional.map(AsRef::as_ref)),
+                fails,
+                "CI={ci:?} FIXTURE_OPTIONAL={optional:?}"
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]

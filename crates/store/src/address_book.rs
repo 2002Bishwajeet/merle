@@ -278,14 +278,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Keeps cards as `account`'s server has them now. An edit the server doesn't have yet is made on its new card,
-    /// and a contact deleted here stays deleted. Nothing is kept once the account's contacts no longer sync.
-    pub fn keep_served(&mut self, account: AccountId, cards: &[ServedCard]) -> Result<()> {
+    /// Keeps cards as `account`'s address book at `url` has them now. An edit the server doesn't have yet is made on
+    /// its new card, and a contact deleted here stays deleted. Nothing is kept once the account's contacts no longer
+    /// sync with `url`.
+    pub fn keep_served(&mut self, account: AccountId, url: &str, cards: &[ServedCard]) -> Result<()> {
         let tx = self.write()?;
-        if !tx
-            .prepare_cached("SELECT 1 FROM contacts_servers WHERE account_id = ?1")?
-            .exists([account.0])?
-        {
+        if !syncs_with(&tx, account, url)? {
             return Ok(());
         }
         for ServedCard { href, etag, card } in cards {
@@ -340,10 +338,13 @@ impl Store {
         Ok(())
     }
 
-    /// `account`'s server no longer has the cards at `hrefs`. Their contacts go, but one with an edit is sent again
-    /// as a new one.
-    pub fn drop_served(&mut self, account: AccountId, hrefs: &[String]) -> Result<()> {
+    /// `account`'s address book at `url` no longer has the cards at `hrefs`. Their contacts go, but one with an edit
+    /// is sent again as a new one. Nothing goes once the account's contacts no longer sync with `url`.
+    pub fn drop_served(&mut self, account: AccountId, url: &str, hrefs: &[String]) -> Result<()> {
         let tx = self.write()?;
+        if !syncs_with(&tx, account, url)? {
+            return Ok(());
+        }
         for href in hrefs {
             tx.execute(
                 "UPDATE address_book SET href = NULL, etag = NULL, served = NULL
@@ -463,6 +464,12 @@ pub(crate) fn end_sync_of_another_login(tx: &Transaction, next: &Account) -> Res
         )?
         .exists(params![next.id.0, next.host, next.username, next.oauth.is_some()])?;
     if ends { end_sync(tx, next.id) } else { Ok(()) }
+}
+
+fn syncs_with(tx: &Transaction, account: AccountId, url: &str) -> Result<bool> {
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM contacts_servers WHERE account_id = ?1 AND url = ?2")?
+        .exists(params![account.0, url])?)
 }
 
 /// The contacts `account` synced stay, now only here.
@@ -636,6 +643,7 @@ mod tests {
     use crate::{KeySource as _, TestKey};
 
     const ACCOUNT: AccountId = AccountId(1);
+    const BOOK: &str = "https://dav.example/book/";
 
     struct Book {
         store: Store,
@@ -657,9 +665,7 @@ mod tests {
                     "INSERT INTO accounts (id, host, port, tls, username) VALUES (1, 'h', 993, 'implicit', 'u')",
                 )
                 .unwrap();
-            book.store
-                .set_contacts_server(ACCOUNT, Some("https://dav.example/book/"))
-                .unwrap();
+            book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
             book
         }
 
@@ -687,7 +693,7 @@ mod tests {
                 etag: etag.to_owned(),
                 card: card.to_owned(),
             };
-            self.store.keep_served(ACCOUNT, &[card]).unwrap();
+            self.store.keep_served(ACCOUNT, BOOK, &[card]).unwrap();
         }
 
         fn waiting(&self) -> Vec<WaitingCard> {
@@ -877,7 +883,7 @@ mod tests {
         assert_eq!(book.names(""), ["Ada", "Bea"]);
 
         let gone = ["Ada", "Bea", "Cy"].map(|name| format!("/{name}.vcf"));
-        book.store.drop_served(ACCOUNT, &gone).unwrap();
+        book.store.drop_served(ACCOUNT, BOOK, &gone).unwrap();
         assert_eq!(book.names(""), ["Bea"]);
         let waiting = book.waiting();
         assert_eq!((waiting.len(), waiting[0].href.as_deref()), (1, None));
@@ -893,9 +899,7 @@ mod tests {
         book.edit(|contact| contact.notes = "While apart".to_owned());
         assert!(book.waiting().is_empty());
 
-        book.store
-            .set_contacts_server(ACCOUNT, Some("https://dav.example/"))
-            .unwrap();
+        book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
         book.serve("/a.vcf", "2", &card("Ada", "2"));
         let ada = book.only();
         assert_eq!(ada.account, Some(ACCOUNT));
@@ -907,8 +911,29 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_with_the_server_before_changes_nothing() {
+        let mut book = Book::syncing();
+        book.serve("/a.vcf", "1", &card("Ada", "1"));
+        let next = "https://next.example/book/";
+        book.store.set_contacts_server(ACCOUNT, Some(next)).unwrap();
+        book.serve("/a.vcf", "2", &card("Ada", "2"));
+        let ada = book.only();
+        assert_eq!((ada.account, ada.contact.phone.as_str()), (None, "1"));
+
+        let served = ServedCard {
+            href: "/a.vcf".to_owned(),
+            etag: "1".to_owned(),
+            card: card("Ada", "1"),
+        };
+        book.store.keep_served(ACCOUNT, next, &[served]).unwrap();
+        book.store
+            .drop_served(ACCOUNT, BOOK, &["/a.vcf".to_owned()])
+            .unwrap();
+        assert_eq!(book.only().account, Some(ACCOUNT));
+    }
+
+    #[test]
     fn edits_of_an_imported_contact_outlast_the_first_sync() {
-        let url = "https://dav.example/book/";
         for edited in [true, false] {
             let mut book = Book::syncing();
             book.store.set_contacts_server(ACCOUNT, None).unwrap();
@@ -916,7 +941,7 @@ mod tests {
             if edited {
                 book.edit(|contact| contact.notes = "Mine".to_owned());
             }
-            book.store.set_contacts_server(ACCOUNT, Some(url)).unwrap();
+            book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
             book.serve("/a.vcf", "1", &card("Ada", "2"));
             let ada = book.only().contact;
             let notes = if edited { "Mine" } else { "" };
@@ -1026,13 +1051,12 @@ mod tests {
         ] {
             let mut book = Book::new();
             book.store.save_account(&account(&|_| ())).unwrap();
-            let url = "https://dav.example/book/";
-            book.store.set_contacts_server(ACCOUNT, Some(url)).unwrap();
+            book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
             book.serve("/a.vcf", "1", &card("Ada", "1"));
             book.edit(|contact| contact.phone = "2".to_owned());
             book.store.save_account(&next).unwrap();
             let server = book.store.contacts_server(ACCOUNT).unwrap();
-            assert_eq!(server.as_deref(), (!ends).then_some(url), "{how}");
+            assert_eq!(server.as_deref(), (!ends).then_some(BOOK), "{how}");
             assert_eq!(book.waiting().len(), usize::from(!ends), "{how}");
             assert_eq!(book.only().contact.phone, "2", "{how}");
         }
