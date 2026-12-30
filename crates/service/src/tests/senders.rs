@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use engine::trust::{AccountTrust, AuthStatus, KnownBy, Tier};
 use engine::{Account, Answer, Attendance, Envelope, Flags, Mailbox, MailboxId, MessageSummary, Uid};
@@ -10,14 +10,15 @@ use mail_auth::crypto::Ed25519Key;
 use mail_auth::dkim::DkimSigner;
 use mail_auth::dkim::generate::DkimKeyPair;
 use mail_auth::headers::HeaderWriter as _;
+use mail_parser::DateTime;
 use mail_store::AGENT_DRAFTS;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::*;
-use crate::Report;
 use crate::outbox::know_recipients;
 use crate::senders::{Records, check, check_due, check_senders};
+use crate::{Report, openpgp};
 
 const BOB: &str = "bob@example.net";
 const COVERED: [&str; 6] = ["From", "From", "To", "Subject", "Date", "Content-Type"];
@@ -337,6 +338,62 @@ async fn a_signature_that_ran_out_since_the_message_came_says_nothing() {
 }
 
 #[tokio::test]
+async fn a_key_gone_since_the_message_came_says_nothing() {
+    use AuthStatus::{Forged, Unchecked, Unverified};
+    let (key, newer) = (domain_key(), domain_key());
+    let signed = key.sign("example.net", &COVERED, true, &from_bob());
+    let changed = signed.replace("Hello.", "Pay me.");
+    let came_in = |days_ago: i64| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let at = DateTime::from_timestamp(now.cast_signed() - days_ago * 24 * 60 * 60);
+        format!(
+            "Received: from out.example.net by mx.example.org; {}\r\n",
+            at.to_rfc822()
+        )
+    };
+    let revoked = "v=DKIM1; k=ed25519; p=";
+    let table = [
+        ("no key any more", 30, "", &signed, Unchecked),
+        ("a key taken back", 30, revoked, &signed, Unchecked),
+        ("another key in its place", 30, &newer.record, &signed, Unchecked),
+        ("changed on the way", 30, &key.record, &changed, Forged),
+        ("just in, and no such key", 1, "", &signed, Unverified),
+        ("just in, by a key taken back", 1, revoked, &signed, Unverified),
+        ("just in, by another key", 1, &newer.record, &signed, Forged),
+    ];
+    for (what, days_ago, record, signed, expected) in table {
+        let dns = MadeUp::with(&[
+            ("one._domainkey.example.net", record),
+            ("_dmarc.example.net", "v=DMARC1; p=reject"),
+        ]);
+        let mut checked = Checked::trusting(&[], true);
+        let raw = format!("{}{signed}", came_in(days_ago));
+        assert_eq!(checked.opened(&dns, &raw).await, expected, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn mail_that_claims_to_be_the_users_own_is_checked_once_opened() {
+    const OWN: &str = "demo1@example.org";
+    let (key, forger) = (domain_key(), domain_key());
+    let dns = MadeUp::with(&[
+        ("one._domainkey.example.org", &key.record),
+        ("_dmarc.example.org", "v=DMARC1; p=reject"),
+    ]);
+    let raw = forger.sign("example.org", &COVERED, true, &from(OWN, "", "Pay me.\r\n"));
+    let mut checked = Checked::trusting(&[], true);
+    let id = checked.fetched_from(OWN, &raw);
+    checked.check_arrived(&dns).await;
+    let seen = |store: &mut Store| {
+        let sender = openpgp::sender(store, id, &person(OWN), None).unwrap();
+        (sender.own, sender.found.status)
+    };
+    assert_eq!(seen(&mut checked.store), (true, AuthStatus::Unchecked));
+    checked.check(&dns, id, true).await;
+    assert_eq!(seen(&mut checked.store), (true, AuthStatus::Forged));
+}
+
+#[tokio::test]
 async fn a_result_names_the_signature_it_comes_from() {
     let key = domain_key();
     let dns = MadeUp::with(&[("one._domainkey.mail.example.net", &key.record)]);
@@ -574,6 +631,11 @@ async fn forged_authentication_results_are_ignored() {
         (
             "the server's, of mail to reject",
             [ours(reject), hop.into()].concat(),
+            Forged,
+        ),
+        (
+            "the server's, of mail to reject from one that calls itself by",
+            [ours(reject), hop.replacen("evil.example", "by (evil.example)", 1)].concat(),
             Forged,
         ),
     ];

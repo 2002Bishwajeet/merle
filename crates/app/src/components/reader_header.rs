@@ -35,9 +35,13 @@ fn colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla) {
 }
 
 /// The tier of the message, the whole address and the domain that signed for it; or `None` when nobody
-/// checked, as a line that is always there teaches people to ignore it.
+/// checked, as a line that is always there teaches people to ignore it. Nor for mail from the user, as what they
+/// sent has no signature, unless it is forged.
 fn sender_line(sender: &Sender) -> Option<TrustLine> {
     let status = sender.found.status;
+    if sender.own && status != AuthStatus::Forged {
+        return None;
+    }
     let (state, tone) = match (sender.tier, status) {
         (Tier::VerifiedKey, _) => (text!("trust.verified_key"), Tone::Ok),
         (_, AuthStatus::Forged) => (text!("trust.forged"), Tone::Failed),
@@ -386,6 +390,7 @@ mod tests {
     fn sender(tier: Tier, status: AuthStatus) -> Sender {
         Sender {
             address: ALICE.into(),
+            own: false,
             tier,
             found: Authentication {
                 domain: Some("example.org".into()),
@@ -457,6 +462,20 @@ mod tests {
             let line = sender_line(&sender(tier, status)).unwrap();
             assert_eq!((line.text.as_str(), line.tone), (says, Tone::Failed));
         }
+    }
+
+    #[test]
+    fn mail_from_the_user_has_no_line_unless_it_is_forged() {
+        use AuthStatus::{Forged, Pass, Unchecked, Unverified};
+        let line = |status| {
+            let sender = Sender {
+                own: true,
+                ..sender(Tier::NewUnauthenticated, status)
+            };
+            Some(sender_line(&sender)?.text)
+        };
+        assert_eq!([Unchecked, Unverified, Pass].map(line), [None, None, None]);
+        assert_eq!(line(Forged).unwrap(), "Probably forged · alice@example.org");
     }
 
     #[test]

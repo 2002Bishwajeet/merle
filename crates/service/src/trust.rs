@@ -33,6 +33,8 @@ pub enum Signature {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sender {
     pub address: String,
+    /// The address is one of the user's own.
+    pub own: bool,
     pub tier: Tier,
     pub found: Authentication,
 }
@@ -40,7 +42,7 @@ pub struct Sender {
 /// What the reader shows about a message's sender and protection (docs/DESIGN.md, "Trust is visible").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trust {
-    /// `None` for the user's own mail.
+    /// `None` when From names nobody.
     pub sender: Option<Sender>,
     pub encrypted: bool,
     pub signature: Signature,

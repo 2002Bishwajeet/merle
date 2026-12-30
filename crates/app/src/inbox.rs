@@ -9591,17 +9591,13 @@ pub(crate) mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    async fn who_the_open_message_is_from_shows_once_it_was_checked(cx: &mut TestAppContext) {
-        let demo = Demo::open(cx, 3).await;
-        let key = oldest(&demo, cx);
-        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
-        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+    /// Has the check of who the message under `key` is from come to `status`.
+    fn check_comes_to(demo: &Demo, key: MailKey, status: AuthStatus, cx: &mut TestAppContext) {
         demo.mail.update(cx, |mail, cx| {
             let store = mail.store_mut();
             let message = store.message_at(key.mailbox, key.uid).unwrap().unwrap().id;
             let found = Authentication {
-                status: AuthStatus::Unverified,
+                status,
                 ..Authentication::default()
             };
             store
@@ -9610,8 +9606,40 @@ pub(crate) mod tests {
             cx.emit(MailEvent::Checked(message));
         });
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn who_the_open_message_is_from_shows_once_it_was_checked(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+        check_comes_to(&demo, key, AuthStatus::Unverified, cx);
         let said = label_of(&demo, cx, "sender-line").unwrap_or_default();
         assert!(said.starts_with("Domain not confirmed · "), "{said}");
+    }
+
+    #[gpui_kit::test]
+    async fn an_open_message_that_claims_to_be_the_users_own_says_once_it_is_found_forged(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open_on(cx, |store| {
+            let id = seed_pop3(store);
+            let listed = engine::Listed {
+                number: 1,
+                uidl: "first".into(),
+                size: 60,
+            };
+            let raw = b"From: demo1@example.org\r\nSubject: Pay me\r\n\r\nNow.\r\n";
+            store.save_download(id, &listed, raw).unwrap();
+        })
+        .await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+        check_comes_to(&demo, key, AuthStatus::Forged, cx);
+        let said = label_of(&demo, cx, "sender-line").unwrap_or_default();
+        assert!(said.starts_with("Probably forged · demo1@example.org"), "{said}");
     }
 
     /// Saves the demo account over POP3, with an empty store, and answers with its id.

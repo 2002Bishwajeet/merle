@@ -540,12 +540,17 @@ struct MethodResult {
 }
 
 impl MethodResult {
+    fn property(&self, wanted: &str) -> Option<&str> {
+        let found = self.properties.iter().find(|(name, _)| name == wanted);
+        found.map(|(_, value)| value.as_str())
+    }
+
     /// The one among `signed` a DKIM result is about, unless it could be about another too: the sender may
     /// add a signature that claims the key of a good one.
     fn signature<'a>(&self, signed: &'a [Signature]) -> Option<&'a Signature> {
         let property = |wanted: &str| {
-            let found = self.properties.iter().find(|(name, _)| name == wanted);
-            found.map(|(_, value)| value.trim_end_matches(['.', '=', '_']))
+            let value = self.property(wanted)?;
+            Some(value.trim_end_matches(['.', '=', '_']))
         };
         let domain = property("header.d").or_else(|| property("header.i").map(domain_of))?;
         let mut meant = signed.iter().filter(|signature| {
@@ -556,10 +561,30 @@ impl MethodResult {
         meant.next().filter(|_| meant.next().is_none())
     }
 
+    /// Whether this is a DMARC failure that the policy for the sender's domain rejects. Few servers say which
+    /// policy that is: `p=`, of the domain that publishes it, or `sp=`, of those under it. Without a word on it
+    /// both have to reject, unless the sender's domain can't be under another that publishes one.
     fn is_rejection(&self) -> bool {
-        let said = self.remarks.split([' ', ';', ',']).any(|word| word == "p=reject");
-        let policy = |(name, value): &(String, String)| name.starts_with("policy.") && value == "reject";
-        self.result == "fail" && (said || self.properties.iter().any(policy))
+        let remark = |tag: &str| {
+            let mut words = self.remarks.split([' ', ';', ',']);
+            words.find_map(|word| word.strip_prefix(tag))
+        };
+        let applied = self
+            .property("policy.dmarc")
+            .or_else(|| self.property("policy.evaluated-disposition"));
+        let own = self
+            .property("policy.published-domain-policy")
+            .or_else(|| remark("p="));
+        let under = self
+            .property("policy.published-subdomain-policy")
+            .or_else(|| remark("sp="));
+        let from = self.property("header.from").map(domain_of);
+        let is_top = from.is_some_and(|from| from.matches('.').count() == 1);
+        let rejects = match applied {
+            Some(applied) => applied == "reject",
+            None => own == Some("reject") && (is_top || under.is_none_or(|under| under == "reject")),
+        };
+        self.result == "fail" && rejects
     }
 }
 
@@ -638,14 +663,14 @@ pub fn own_server_ids(fields: &[(String, String)], own: &[&str]) -> Vec<String> 
 /// The `fields` above the hop where a server of the `own` hosts and domains took the message in, below which the
 /// sender wrote. None when the topmost hop but for deliveries within isn't one of theirs.
 fn own_fields<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(String, String)] {
-    let hop = fields
-        .iter()
-        .position(|field| is_named(field, "Received") && !word_after(&field.1, "with").starts_with("lmtp"));
-    let hop = hop.filter(|&hop| {
-        let host = word_after(&fields[hop].1, "by");
-        own.iter().any(|own| same_house(&host, &own.to_lowercase()))
+    let mut hops = fields.iter().enumerate();
+    let hop = hops.find_map(|(at, field)| {
+        let hop = Hop::of(field).filter(|hop| !hop.protocol.starts_with("lmtp"))?;
+        Some((at, hop))
     });
-    &fields[..hop.unwrap_or_default()]
+    let own = |host: &str| own.iter().any(|own| same_house(host, &own.to_lowercase()));
+    let above = hop.filter(|(_, hop)| own(&hop.host)).map(|(at, _)| at);
+    &fields[..above.unwrap_or_default()]
 }
 
 /// The field with what Gmail found, in the mail of an account there: the first under the hop where it took the
@@ -657,12 +682,12 @@ fn gmail_results<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(Stri
             .any(|gmail| is_under(own, gmail))
     };
     // The hops above it, from one machine of Google's to the next, don't say from where.
-    let from_elsewhere =
-        |field: &(String, String)| is_named(field, "Received") && !word_after(&field.1, "from").is_empty();
-    let hop = fields.iter().position(from_elsewhere);
-    let Some(hop) =
-        hop.filter(|&hop| own.iter().any(gmail) && word_after(&fields[hop].1, "by") == "mx.google.com")
-    else {
+    let mut hops = fields.iter().enumerate();
+    let hop = hops.find_map(|(at, field)| {
+        let hop = Hop::of(field).filter(|hop| hop.says_from)?;
+        Some((at, hop.host))
+    });
+    let Some((hop, _)) = hop.filter(|(_, host)| own.iter().any(gmail) && host == "mx.google.com") else {
         return &[];
     };
     let below = &fields[hop + 1..];
@@ -672,12 +697,34 @@ fn gmail_results<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(Stri
     first.map_or(&[], |first| &below[first..=first])
 }
 
-/// The word after `clause` in a Received field, in lower case and without its remarks.
-fn word_after(received: &str, clause: &str) -> String {
-    let parts = split_remarks(received);
-    let mut words = parts.iter().flat_map(|(text, _)| text.split_whitespace());
-    words.by_ref().find(|word| *word == clause);
-    words.next().unwrap_or_default().trim_end_matches('.').to_owned()
+/// What the server that wrote a Received field says of itself there, in lower case.
+struct Hop {
+    host: String,
+    protocol: String,
+    /// It says where the message came from.
+    says_from: bool,
+}
+
+impl Hop {
+    /// `None` when `field` is another one. What stands before the last `by` is what the sending server calls
+    /// itself, which may be any words, those of a clause too.
+    fn of(field: &(String, String)) -> Option<Self> {
+        if !is_named(field, "Received") {
+            return None;
+        }
+        let parts = split_remarks(&field.1);
+        let words = parts.iter().flat_map(|(text, _)| text.split_whitespace());
+        let words: Vec<&str> = words.collect();
+        let by = words.iter().rposition(|word| *word == "by");
+        let mut own = words[by.map_or(words.len(), |by| by + 1)..].iter();
+        let host = own.next().map_or("", |host| host.trim_end_matches('.'));
+        let protocol = own.skip_while(|word| **word != "with").nth(1);
+        Some(Self {
+            host: host.to_owned(),
+            protocol: protocol.map_or_default(|protocol| (*protocol).to_owned()),
+            says_from: words.first() == Some(&"from"),
+        })
+    }
 }
 
 /// Whether two hosts are of one domain: aligned, or side by side under one that isn't a top-level domain.
@@ -1008,6 +1055,14 @@ mod tests {
             ("Authentication-Results: mx.example.net; dkim=fail header.d=example.org; dmarc=fail (p=REJECT sp=NONE dis=NONE) header.from=example.org\r\n".into(), Some((false, true))),
             ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail policy.dmarc=reject\r\n".into(), Some((false, true))),
             ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail (p=none sp=reject)\r\n".into(), Some((false, false))),
+            // Which of the two policies applies to a domain under another isn't said, unless the server does.
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail (p=REJECT sp=NONE dis=NONE) header.from=news.example.org\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail (p=REJECT sp=REJECT dis=NONE) header.from=news.example.org\r\n".into(), Some((false, true))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail (p=REJECT dis=NONE) header.from=news.example.org\r\n".into(), Some((false, true))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail policy.published-domain-policy=none policy.published-subdomain-policy=reject header.from=example.org\r\n".into(), Some((false, false))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail policy.published-domain-policy=reject policy.published-subdomain-policy=none header.from=example.org\r\n".into(), Some((false, true))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail policy.published-domain-policy=none policy.published-subdomain-policy=reject policy.evaluated-disposition=reject header.from=news.example.org\r\n".into(), Some((false, true))),
+            ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail policy.dmarc=none (p=reject) header.from=example.org\r\n".into(), Some((false, false))),
         ];
         for (header, expected) in table {
             let fields = message(&[&header, HOP, &signature("d=example.org; h=from")].concat());
@@ -1035,6 +1090,14 @@ mod tests {
         let gmail =
             "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@example.org header.s=one\r\n";
         let no_dkim = "Authentication-Results: mx.google.com;\r\n spf=pass\r\n";
+        // The sending server says what it is called.
+        let called = |name: &str, by: &str| {
+            format!("Received: from {name} (unknown [192.0.2.1])\r\n by {by} with ESMTPS id 1\r\n")
+        };
+        let by = called("by", "mx.example.net");
+        let several = called("by evil.example with lmtp", "mx.example.net");
+        let delivered = called("with lmtp", "mx.example.net");
+        let by_to_gmail = called("by", "mx.google.com");
         // What the header says, the account's host and whether the signature is good.
         let table = [
             ("the server's", vec![result, HOP], "imap.example.net", Some(true)),
@@ -1075,6 +1138,30 @@ mod tests {
                 None,
             ),
             ("no hop", vec![result], "imap.example.net", None),
+            (
+                "of a sender called by",
+                vec![result, &by],
+                "imap.example.net",
+                Some(true),
+            ),
+            (
+                "of a sender called by the words of a hop",
+                vec![result, &several],
+                "imap.example.net",
+                Some(true),
+            ),
+            (
+                "the sender's, under a hop that isn't a delivery",
+                vec![&delivered, result, HOP],
+                "imap.example.net",
+                None,
+            ),
+            (
+                "Gmail's, of a sender called by",
+                vec![inside, &by_to_gmail, gmail],
+                "imap.gmail.com",
+                Some(true),
+            ),
             (
                 "Gmail's",
                 vec![inside, taken_in, gmail],

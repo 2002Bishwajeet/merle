@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use engine::trust::{
     AuthStatus, Authentication, Signature, aligned_signatures, judge, own_server_ids, server_results,
@@ -31,6 +31,8 @@ use crate::worker::{BATCH_PAUSE, IDLE_STORE, Report, next_or_let_go, opened};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECKED_PER_BATCH: usize = 50;
+/// How long after it signed a message a domain surely still has the key for it, in seconds.
+const KEY_KEPT: u64 = 7 * 24 * 60 * 60;
 
 /// Where the TXT records of a domain are looked up: the DNS, but in tests.
 pub(crate) trait Records: Sync {
@@ -259,7 +261,7 @@ async fn verify(
     if found.status == AuthStatus::Pass || found.domain.is_some() {
         return Ok(found);
     }
-    if missing || outputs.iter().any(|checked| expired_since(checked, arrived)) {
+    if missing || outputs.iter().any(|checked| was_good_once(checked, arrived)) {
         return Ok(Authentication::default());
     }
     let broken = outputs.iter().any(|(output, _)| {
@@ -278,12 +280,22 @@ fn signature_in(field: &SignatureField<'_>) -> Option<Signature> {
     Signature::parse(&unfolded(field.value))
 }
 
-/// Whether a signature ran out only after its message came in at `arrived`, if that is known, so that it says
-/// nothing against the message (RFC 6376 §3.5).
-fn expired_since((output, field): &(&DkimOutput<'_>, &SignatureField<'_>), arrived: Option<u64>) -> bool {
-    let expired = DkimResult::Neutral(Error::Dkim(DkimError::SignatureExpired));
-    let until = field.header.x;
-    *output.result() == expired && until > field.header.t && arrived.is_none_or(|arrived| until > arrived)
+/// Whether a signature may have been good when its message came in at `arrived`, if that is known, so that it says
+/// nothing against the message: it ran out only since (RFC 6376 §3.5), or its key may have been taken back or
+/// replaced since.
+fn was_good_once((output, field): &(&DkimOutput<'_>, &SignatureField<'_>), arrived: Option<u64>) -> bool {
+    match output.result() {
+        DkimResult::Neutral(Error::Dkim(DkimError::SignatureExpired)) => {
+            let until = field.header.x;
+            until > field.header.t && arrived.is_none_or(|arrived| until > arrived)
+        }
+        DkimResult::PermError(_) | DkimResult::Fail(Error::Crypto(_)) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(0, |now| now.as_secs());
+            arrived.is_some_and(|arrived| now.saturating_sub(arrived) > KEY_KEPT)
+        }
+        _ => false,
+    }
 }
 
 /// The records kept from before, and the DNS when it may be asked.

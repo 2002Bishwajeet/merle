@@ -3,7 +3,6 @@
 
 use std::time::SystemTime;
 
-use engine::trust::AuthStatus;
 use engine::{Acceptance, Address, KeyOrigin, LocalDraft, MessageId};
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
@@ -161,14 +160,13 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
     }
 }
 
-/// Who `message` is from, `from` as it says, once `store` has which key `signer` found signed it. `None` for
-/// mail that says it is the user's own, unless it is forged: what they sent themselves has no signature.
+/// Who `message` is from, `from` as it says, once `store` has which key `signer` found signed it.
 pub fn sender(
     store: &mut Store,
     message: MessageId,
     from: &Address,
     signer: Option<&Signer>,
-) -> mail_store::Result<Option<Sender>> {
+) -> mail_store::Result<Sender> {
     if let Some(signer) = signer {
         let verified = signer.verified.as_ref();
         store.pin_key(&from.email, verified.map(|key| key.0.as_str()))?;
@@ -182,12 +180,12 @@ pub fn sender(
         }
     }
     let trust = store.trust(message)?;
-    let forged = trust.authentication.status == AuthStatus::Forged;
-    Ok((forged || !store.is_own(&from.email)?).then(|| Sender {
+    Ok(Sender {
         address: from.email.clone(),
+        own: store.is_own(&from.email)?,
         tier: trust.tier,
         found: trust.authentication,
-    }))
+    })
 }
 
 fn undecryptable(error: &Error) -> &'static str {

@@ -197,6 +197,7 @@ impl Gallery {
             Trust {
                 sender: Some(Sender {
                     address: "alice@example.org".into(),
+                    own: false,
                     tier,
                     found,
                 }),

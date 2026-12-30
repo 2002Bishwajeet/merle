@@ -668,7 +668,7 @@ pub(crate) mod tests {
         let tier = |store: &mut Store, id, raw: &[u8]| {
             let read = read(raw.to_vec(), Some(&ann()), None, store);
             let sender = sender(store, id, &ann(), read.signer.as_ref()).unwrap();
-            sender.expect("Ann isn't the user").tier
+            sender.tier
         };
         let offered = tier(&mut store, ids[0], &by_ann);
         import_public_key(&mut store, &ann_key.to_armored().unwrap()).unwrap();

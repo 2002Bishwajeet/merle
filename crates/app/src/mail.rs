@@ -381,8 +381,7 @@ impl Bodies {
             if let Some(from) = from {
                 readable.trust.sender = openpgp::sender(store, message, from, readable.signer.as_ref())
                     .inspect_err(|error| log::warn!("who a message is from can't be read: {error}"))
-                    .ok()
-                    .flatten();
+                    .ok();
             }
             Ok(Some(readable))
         })
