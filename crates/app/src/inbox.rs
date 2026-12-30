@@ -60,6 +60,7 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::compose_panel;
+use crate::format;
 use crate::import_dialog;
 use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
@@ -84,7 +85,6 @@ use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::format;
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
