@@ -3,33 +3,11 @@
 //! certificates Settings shows. `mail_service` protects outgoing mail. Private keys never leave
 //! the encrypted store (ADR-0003).
 
-use engine::Address;
-pub use mail_service::smime::{identities, keep, outgoing, own, read};
-use mail_service::smime::{identity_for, recipient_certificate};
+pub use mail_service::smime::{identities, keep, key_status, outgoing, own, read};
 use mail_smime::{Certificate, Error, Identity};
 use mail_store::Store;
 
-use crate::openpgp::KeyStatus;
 use crate::reasons::said;
-
-/// What compose can do for a draft from `from` to `recipients` with S/MIME: `None` when the
-/// sender has no certificate of their own to sign with that is valid now.
-pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<KeyStatus> {
-    let own = own(store);
-    identity_for(&own, from, Certificate::signs)?;
-    let missing = recipients
-        .iter()
-        .filter(|address| recipient_certificate(store, &own, &address.email).is_none())
-        .map(|address| address.email.clone())
-        .collect();
-    Some(KeyStatus {
-        own: true,
-        encrypts: identity_for(&own, from, Certificate::encrypts).is_some(),
-        missing,
-        smime: true,
-        ..KeyStatus::default()
-    })
-}
 
 /// Imports each certificate in a PKCS#12 file that has its private key, kept in the store
 /// without the file's password, and says whose they are.
@@ -74,14 +52,16 @@ pub fn certificates(store: &Store) -> Result<Vec<(String, Certificate)>, String>
 
 #[cfg(test)]
 mod tests {
-    use engine::LocalDraft;
+    use engine::{Address, LocalDraft};
     use mail_mime::Draft;
+    use mail_service::smime::{identity_for, recipient_certificate};
     use mail_service::trust::{Signature, Trust};
     use mail_smime::testing::{Ca, opaque_signed, pkcs12, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::openpgp::KeyStatus;
 
     const ANN: &str = "ann@example.org";
     const BOB: &str = "bob@example.org";
