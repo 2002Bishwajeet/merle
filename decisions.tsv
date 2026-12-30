@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 2026-12-31T01:14:05+05:30	start	new branch from origin/main	no earlier branch or trail	fcff449	started
 2026-12-31T01:14:05+05:30	analyse	expect no code change	the quarantining run lacks the fix that makes the test take the poll and filter reports in either order	37cd99ce (#932); CI run 52686403326 at d09f98c2	confirm with 20 runs
+2026-12-31T01:16:58+05:30	verify	20 runs passed, test released from quarantine, no code change	fix already on main	verify.sh, 37cd99ce	pass
