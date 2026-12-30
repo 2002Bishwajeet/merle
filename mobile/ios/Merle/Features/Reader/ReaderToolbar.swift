@@ -4,6 +4,7 @@ import SwiftUI
 struct ReaderToolbar: ToolbarContent {
     let reader: Reader
     let list: MailList
+    let answer: (UInt64, AnswerKind) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some ToolbarContent {
@@ -24,6 +25,7 @@ struct ReaderToolbar: ToolbarContent {
                 Button("Delete", image: .trash) { leave { await list.trash(reader.thread, in: reader.folder) } }
             }
             Menu("More", image: .ellipsis) {
+                Button("Forward", image: .forward) { answerNewest(.forward) }
                 Button("Mark as unread") {
                     leave {
                         await reader.markUnread()
@@ -35,10 +37,10 @@ struct ReaderToolbar: ToolbarContent {
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItemGroup(placement: .bottomBar) {
             if (reader.newest?.correspondents ?? 0) > 1 {
-                Button("Reply") { list.notBuilt("Reply") }
-                Button("Reply all") { list.notBuilt("Reply all") }
+                Button("Reply") { answerNewest(.reply) }
+                Button("Reply all") { answerNewest(.replyAll) }
             } else {
-                Button("Reply", image: .reply) { list.notBuilt("Reply") }.labelStyle(.titleAndIcon)
+                Button("Reply", image: .reply) { answerNewest(.reply) }.labelStyle(.titleAndIcon)
             }
         }
     }
@@ -48,6 +50,10 @@ struct ReaderToolbar: ToolbarContent {
             await reader.star()
             await list.refresh()
         }
+    }
+
+    private func answerNewest(_ kind: AnswerKind) {
+        if let newest = reader.conversation?.messages.last { answer(newest.id, kind) }
     }
 
     private func leave(_ work: @escaping () async -> Void) {

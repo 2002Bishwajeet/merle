@@ -19,6 +19,8 @@ final class MailList {
     private(set) var isRead = false
     private(set) var lines: [Line] = []
     private(set) var rows: [UInt64: ThreadSummary] = [:]
+    /// In Drafts, those that only this phone has.
+    private(set) var draftsHere: [ThreadSummary] = []
     var toast: Toast?
 
     private var loading: Set<UInt64> = []
@@ -42,6 +44,7 @@ final class MailList {
         isRead = false
         lines = []
         rows = [:]
+        draftsHere = []
         await refresh()
     }
 
@@ -83,6 +86,7 @@ final class MailList {
             guard let folder else { return }
             let lines = try await mail.lines(of: folder, tab: tab)
             let found = try await mail.threads(held, in: folder)
+            let drafts = folder.role == .drafts ? try await mail.draftsHere(folder.account) : []
             // Another mailbox was chosen meanwhile, which reads its own.
             guard shown == self.folder?.id, chosen == self.tab?.id else { return }
             self.folders = folders
@@ -90,6 +94,7 @@ final class MailList {
             self.folder = folder
             self.tab = tab
             self.lines = lines
+            draftsHere = drafts
             isRead = true
             for id in held { rows[id] = nil }
             for row in found { rows[row.id] = row }

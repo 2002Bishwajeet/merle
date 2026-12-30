@@ -1,5 +1,6 @@
 package email.merle.android
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.data.MailRepository
@@ -10,9 +11,11 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.rules.ExternalResource
@@ -36,8 +39,18 @@ class TestMail : ExternalResource() {
 
 val KEY = ByteArray(32) { 0x11 }
 
-/** View models belong to the main thread. */
-fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Main, test)
+/** View models belong to the main thread. What is typed in one's fields is heard of as it is below a screen. */
+fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Main) {
+    val written = Channel<Unit>(Channel.CONFLATED)
+    val observer = Snapshot.registerGlobalWriteObserver { written.trySend(Unit) }
+    val telling = launch { for (one in written) Snapshot.sendApplyNotifications() }
+    try {
+        test()
+    } finally {
+        observer.dispose()
+        telling.cancel()
+    }
+}
 
 suspend fun MailRepository.list(saved: SavedStateHandle = SavedStateHandle()) = MailListViewModel(this, read { it.accounts().single() }, saved)
 
@@ -46,3 +59,6 @@ suspend fun MailRepository.inbox(): ULong = read { store -> store.folders().firs
 suspend fun eventually(holds: suspend () -> Boolean) = withTimeout(10_000) { while (!holds()) delay(50) }
 
 suspend fun <S> StateFlow<S>.until(holds: (S) -> Boolean): S = withTimeout(30_000) { first(holds) }
+
+/** What the user is told next. */
+suspend fun MailRepository.nextTold() = withTimeout(30_000) { told.first() }

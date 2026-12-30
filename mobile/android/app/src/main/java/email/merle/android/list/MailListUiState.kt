@@ -29,6 +29,8 @@ data class MailListUiState(
     val isRead: Boolean = false,
     val lines: List<Line> = emptyList(),
     val rows: Map<ULong, ThreadSummary> = emptyMap(),
+    /** In Drafts, those the server has no copy of. */
+    val draftsHere: List<ThreadSummary> = emptyList(),
     val notice: Notice? = null,
     val isChecking: Boolean = false,
 ) {

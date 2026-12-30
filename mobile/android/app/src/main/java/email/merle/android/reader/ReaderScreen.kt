@@ -35,10 +35,11 @@ import email.merle.android.R
 import email.merle.android.design.FailureLine
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title
+import email.merle.core.AnswerKind
 
 /** A conversation over [list], which does what takes the conversation out of it. */
 @Composable
-fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Boolean, close: () -> Unit) {
+fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Boolean, answer: (message: ULong, AnswerKind) -> Unit, close: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // Android's own Back closes the reader too, which then stays until its animation ends.
     LaunchedEffect(isLeft) { if (isLeft) viewModel.leave() }
@@ -55,8 +56,7 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
             is ReaderAction.GetText -> viewModel.fetchAgain(action.message.id)
             ReaderAction.ShowAll -> viewModel.showAll()
             ReaderAction.Star -> viewModel.star()
-            ReaderAction.Reply -> list.sayNotBuilt(R.string.reply)
-            ReaderAction.ReplyAll -> list.sayNotBuilt(R.string.reply_all)
+            is ReaderAction.Answer -> state.conversation?.messages?.lastOrNull()?.let { answer(it.id, action.kind) }
             ReaderAction.Back -> leave()
             ReaderAction.Archive -> {
                 leave()

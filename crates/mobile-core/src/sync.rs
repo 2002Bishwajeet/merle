@@ -21,7 +21,7 @@ use crate::{MailError, MailStore};
 /// How long a sync that is in step waits for mail still being filed, or an answer to that, before it ends.
 const QUIET: Duration = Duration::from_secs(1);
 /// The largest signed or encrypted email downloaded: those come whole, with their attachments.
-const WHOLE_MESSAGE_MAX: u64 = 25 * 1024 * 1024;
+pub(crate) const WHOLE_MESSAGE_MAX: u64 = 25 * 1024 * 1024;
 
 /// Where an account gets and sends its mail.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

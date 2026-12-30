@@ -348,6 +348,12 @@ impl Worker {
         self.wake.ask(wake);
     }
 
+    /// [`Worker::wake`] for one who hears the reports, and mustn't keep the worker alive for it.
+    pub fn waker(&self) -> impl Fn() + Send + Sync + use<> {
+        let wake = self.wake.clone();
+        move || wake.ask(Wake::Replay)
+    }
+
     /// Has the outbox look now for drafts handed over to be sent.
     pub fn send_due(&self) {
         self.send.notify_one();

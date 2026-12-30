@@ -9,9 +9,12 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
         app.buttons["Get started"].tap()
         XCTAssert(app.textFields["Email address"].waitForExistence(timeout: 5))
+        // The page before is still sliding away until then.
+        XCTAssert(app.buttons["Get started"].waitForNonExistence(timeout: 5))
         try audit(app)
         app.fill(app.textFields["Email address"], with: "bea@merle.invalid\n")
         XCTAssert(app.staticTexts["Servers and password"].waitForExistence(timeout: 30))
+        XCTAssert(app.textFields["Email address"].waitForNonExistence(timeout: 5))
         try audit(app)
     }
 
@@ -34,6 +37,19 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
         row.tap()
         XCTAssert(app.buttons["Star"].waitForExistence(timeout: 10))
+        try audit(app)
+        app.buttons["Reply"].firstMatch.tap()
+        XCTAssert(app.textViews["Message"].waitForExistence(timeout: 5))
+        try audit(app)
+    }
+
+    func testWriting() throws {
+        let app = XCUIApplication.merle(samples: 50)
+        app.compose()
+        app.fill(app.textFields["To"], with: "nora@example.org,")
+        XCTAssert(app.buttons["Remove nora@example.org"].waitForExistence(timeout: 5) || app.buttons["Remove Nora Lindqvist"].exists)
+        try audit(app)
+        app.buttons["Formatting"].tap()
         try audit(app)
     }
 }

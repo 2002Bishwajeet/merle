@@ -4,6 +4,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import email.merle.android.R
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
@@ -19,8 +20,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** How long the sync goes on for a message that is being sent, once the app left the screen. */
+private const val SENDING_MOST = 5 * 60_000L
 
 /**
  * Whose mail is on this phone, and the sync that keeps it coming while the app is on screen. It outlives every
@@ -36,6 +43,7 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     private var account: MailAccount? = null
     private var isOnScreen = false
     private var syncing: Job? = null
+    private var leaving: Job? = null
 
     init {
         attempt({ error -> _uiState.update { it.copy(phase = Phase.Failed(error.words)) } }) {
@@ -57,7 +65,23 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun isOnScreen(isOnScreen: Boolean) {
         if (isOnScreen == this.isOnScreen) return
         this.isOnScreen = isOnScreen
-        restart()
+        if (!isOnScreen) return leave()
+        // Back before the sync was ended, which would end what is being sent as well.
+        if (leaving?.isActive == true) leaving?.cancel() else restart()
+    }
+
+    /**
+     * Ends the sync, once what was handed over to be sent went out or can't for now.
+     * ponytail: the system may freeze an app off the screen before that; the message then waits until it is back.
+     * Sending there for sure takes a job of the system's, which comes with the background sync (#913).
+     */
+    private fun leave() {
+        leaving = viewModelScope.launch {
+            withTimeoutOrNull(SENDING_MOST) {
+                combine(mail.sending, uiState) { sending, state -> sending.isEmpty() || state.link.trouble != null }.first { it }
+            }
+            restart()
+        }
     }
 
     /** Checks for new mail, and starts a sync that ended again. */
@@ -82,8 +106,9 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun hear(news: SyncNews) {
         val link = when (news) {
             is SyncNews.Inbox -> Link.GettingMail(news.stored, news.total)
-            is SyncNews.Changed -> return
+            is SyncNews.Changed, is SyncNews.NotSent -> return
             is SyncNews.Problem -> return mail.tell(Words.Said(news.words))
+            is SyncNews.Sent -> return mail.tell(Words.Own(R.string.message_sent))
             is SyncNews.InStep -> Link.InStep
             is SyncNews.Waiting -> Link.Waiting(Words.Said(news.reason))
             is SyncNews.Refused -> Link.Refused(Words.Said(news.reason))

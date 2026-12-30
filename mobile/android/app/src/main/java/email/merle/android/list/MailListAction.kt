@@ -13,7 +13,14 @@ sealed interface MailListAction {
     /** The line at [position] is on screen and needs its row. */
     data class Show(val position: Int) : MailListAction
 
-    data class Open(val thread: ULong, val folder: ULong) : MailListAction
+    /** Goes to another screen. */
+    sealed interface Go : MailListAction
+
+    data class Open(val thread: ULong, val folder: ULong) : Go
+
+    data class OpenDraft(val draft: ULong) : Go
+
+    data object Compose : Go
 
     data class Archive(val thread: ULong, val folder: ULong) : MailListAction
 
