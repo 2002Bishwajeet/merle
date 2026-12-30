@@ -38,8 +38,7 @@ pub trait SyncWatcher: Send + Sync {
 /// A running sync. It ends when it is stopped or let go of; one started later goes on where it was.
 #[derive(uniffi::Object)]
 pub struct Syncing {
-    worker: Mutex<Option<Worker>>,
-    runtime: Runtime,
+    running: Mutex<Option<(Worker, Runtime)>>,
 }
 
 #[uniffi::export]
@@ -77,8 +76,7 @@ impl MailStore {
             }
         });
         Ok(Arc::new(Syncing {
-            worker: Mutex::new(Some(worker)),
-            runtime,
+            running: Mutex::new(Some((worker, runtime))),
         }))
     }
 
@@ -102,16 +100,18 @@ impl Syncing {
 
     /// Ends the sync, and returns once it writes nothing to the store any more.
     pub fn stop(&self) {
-        let worker = self.worker.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(worker) = worker {
-            self.runtime.block_on(worker.stop());
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some((worker, runtime)) = running {
+            runtime.block_on(worker.stop());
+            // Its threads end now, not when the app lets go of this. A name being looked up isn't waited for.
+            runtime.shutdown_background();
         }
     }
 }
 
 impl Syncing {
     fn ask(&self, wake: Wake) {
-        if let Some(worker) = &*self.worker.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some((worker, _)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             worker.ask(wake);
         }
     }
