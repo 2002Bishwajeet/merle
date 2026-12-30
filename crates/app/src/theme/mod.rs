@@ -439,6 +439,11 @@ pub fn toast_height() -> Pixels {
     px(44.)
 }
 
+/// The room above and below the text of a toast that is as high as what it holds.
+pub fn toast_padding() -> Rems {
+    rems(14. / REM_SIZE)
+}
+
 /// How far from the window's left edge a toast sits: under the list's rows, or centred under the
 /// one pane.
 pub fn toast_left(window: &Window) -> Pixels {

@@ -97,24 +97,27 @@ pub fn with_offer(
 ) -> Notification {
     let (message, on_accept) = (message.into(), Rc::new(on_accept));
     let (offer, hint) = (offer.into(), hint.into());
-    toast.h_auto().py_3p5().content(move |_, _, cx| {
-        let on_accept = on_accept.clone();
-        v_flex()
-            .gap(cx.theme().spacing_tokens().sm)
-            .child(sentence(&message))
-            .child(
-                h_flex().child(
-                    Button::new("toast-offer")
-                        .outline()
-                        .small()
-                        .max_w_full()
-                        .label(offer.clone())
-                        .hint(Hint::new(hint.clone()), cx)
-                        .on_click(move |_, window, cx| on_accept(window, cx)),
-                ),
-            )
-            .into_any_element()
-    })
+    toast
+        .h_auto()
+        .py(theme::toast_padding())
+        .content(move |_, _, cx| {
+            let on_accept = on_accept.clone();
+            v_flex()
+                .gap(cx.theme().spacing_tokens().sm)
+                .child(sentence(&message))
+                .child(
+                    h_flex().child(
+                        Button::new("toast-offer")
+                            .outline()
+                            .small()
+                            .max_w_full()
+                            .label(offer.clone())
+                            .hint(Hint::new(hint.clone()), cx)
+                            .on_click(move |_, window, cx| on_accept(window, cx)),
+                    ),
+                )
+                .into_any_element()
+        })
 }
 
 /// A toast's message that changes while the toast is up, as a countdown does.

@@ -781,13 +781,12 @@ impl Mail {
             let grant = received.recv().await.map_err(said)?;
             match grant {
                 Ok(grant) => Ok(grant.refresh_token().expose().to_owned()),
-                Err(error) => {
-                    let detail = match error {
-                        Error::Auth(detail) => detail,
-                        error => said(error),
-                    };
-                    Err(text!("sign_in.stopped", provider = provider.name(), detail = detail).into())
-                }
+                Err(error) => Err(text!(
+                    "sign_in.stopped",
+                    provider = provider.name(),
+                    detail = said(error)
+                )
+                .into()),
             }
         })
     }

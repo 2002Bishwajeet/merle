@@ -1,6 +1,7 @@
 //! The engine's and the store's errors and refusals in words, in the language in use. Their own `Display` is
 //! English, for logs and agents.
 
+use engine::oauth::Unfinished;
 use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_mime::Uneditable;
@@ -149,6 +150,22 @@ impl Said for Error {
             Self::Store(detail) => text!("error.store", detail = detail),
         }
         .into()
+    }
+}
+
+impl Said for Unfinished {
+    fn said(&self) -> String {
+        let network = match self {
+            Self::Declined => return text!("sign_in.declined").into(),
+            Self::Cancelled => return text!("sign_in.cancelled").into(),
+            Self::Refused(code) => return text!("sign_in.refused", code = code).into(),
+            Self::Failed(error) => return error.said(),
+            Self::TimedOut => text!("sign_in.timed_out"),
+            Self::NoPort(detail) => text!("sign_in.no_port", detail = detail),
+            Self::PortsTaken => text!("sign_in.ports_taken"),
+            Self::ListenerFailed(detail) => text!("sign_in.listener_failed", detail = detail),
+        };
+        text!("error.network", detail = network).into()
     }
 }
 
@@ -482,6 +499,36 @@ pub(crate) mod tests {
         in_the_test_language();
         for told in told() {
             assert!(told.starts_with('[') && !told.contains("drafts"), "{told}");
+        }
+    }
+
+    #[test]
+    fn why_a_browser_sign_in_ended_is_told_in_the_language_in_use() {
+        let reasons = [
+            Unfinished::Declined,
+            Unfinished::Cancelled,
+            Unfinished::Refused("invalid_grant".into()),
+            Unfinished::TimedOut,
+            Unfinished::NoPort("os error 24".into()),
+            Unfinished::PortsTaken,
+            Unfinished::ListenerFailed("os error 24".into()),
+        ];
+        let told = || reasons.each_ref().map(said);
+        assert_eq!(
+            told(),
+            [
+                "the sign-in was declined in the browser",
+                "the sign-in was cancelled",
+                "the provider refused the sign-in (invalid_grant); sign in again",
+                "network error: the browser didn't come back from the sign-in in time",
+                "network error: no local port for the sign-in: os error 24",
+                "network error: no local port for the sign-in: every port tried was taken",
+                "network error: the sign-in listener failed: os error 24",
+            ]
+        );
+        in_the_test_language();
+        for told in told() {
+            assert!(told.starts_with('[') && !told.contains("sign-in"), "{told}");
         }
     }
 
