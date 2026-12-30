@@ -4865,20 +4865,22 @@ impl Inbox {
     /// mailbox was last brought up to date.
     fn list_status(&self, cx: &App) -> String {
         let list = self.list.read(cx).delegate();
+        let shown = format::list_count;
         match (list.checked_count(), self.current) {
             (0, _) if list.searching() => plural!(
                 "list.found",
                 list.len(),
+                count = shown(list.len()),
                 query = self.search.read(cx).value().trim()
             )
             .into(),
             (0, Some(place)) if matches!(self.listing, Listing::Place(..)) => {
                 let count = match (self.count_in(place), self.unread_in(place)) {
-                    (_, unread) if unread > 0 => Some(plural!("list.unread", unread)),
+                    (_, unread) if unread > 0 => Some(plural!("list.unread", unread, count = shown(unread))),
                     _ if list.len() == 0 => None,
                     (Count::Unread(_), _) => Some(text!("list.all_read")),
-                    (Count::Total(drafts), _) => Some(plural!("drafts", drafts)),
-                    (Count::None, _) => Some(plural!("messages", list.len())),
+                    (Count::Total(drafts), _) => Some(plural!("drafts", drafts, count = shown(drafts))),
+                    (Count::None, _) => Some(plural!("messages", list.len(), count = shown(list.len()))),
                 };
                 match (count, self.synced(cx)) {
                     (Some(count), Some(at)) => text!("list.count_updated", count = count, at = at).into(),
@@ -4887,9 +4889,11 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
-            (0, _) if self.listing == Listing::LocalDrafts => plural!("drafts", list.len()).into(),
-            (0, _) => plural!("messages", list.len()).into(),
-            (marked, _) => plural!("list.selected", marked).into(),
+            (0, _) if self.listing == Listing::LocalDrafts => {
+                plural!("drafts", list.len(), count = shown(list.len())).into()
+            }
+            (0, _) => plural!("messages", list.len(), count = shown(list.len())).into(),
+            (marked, _) => plural!("list.selected", marked, count = shown(marked)).into(),
         }
     }
 
@@ -8216,7 +8220,7 @@ pub(crate) mod tests {
         let outcomes = [
             (Sending::Sent, Some("Sent")),
             (Sending::Waiting, Some(QUEUED)),
-            (Sending::Failed("refused".into()), None),
+            (crate::reasons::tests::refused_by_the_server(), None),
         ];
         for (outcome, said) in outcomes {
             let draft = send(&demo, cx);
@@ -10580,7 +10584,7 @@ pub(crate) mod tests {
         let sending = listed_kept_here(&demo, cx);
         demo.mail.update(cx, |mail, cx| {
             mail.store_mut().put_draft(&draft).unwrap();
-            let failed = mail_service::Sending::Failed("refused".into());
+            let failed = crate::reasons::tests::refused_by_the_server();
             mail.sent_or_not(draft.account, draft.id, failed, cx);
         });
         cx.run_until_parked();

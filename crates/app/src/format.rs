@@ -12,7 +12,7 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
-use crate::texts::numbered;
+use crate::texts::{in_english, numbered};
 
 pub use clock::follow_system_clock;
 
@@ -45,6 +45,14 @@ pub(crate) fn number(count: usize) -> String {
         grouped.push(digit);
     }
     grouped
+}
+
+/// `count` as the line over the list shows it: in English with its thousands together, as in "3339 unread".
+pub(crate) fn list_count(count: usize) -> String {
+    match in_english() {
+        true => count.to_string(),
+        false => number(count),
+    }
 }
 
 // Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
@@ -441,6 +449,14 @@ mod tests {
                 HourCycle::H12
             )
         );
+    }
+
+    #[test]
+    fn the_line_over_the_list_groups_its_count_but_in_english() {
+        let shown = || plural!("list.unread", 3_339, count = list_count(3_339)).to_string();
+        assert_eq!(shown(), "3339 unread");
+        in_the_test_language();
+        assert_eq!(shown(), "[3,339 ûûñŕééååð]");
     }
 
     #[test]

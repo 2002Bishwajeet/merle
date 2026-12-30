@@ -22,13 +22,13 @@ macro_rules! text {
     };
 }
 
-/// The text of a key in the form its count takes, which fills in `%{count}`.
+/// The text of a key in the form its count takes, which fills in `%{count}` unless a value of that name does.
 macro_rules! plural {
     ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
         let count: usize = $count;
         $crate::texts::filled(
             &$crate::texts::form($key, count),
-            &[("count", &$crate::format::number(count)) $(, (stringify!($name), &$value))*],
+            &[$((stringify!($name), &$value),)* ("count", &$crate::format::number(count))],
         )
     }};
 }

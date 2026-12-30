@@ -3107,25 +3107,27 @@ impl Mail {
         cx: &mut Context<Self>,
     ) {
         self.sending.remove(&draft);
-        match outcome {
+        let problem = match outcome {
             Sending::Sent => {
                 self.announced_waiting.remove(&draft);
                 self.delete_saved_draft(account, draft, cx);
                 cx.emit(MailEvent::Sent(draft));
+                return;
             }
             Sending::Waiting => {
                 if self.announced_waiting.insert(draft) {
                     cx.emit(MailEvent::Queued(draft));
                 }
+                return;
             }
-            Sending::Failed(problem) => {
-                self.announced_waiting.remove(&draft);
-                if let Ok(Some(back)) = self.store.draft(draft) {
-                    self.save_draft_to_server(back, cx);
-                }
-                cx.emit(MailEvent::NotSent(draft, problem));
-            }
+            Sending::Failed { subject, why } => reasons::not_sent(&subject, &why),
+            Sending::Unconfirmed { subject } => reasons::maybe_sent(&subject),
+        };
+        self.announced_waiting.remove(&draft);
+        if let Ok(Some(back)) = self.store.draft(draft) {
+            self.save_draft_to_server(back, cx);
         }
+        cx.emit(MailEvent::NotSent(draft, problem.into()));
     }
 
     fn is_pop3(&self, account: AccountId) -> bool {
@@ -5510,7 +5512,12 @@ pub(crate) mod tests {
             mail.reload(cx);
             let draft = local_draft(account, "demo1@example.org", Vec::new());
             mail.keep_draft(&draft).unwrap();
-            mail.sent_or_not(account, draft.id, Sending::Failed("refused".into()), cx);
+            mail.sent_or_not(
+                account,
+                draft.id,
+                crate::reasons::tests::refused_by_the_server(),
+                cx,
+            );
             (account, draft.id)
         });
         cx.run_until_parked();

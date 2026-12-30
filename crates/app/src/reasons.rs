@@ -6,7 +6,7 @@ use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_render::NotUnsubscribed;
-use mail_service::{Stopped, Unprotected, homebase};
+use mail_service::{NotSent, Stopped, Unprotected, homebase};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
 use crate::format;
@@ -94,6 +94,39 @@ pub(crate) fn refused(action: &Action, error: &Error) -> SharedString {
             text!("refused.rename_folder", from = from, to = to, why = why)
         }
         Action::DeleteMailbox { name } => text!("refused.delete_folder", name = name, why = why),
+    }
+}
+
+/// That the message about `subject` wasn't sent, and why.
+pub(crate) fn not_sent(subject: &str, why: &NotSent) -> SharedString {
+    match subject {
+        "" => text!("send.failed_unnamed", error = why.said()),
+        _ => text!("send.failed", subject = subject, error = why.said()),
+    }
+}
+
+/// That the message about `subject` may have been sent, and what to do.
+pub(crate) fn maybe_sent(subject: &str) -> SharedString {
+    match subject {
+        "" => text!("send.unconfirmed_unnamed"),
+        _ => text!("send.unconfirmed", subject = subject),
+    }
+}
+
+impl Said for NotSent {
+    fn said(&self) -> String {
+        match self {
+            Self::Server(error) => return error.said(),
+            Self::NotTaken { host, port, tries } => {
+                let tries = usize::try_from(*tries).unwrap_or(usize::MAX);
+                plural!("send.not_taken", tries, host = host, port = port)
+            }
+            Self::NotApproved => text!("send.not_approved"),
+            Self::FileUnread { name, detail } => text!("send.file_unread", name = name, detail = detail),
+            Self::Unprotected(error) => return error.said(),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
     }
 }
 
@@ -351,11 +384,20 @@ impl<T: Said> Said for &T {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{Flags, Messages, Uid, UidValidity};
+    use mail_service::Sending;
 
     use super::*;
     use crate::texts::tests::in_the_test_language;
+
+    /// What becomes of a draft the SMTP server refuses.
+    pub(crate) fn refused_by_the_server() -> Sending {
+        Sending::Failed {
+            subject: "Lunch".into(),
+            why: Error::Rejected("550 no such user".into()).into(),
+        }
+    }
 
     fn inbox(uids: &[u32]) -> Messages {
         Messages {
@@ -416,9 +458,46 @@ mod tests {
     }
 
     #[test]
+    fn mail_that_did_not_leave_is_told_in_the_language_in_use() {
+        let refused = NotSent::Server(Error::Rejected("550 no such user".into()));
+        let told = || {
+            [
+                not_sent("Notes", &refused),
+                not_sent("", &NotSent::NotApproved),
+                maybe_sent("Notes"),
+                maybe_sent(""),
+            ]
+        };
+        assert_eq!(
+            told(),
+            [
+                "Couldn't send \u{201c}Notes\u{201d}: rejected: 550 no such user. It's in your drafts.",
+                "Couldn't send the message: it isn't what was approved. It's in your drafts.",
+                "\u{201c}Notes\u{201d} may have gone out: the server didn't confirm it. Check Sent before \
+                 sending it again; it's in your drafts.",
+                "The message may have gone out: the server didn't confirm it. Check Sent before sending it \
+                 again; it's in your drafts.",
+            ]
+        );
+        in_the_test_language();
+        for told in told() {
+            assert!(told.starts_with('[') && !told.contains("drafts"), "{told}");
+        }
+    }
+
+    #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 17] = [
+        let not_taken = NotSent::NotTaken {
+            host: "smtp.example.org".into(),
+            port: 465,
+            tries: 5,
+        };
+        let file_unread = NotSent::FileUnread {
+            name: "menu.pdf".into(),
+            detail: detail(),
+        };
+        let errors: [(String, &dyn Said); 20] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -440,6 +519,9 @@ mod tests {
             (Uneditable::Encrypted.to_string(), &Uneditable::Encrypted),
             (Uneditable::Attachments.to_string(), &Uneditable::Attachments),
             (Uneditable::Formatted.to_string(), &Uneditable::Formatted),
+            (NotSent::NotApproved.to_string(), &NotSent::NotApproved),
+            (not_taken.to_string(), &not_taken),
+            (file_unread.to_string(), &file_unread),
             (NotKept::Removed.to_string(), &NotKept::Removed),
             (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),
