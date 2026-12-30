@@ -1903,20 +1903,20 @@ impl Inbox {
         self.leave_large(window, cx);
         let open = self.contacts.take();
         self.leave_settings(cx);
-        let contacts =
-            open.unwrap_or_else(|| {
-                let mail = self.mail.clone();
-                let contacts = cx.new(|cx| ContactsScreen::new(mail, window, cx));
-                let events =
-                    cx.subscribe_in(&contacts, window, |this, _, event: &ContactsEvent, window, cx| {
-                        match event {
-                            ContactsEvent::Close => this.close_settings(window, cx),
-                            ContactsEvent::Write(to) => this.write_to(Some(to.clone()), window, cx),
-                        }
-                    });
-                self._subscriptions.push(events);
-                contacts
-            });
+        let contacts = open.unwrap_or_else(|| {
+            let mail = self.mail.clone();
+            let contacts = cx.new(|cx| ContactsScreen::new(mail, window, cx));
+            cx.subscribe_in(
+                &contacts,
+                window,
+                |this, _, event: &ContactsEvent, window, cx| match event {
+                    ContactsEvent::Close => this.close_settings(window, cx),
+                    ContactsEvent::Write(to) => this.write_to(Some(to.clone()), window, cx),
+                },
+            )
+            .detach();
+            contacts
+        });
         contacts.focus_handle(cx).focus(window, cx);
         self.contacts = Some(contacts);
         cx.notify();
