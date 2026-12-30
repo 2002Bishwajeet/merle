@@ -391,10 +391,14 @@ impl Store {
     /// thread.
     pub fn restore_tab(&mut self, deleted: &DeletedTab) -> Result<()> {
         let tx = self.write()?;
-        let categories = Categories {
+        let mut categories = Categories {
             tabs: kept(&tx)?,
             ..Categories::default()
         };
+        // A built-in tab nobody renamed shows its name in the app's language, not the English one here.
+        categories
+            .tabs
+            .retain(|tab| matches!(tab.category, Category::Own(_)) || tab.name != tab.category.label());
         let name = categories.free_name(None, &deleted.name)?;
         tx.execute(
             "UPDATE category_tabs SET place = place + 1 WHERE place >= ?1",

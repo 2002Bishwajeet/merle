@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use engine::{Categories, Category, MailboxId, Settings, TabRule, Uid};
+use engine::{Categories, Category, MailboxId, Settings, TabRefused, TabRule, Uid};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -339,7 +339,7 @@ impl TabEditor {
                 1 => text!("tabs.new").to_string(),
                 n => format!("{} {n}", text!("tabs.new")),
             })
-            .find_map(|name| categories.free_name(None, &name).ok())
+            .find_map(|name| name_to_keep(categories, None, &name).ok())
             .unwrap_or_default();
         let added = self.mail.update(cx, |mail, cx| mail.add_tab(&name, cx));
         match added {
@@ -459,7 +459,7 @@ impl TabEditor {
             InputEvent::Change => {
                 let refused = self.open.as_ref().and_then(|open| {
                     let typed = open.name.read(cx).value();
-                    let named = self.categories(cx).free_name(Some(open.category), &typed);
+                    let named = name_to_keep(self.categories(cx), Some(open.category), &typed);
                     let refused = named.err().filter(|_| !typed.trim().is_empty())?;
                     Some((typed, not_saved(&said(refused))))
                 });
@@ -482,12 +482,15 @@ impl TabEditor {
         if typed == if open.fresh { "" } else { &kept } {
             return None;
         }
-        let name = match category_label(tab) == typed {
-            true => tab.label(),
-            false => typed,
-        };
         let mut named = Ok(());
-        let rename = |settings: &mut Settings| named = settings.categories.rename(tab, name);
+        let rename = |settings: &mut Settings| {
+            named = name_to_keep(&settings.categories, Some(tab), typed).and_then(|name| {
+                let tabs = &mut settings.categories.tabs;
+                let renamed = tabs.iter_mut().find(|kept| kept.category == tab);
+                renamed.ok_or(TabRefused::Deleted)?.name = name;
+                Ok(())
+            });
+        };
         let saved = self.mail.update(cx, |mail, cx| mail.change_settings(rename, cx));
         let kept = saved.map_err(said).and(named.map_err(said));
         if let (Ok(()), Some(open)) = (&kept, &mut self.open) {
@@ -633,6 +636,27 @@ impl TabEditor {
             cx.emit(TabEditorEvent::Delete(tab, name));
         }
     }
+}
+
+/// What the tab `tab`, or with `None` a new one, is kept as when the user calls it `typed`, unless
+/// another tab shows that name.
+fn name_to_keep(categories: &Categories, tab: Option<Category>, typed: &str) -> Result<String, TabRefused> {
+    let typed = typed.trim();
+    // The name a tab comes with is kept in English, and shown in the language in use.
+    let kept = match tab {
+        Some(tab) if category_label(tab) == typed => tab.label(),
+        _ => typed,
+    };
+    let will_show = match tab {
+        Some(tab) if tab.label() == kept => category_label(tab),
+        _ => kept.to_owned().into(),
+    };
+    let mut shown = categories.clone();
+    for other in &mut shown.tabs {
+        other.name = category_name(categories, other.category).into();
+    }
+    shown.free_name(tab, &will_show)?;
+    Ok(kept.to_owned())
 }
 
 fn not_saved(error: &str) -> SharedString {

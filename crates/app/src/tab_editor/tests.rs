@@ -530,6 +530,47 @@ async fn a_used_name_is_refused_under_the_field_and_the_old_one_stays(cx: &mut T
 }
 
 #[gpui_kit::test]
+async fn a_name_another_tab_shows_is_refused_in_the_test_language(cx: &mut TestAppContext) {
+    let (demo, made) = choir(cx, &["Choir"]).await;
+    crate::texts::tests::in_the_test_language();
+    let shown = category_label(Category::Updates);
+    edit(&demo, cx, made[0]);
+    let field = SharedString::from(format!("failed/category-name-{}", made[0].key()));
+    type_in(&demo, cx, &shown.to_lowercase());
+    let typed = says(&demo, cx, field.clone());
+    demo.press(cx, "enter");
+    assert!(typed.is_some_and(|why| why.contains(&*shown)));
+    assert!(says(&demo, cx, field).is_some_and(|why| why.contains(&*shown)));
+    assert_eq!(kept(&demo, cx)[1], "Choir");
+}
+
+#[gpui_kit::test]
+async fn an_english_name_no_tab_shows_is_accepted_in_the_test_language(cx: &mut TestAppContext) {
+    let (demo, made) = choir(cx, &["Choir"]).await;
+    crate::texts::tests::in_the_test_language();
+    let shown = |cx: &mut TestAppContext, tab| {
+        cx.update(|cx| category_name(&demo.mail.read(cx).settings().categories, tab))
+    };
+    edit(&demo, cx, made[0]);
+    type_in(&demo, cx, "Updates");
+    demo.press(cx, "enter");
+    let field = SharedString::from(format!("failed/category-name-{}", made[0].key()));
+    assert_eq!(says(&demo, cx, field), None);
+    assert_eq!(shown(cx, made[0]), "Updates");
+    assert_eq!(shown(cx, Category::Updates), category_label(Category::Updates));
+
+    // A built-in tab goes back to the name it comes with, which no other tab shows.
+    edit(&demo, cx, Category::Updates);
+    type_in(&demo, cx, "News");
+    demo.press(cx, "enter");
+    assert_eq!(shown(cx, Category::Updates), "News");
+    edit(&demo, cx, Category::Updates);
+    type_in(&demo, cx, &category_label(Category::Updates));
+    demo.press(cx, "enter");
+    assert_eq!(shown(cx, Category::Updates), category_label(Category::Updates));
+}
+
+#[gpui_kit::test]
 async fn esc_and_done_go_back_to_the_message_that_was_open(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;
     let shown = |cx: &mut TestAppContext| {
