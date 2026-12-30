@@ -123,10 +123,11 @@ impl Compose {
         cx.notify();
     }
 
-    /// Whether `word` of the text is in a quoted line, which isn't the user's to correct.
+    /// Whether `word` of the text is in a quoted line, which isn't the user's to correct. One found before the text
+    /// changed may not be there any more.
     fn is_quoted(&self, word: &Range<usize>, cx: &App) -> bool {
         let text = self.body.read(cx).document();
-        word.end <= text.as_str().len() && text.block_over(word) == Some(Block::Quote)
+        text.as_str().get(word.clone()).is_some() && text.block_over(word) == Some(Block::Quote)
     }
 
     fn is_typed(&self, field: TextField, word: &Range<usize>) -> bool {
@@ -511,6 +512,19 @@ mod tests {
             marked,
             [vec!["teh"], vec!["teh"], left.clone(), left.clone(), left]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn typing_before_misspelt_words_beside_wide_letters_marks_them_all(cx: &mut TestAppContext) {
+        install_dictionary();
+        // Once the space is typed, where "wrod" started and where "wrodé" ended is within a letter.
+        let (_directory, _mail, _account, window, compose) = written("See teh\n\n«wrod» wrodé ", cx).await;
+        press(window, &["up", "up", "end"], cx);
+        check(cx);
+        let mut marked = vec![underlined(&compose, cx)[1].clone()];
+        type_in(window, " ", cx);
+        marked.push(underlined(&compose, cx)[1].clone());
+        assert_eq!(marked, [vec!["wrod", "wrodé"], vec!["teh", "wrod", "wrodé"]]);
     }
 
     #[gpui_kit::test]

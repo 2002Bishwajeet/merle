@@ -6,6 +6,7 @@
 mod a11y;
 mod copied_html;
 mod element;
+mod history;
 mod layout;
 
 use std::collections::{HashMap, HashSet};
@@ -33,7 +34,7 @@ use gpui_kit::{
     FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
     Pixels, Point, Render, RenderImage, Role, ScrollHandle, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, UTF16Selection,
-    Window, div, point, prelude::FluentBuilder as _, px, size,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use mail_mime::{document_to_html, document_to_text, html_to_document};
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -41,13 +42,12 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use self::a11y::TextRuns;
 use self::copied_html::{HTML, copied_html};
 use self::element::EditorElement;
+use self::history::{History, State};
 use self::layout::{Layout, Look, Overlays};
 use crate::attachments::render_image;
-use crate::theme::{StyledText as _, TextRole};
+use crate::theme::{self, StyledText as _, TextRole};
 use crate::thumbnail::thumbnail;
 
-/// How many edits undo goes back.
-const UNDO_DEPTH: usize = 100;
 /// The longest side a picture is decoded to: enough for the tallest one shown on a screen of twice the pixels.
 const PICTURE_SIDE: u32 = 960;
 
@@ -65,16 +65,8 @@ fn natural_size(picture: Option<&Picture>) -> Size<Pixels> {
         Some(Picture::Ready(image)) => image
             .size(0)
             .map(|side| px(f32::from(u16::try_from(side.0).unwrap_or(u16::MAX)))),
-        _ => size(px(160.), px(120.)),
+        _ => theme::unknown_image_size(),
     }
-}
-
-/// What undo goes back to.
-#[derive(Clone)]
-struct Snapshot {
-    document: Document,
-    selection: Range<usize>,
-    plain: bool,
 }
 
 /// The last edit, which the next one like it goes on from: undo takes them back together.
@@ -118,8 +110,7 @@ pub(crate) struct Editor {
     composed: Option<Range<usize>>,
     /// How far right Up and Down keep the caret.
     column: Option<Pixels>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    history: History,
     step: Option<Step>,
     links: Vec<Range<usize>>,
     misspelt: Vec<Range<usize>>,
@@ -215,8 +206,7 @@ impl Editor {
             typing: None,
             composed: None,
             column: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            history: History::default(),
             step: None,
             links: Vec::new(),
             misspelt: Vec::new(),
@@ -362,46 +352,41 @@ impl Editor {
 
     /// Keeps what undo goes back to, unless this edit goes on from the last.
     fn remember(&mut self, goes_on: bool) {
-        self.redo.clear();
         self.step = None;
         if goes_on {
-            return;
+            self.history.go_on();
+        } else {
+            self.history.edit(self.state());
         }
-        if self.undo.len() == UNDO_DEPTH {
-            self.undo.remove(0);
-        }
-        self.undo.push(self.snapshot());
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
+    fn state(&self) -> State {
+        State {
             document: self.document.clone(),
             selection: self.selection.clone(),
             plain: self.plain,
         }
     }
 
-    fn restore(&mut self, to: Snapshot, cx: &mut Context<Self>) {
-        self.document = to.document;
-        self.selection = to.selection;
-        self.plain = to.plain;
-        self.step = None;
-        self.composed = None;
-        self.edited(cx);
+    fn restore(&mut self, state: Option<State>, cx: &mut Context<Self>) {
+        if let Some(state) = state {
+            self.document = state.document;
+            self.selection = state.selection;
+            self.plain = state.plain;
+            self.step = None;
+            self.composed = None;
+            self.edited(cx);
+        }
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(before) = self.undo.pop() {
-            self.redo.push(self.snapshot());
-            self.restore(before, cx);
-        }
+        let before = self.history.undo(self.state());
+        self.restore(before, cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(after) = self.redo.pop() {
-            self.undo.push(self.snapshot());
-            self.restore(after, cx);
-        }
+        let after = self.history.redo(self.state());
+        self.restore(after, cx);
     }
 
     fn find_links(&mut self) {
@@ -414,14 +399,14 @@ impl Editor {
     }
 
     /// Takes in a change of the document. The words known to be misspelt are where they were before it: whoever set
-    /// them hears of the change and sets them again.
+    /// them hears of the change and sets them again, before the move of the caret has them look at the text.
     fn edited(&mut self, cx: &mut Context<Self>) {
         self.find_links();
         self.misspelt.clear();
         self.stale = true;
         self.reversed = false;
-        self.moved(cx);
         cx.emit(InputEvent::Change);
+        self.moved(cx);
     }
 
     /// Takes in a move of the caret.
@@ -729,12 +714,12 @@ impl Editor {
         };
         let x = *self.column.get_or_insert(at.left());
         let by = if page {
-            (self.scroll.bounds().size.height - layout.look.line_height).max(px(1.))
+            (self.scroll.bounds().size.height - layout.look.line_height).max(theme::hairline())
         } else {
-            px(1.)
+            theme::hairline()
         };
         let y = if up { at.top() - by } else { at.bottom() + by };
-        if y < px(0.) {
+        if y < Pixels::ZERO {
             0
         } else if y > layout.height() {
             self.document.as_str().len()
@@ -864,7 +849,7 @@ impl Editor {
     /// Scrolls to the caret after it moved. `content` is how high the text is with the room around it, `around`.
     fn keep_caret_in_view(&mut self, around: Pixels, content: Pixels) {
         let view = self.scroll.bounds().size.height;
-        if !self.caret_moved || view <= px(0.) {
+        if !self.caret_moved || view <= Pixels::ZERO {
             return;
         }
         self.caret_moved = false;
@@ -878,8 +863,11 @@ impl Editor {
         let offset = self.scroll.offset();
         let top = -offset.y;
         let lowest = caret.bottom() + around - view;
-        let top = top.max(lowest).min(caret.top()).min((content - view).max(px(0.)));
-        self.scroll.set_offset(point(offset.x, -top.max(px(0.))));
+        let top = top
+            .max(lowest)
+            .min(caret.top())
+            .min((content - view).max(Pixels::ZERO));
+        self.scroll.set_offset(point(offset.x, -top.max(Pixels::ZERO)));
     }
 
     fn a11y_set_value(&mut self, value: &str, cx: &mut Context<Self>) {
@@ -1409,7 +1397,8 @@ mod tests {
         let click = |count: usize, at: usize, cx: &mut TestAppContext| {
             cx.update_window(window, |_, window, cx| {
                 editor.update(cx, |editor, cx| {
-                    let position = editor.bounds_at(at).unwrap().center() + point(px(1.), px(0.));
+                    let position =
+                        editor.bounds_at(at).unwrap().center() + point(theme::hairline(), Pixels::ZERO);
                     let event = MouseDownEvent {
                         button: MouseButton::Left,
                         position,

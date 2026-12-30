@@ -5,8 +5,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AvailableSpace, Bounds, Corners, CursorStyle, DispatchPhase, Element, ElementId,
     ElementInputHandler, Entity, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style,
-    TextAlign, TextRun, Window, fill, point, px, relative, size,
+    LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
+    Style, TextAlign, TextRun, Window, fill, point, relative, size,
 };
 
 use super::layout::{Line, Look, Piece};
@@ -20,7 +20,10 @@ pub(super) struct EditorElement {
 
 /// The room around the text, which GPUI Kit's fields have too.
 fn inset(window: &Window) -> Point<Pixels> {
-    point(theme::text_inset().to_pixels(window.rem_size()), px(8.))
+    point(
+        theme::text_inset().to_pixels(window.rem_size()),
+        theme::text_inset_above(),
+    )
 }
 
 impl Look {
@@ -80,7 +83,7 @@ impl Element for EditorElement {
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
             });
             let Some(width) = width else {
-                return size(px(0.), px(0.));
+                return Size::default();
             };
             let around = inset(window) * 2.;
             let height = editor.update(cx, |editor, _| {
@@ -145,7 +148,7 @@ impl Element for EditorElement {
             if let Some(caret) =
                 caret.filter(|_| shows_caret && editor.blink.shown && editor.selection.is_empty())
             {
-                let caret = Bounds::new(caret.origin, size(px(1.), caret.size.height));
+                let caret = Bounds::new(caret.origin, size(theme::hairline(), caret.size.height));
                 window.paint_quad(fill(caret, cx.theme().caret));
             }
         });
@@ -205,7 +208,7 @@ impl Editor {
                             .ok();
                     }
                     Piece::Image { content_id, size } => {
-                        let at = at + point(px(0.), theme::inline_image_margin());
+                        let at = at + point(Pixels::ZERO, theme::inline_image_margin());
                         let bounds = Bounds::new(at, *size);
                         let radii = Corners::all(cx.theme().radius).clamp_radii_for_quad_size(*size);
                         match self.pictures.get(content_id) {
@@ -239,7 +242,7 @@ fn paint_mark(line: &Line, at: Point<Pixels>, look: &Look, window: &mut Window, 
     let mark = window.text_system().shape_line(mark, look.size, &[run], None);
     let x = line.indent() - theme::list_mark_gap() - mark.width();
     mark.paint(
-        at + point(x, px(0.)),
+        at + point(x, Pixels::ZERO),
         look.line_height,
         TextAlign::Left,
         None,

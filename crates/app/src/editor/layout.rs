@@ -6,7 +6,7 @@ use std::ops::Range;
 use engine::document::{Block, Document, LINE_BREAK, Style};
 use gpui_kit::{
     Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Point, SharedString, Size, TextRun, UnderlineStyle,
-    Window, WrappedLine, point, px, size,
+    Window, WrappedLine, point, size,
 };
 
 use super::Picture;
@@ -97,7 +97,7 @@ pub(super) struct Layout {
 
 fn indent(block: Block) -> Pixels {
     match block {
-        Block::Paragraph => px(0.),
+        Block::Paragraph => Pixels::ZERO,
         Block::Bullet | Block::Number => theme::list_indent(),
         Block::Quote => theme::quote_indent(),
     }
@@ -169,7 +169,7 @@ fn runs(
     cuts.dedup();
     let covers = |range: &Range<usize>, at: usize| range.contains(&at);
     let straight = |color| UnderlineStyle {
-        thickness: px(1.),
+        thickness: theme::hairline(),
         color: Some(color),
         wavy: false,
     };
@@ -244,8 +244,8 @@ impl Layout {
                         images.push((range.start, size));
                         pieces.push(Placed {
                             range,
-                            top: px(0.),
-                            height: px(0.),
+                            top: Pixels::ZERO,
+                            height: Pixels::ZERO,
                             piece: Piece::Image {
                                 content_id: content_id.clone(),
                                 size,
@@ -256,8 +256,8 @@ impl Layout {
                 Line {
                     block: line.block,
                     number: line.number,
-                    top: px(0.),
-                    height: px(0.),
+                    top: Pixels::ZERO,
+                    height: Pixels::ZERO,
                     source: Source {
                         text: written.to_owned(),
                         runs: runs(document, &line.range, line.block, overlays, &look),
@@ -282,7 +282,7 @@ impl Layout {
         let changed = kept_first..lines.len() - kept_last;
         let moved_by = before.len().abs_diff(lines.len());
         let grew = lines.len() >= before.len();
-        let mut top = px(0.);
+        let mut top = Pixels::ZERO;
         for (index, line) in lines.iter_mut().enumerate() {
             line.top = top;
             if changed.contains(&index) {
@@ -346,11 +346,13 @@ impl Layout {
                 let x = layout.x_for_index(within) - layout.x_for_index(bytes.start);
                 (x, rows_high(row, self.look.line_height), self.look.line_height)
             }
-            Piece::Image { size, .. } if within > placed.range.start => (size.width, px(0.), placed.height),
-            Piece::Image { .. } => (px(0.), px(0.), placed.height),
+            Piece::Image { size, .. } if within > placed.range.start => {
+                (size.width, Pixels::ZERO, placed.height)
+            }
+            Piece::Image { .. } => (Pixels::ZERO, Pixels::ZERO, placed.height),
         };
         let origin = point(line.indent() + x, line.top + placed.top + y);
-        Some(Bounds::new(origin, size(px(0.), height)))
+        Some(Bounds::new(origin, size(Pixels::ZERO, height)))
     }
 
     /// The offset nearest to `at`.
@@ -397,7 +399,7 @@ impl Layout {
             return offset..offset;
         };
         let y = caret.center().y;
-        self.offset_at(point(px(0.), y))..self.offset_at(point(Pixels::MAX, y))
+        self.offset_at(point(Pixels::ZERO, y))..self.offset_at(point(Pixels::MAX, y))
     }
 
     /// What to fill behind the text for `range` to read as selected: to the edge where it goes on.
@@ -429,7 +431,7 @@ impl Layout {
                 let ((first, _), (last, _)) = (row_of(text, from), row_of(text, to));
                 for (row, row_start) in row_starts(text).enumerate().take(last + 1).skip(first) {
                     let x = |at: usize| layout.x_for_index(at) - layout.x_for_index(row_start);
-                    let left = if row == first { x(from) } else { px(0.) };
+                    let left = if row == first { x(from) } else { Pixels::ZERO };
                     let goes_on = row < last || range.end > end;
                     let right = if goes_on { edge } else { x(to) };
                     if right > left {
@@ -465,7 +467,7 @@ fn shape(
     window: &Window,
 ) -> (Vec<Placed>, Pixels) {
     let mut pieces = Vec::new();
-    let mut height = px(0.);
+    let mut height = Pixels::ZERO;
     let mut place = |range: Range<usize>, tall: Pixels, piece: Piece| {
         pieces.push(Placed {
             range,
