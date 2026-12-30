@@ -53,7 +53,8 @@ extension XCUIApplication {
         let row = row(from: words)
         XCTAssert(buttons["Compose"].waitForExistence(timeout: 15))
         if let tab { buttons[tab].tap() }
-        for _ in 0..<12 where !(row.exists && row.isHittable) { scroll() }
+        // A row that only shows its edge is hittable under the search field, where a tap doesn't reach it.
+        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.midY < frame.height * 0.9) { scroll() }
         XCTAssert(row.waitForExistence(timeout: 5), "no email \(words)")
         row.tap()
         XCTAssert(buttons["More"].waitForExistence(timeout: 10))
