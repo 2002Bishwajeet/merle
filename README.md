@@ -23,7 +23,37 @@ Download the latest build from [Releases](https://github.com/2002Bishwajeet/merl
 
 Each release lists what changed. The macOS app, the AppImage and the Windows installer check for updates once a day; you can turn that off in Settings › About.
 
-Or build it: `cargo build --release -p app -p mail-mcp` (Rust toolchain from `rust-toolchain.toml`). Linking takes more than 6 GB of memory; on a machine short of it, set `CARGO_PROFILE_RELEASE_LTO=thin`.
+You can also [build it from source](#build-and-run).
+
+## Build and run
+
+On Linux, install the system packages CI installs (Ubuntu 24.04 names):
+
+```sh
+sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libxcb1-dev libx11-xcb-dev libasound2-dev libssl-dev pkg-config mold
+```
+
+GitHub's runner image already has some tools that a fresh machine may lack:
+
+```sh
+sudo apt install build-essential cmake perl git curl python3 jq
+```
+
+Install [rustup](https://rustup.rs), which takes the toolchain from `rust-toolchain.toml`, and the two cargo tools the gate needs, at the versions CI uses:
+
+```sh
+cargo install --locked cargo-nextest@0.9.154 cargo-deny@0.22.3
+```
+
+Then run the app:
+
+```sh
+cargo run -p app
+```
+
+This uses the same profile as an installed Merle. Set `RUST_MAIL_HOME` to a directory of its own to keep the database and logs apart (the OS keyring is still shared).
+
+For a release build, run `cargo build --release -p app -p mail-mcp`. Linking it takes more than 6 GB of memory; on a machine short of that, set `CARGO_PROFILE_RELEASE_LTO=thin`.
 
 ## What it does
 
