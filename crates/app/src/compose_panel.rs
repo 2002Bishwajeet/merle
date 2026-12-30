@@ -303,11 +303,14 @@ pub(crate) fn strip(
         .gap(space.xs)
         .bg(theme.muted)
         .rounded_t(theme::sheet_radius() - theme::hairline())
+        // A press goes on in the field the message was left in, so typing does too once the panel is let go.
+        .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+            this.focus_where_left(window, cx);
+            window.prevent_default();
+        }))
         .when(drags, |strip| {
             strip
                 .cursor_grab()
-                // A press leaves the focus where it is, so typing goes on once the panel is let go.
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
                 .on_drag(MovePanel, |_, _, _, cx| cx.new(|_| Empty))
         });
     let fold = button("compose-minimise", IconName::Minus, minimise.clone())
@@ -875,10 +878,10 @@ mod tests {
             });
         }
 
-        /// Presses `C`, beside the panel if it is open, and writes `subject` and `text` where they say
+        /// Presses `C`, outside the message being written, and writes `subject` and `text` where they say
         /// something. The draft's id.
         fn compose(&self, cx: &mut TestAppContext, subject: &str, text: &str) -> u64 {
-            if self.is_open(cx) {
+            if self.focus(cx) == "panel" {
                 self.press(cx, &["f6"]);
             }
             self.press(cx, &["c"]);
@@ -1947,8 +1950,14 @@ mod tests {
             "the drag has ended, and the panel is open"
         );
 
+        opened.press(cx, &["f6"]);
+        let beside = opened.focus(cx);
         opened.click(cx, "compose-strip");
-        assert_eq!(opened.stands(cx), LEFT, "a click is no drag");
+        assert_eq!(
+            (opened.stands(cx), beside, opened.focus(cx)),
+            (LEFT, "list", "panel"),
+            "a click is no drag, and goes back to the message"
+        );
         let parts: [ElementId; 4] = [
             "compose-minimise".into(),
             "compose-large".into(),
@@ -1986,6 +1995,8 @@ mod tests {
     async fn the_next_message_opens_where_the_tile_says_and_an_open_one_stays(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         opened.compose(cx, "Lisbon", "");
+        let compose_settings =
+            ElementId::NamedChild(std::sync::Arc::new("settings/Compose".into()), "0-0".into());
         for (tile, before, next) in [
             ("compose-place-right_corner", LEFT, RIGHT),
             ("compose-place-beside", RIGHT, LEFT),
@@ -1996,7 +2007,10 @@ mod tests {
             opened.act(cx, |window, cx| {
                 window.dispatch_action(Box::new(OpenSettings), cx);
             });
-            opened.click(cx, "settings/Compose");
+            // The panel covers the row from its middle down.
+            opened.act(cx, |window, cx| {
+                window.click_at(compose_settings.clone(), at(8., 4.), cx);
+            });
             opened.click(cx, tile);
             assert_eq!(opened.stands(cx), before, "{tile}: the open one stays");
             opened.click(cx, "settings-back");
@@ -2063,9 +2077,15 @@ mod tests {
         assert_eq!((opened.front(cx), opened.is_open(cx)), (Some(first), false));
 
         opened.press(cx, &["f6", "j"]);
+        assert_eq!(opened.front(cx), Some(first), "J only goes to the next message");
+        opened.press(cx, &["enter"]);
         opened.settle(cx);
-        assert_ne!(opened.shown(cx), Some(message), "J opens the next message");
-        assert_eq!(opened.front(cx), None, "in its place");
+        assert_ne!(opened.shown(cx), Some(message));
+        assert_eq!(
+            opened.front(cx),
+            None,
+            "Enter opens it in place of the one written"
+        );
         assert_eq!(
             opened.seen(cx, "folded-draft", &[first, second]),
             [first, second],

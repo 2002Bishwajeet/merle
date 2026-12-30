@@ -16,6 +16,7 @@ screenshot identities-01-one-dark.png
 click add-identity-1
 type demo1@example.org
 key enter
+scroll settings-view/Compose 400
 wait-idle
 expect identity-error
 screenshot identities-02-refused-dark.png
@@ -25,10 +26,11 @@ key ctrl-a
 type ada@work.example
 click identity-signature
 type Ada Lovelace, Analytical Engines Ltd
-scroll settings-view/Compose 400
 click finish-identity
 wait-idle
 expect identity-ada@work.example
+scroll settings-view/Compose -400
+wait 300
 expect settings-saved
 screenshot identities-03-added-light.png
 click identity-menu-ada@work.example

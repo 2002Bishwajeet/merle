@@ -2590,6 +2590,7 @@ async fn an_address_two_accounts_send_from_is_made_default_only_for_the_one_whos
     .await;
     press(cx, *window, "ctrl-,");
     click_area(cx, *window, "Compose");
+    to_the_end(cx, *window, "settings-view/Compose");
     cx.update_window(*window, |_, window, cx| {
         window.render_frame(cx);
         window

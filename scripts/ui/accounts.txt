@@ -74,6 +74,8 @@ wait 300
 click edit-identity-pret-entre-bibliotheques.acquisitions.regionales@example.com
 key ctrl-a
 type demo1@example.org
+scroll settings-view/Compose 900
+wait 300
 click identity-name
 type Ada Lovelace
 key enter
