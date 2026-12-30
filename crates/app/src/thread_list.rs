@@ -474,6 +474,12 @@ impl ThreadList {
             .collect()
     }
 
+    /// The first of the marked rows that is still listed.
+    pub(crate) fn first_checked_row(&mut self, cx: &App) -> Option<ThreadRow> {
+        let mut at = self.checked_indices().into_iter();
+        at.find_map(|index| self.row(index, cx).cloned())
+    }
+
     /// The first page of the marked rows, enough to say what an action would do to them all.
     pub(crate) fn first_checked_rows(&mut self, cx: &App) -> Vec<ThreadRow> {
         let mut at = self.checked_indices();

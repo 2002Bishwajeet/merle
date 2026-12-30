@@ -15,6 +15,9 @@
 #   scripts/rss.sh --gpu <pid>    on a computer with a GPU: no budget, and after the split the GPU memory, the driver
 #                                 files, whether the software renderer draws, and the reading of --idle
 #   scripts/rss.sh growth <file with the reading after a first sync> <the same after a restart> <allowed MB>
+#   scripts/rss.sh spec <file with a reading> <MB of a real driver's code> <target MB> <what is measured>
+#                                 a reading of the software renderer against the target in docs/SPEC.md, which is for a
+#                                 computer with a GPU: with a real driver's code in place of the renderer's code and heap
 #   scripts/rss.sh row <client> <file with a reading of --gpu>...    a row for docs/BENCHMARKS.md: the median of the
 #                                 readings, with the lowest and the highest. Fails when one of them was swapped out
 #
@@ -68,6 +71,17 @@ if [ "$1" = growth ]; then
   grown=$((synced - restarted))
   echo "memory: a first sync left $grown MB of private memory more than a restart holds (at most $4 MB allowed)"
   [ "$grown" -le "$4" ]
+  exit
+fi
+if [ "$1" = spec ]; then
+  awk -v driver="$3" -v target="$4" -v what="$5" '
+    /^ *in use by the rest / { own += $NF; rows++ }
+    /^ *(Merle.s own binary|everything else) / { own += $(NF - 3); rows++ }
+    END {
+      if (rows != 3) { print "memory: no reading of the software renderer " what; exit 2 }
+      printf "memory %s, as with a GPU: %d MB, %d of it the driver\n", what, own + driver, driver
+      if (own + driver >= target) { printf "FAIL memory: docs/SPEC.md asks for under %d MB %s\n", target, what; exit 1 }
+    }' "$2"
   exit
 fi
 if [ "$1" = row ]; then

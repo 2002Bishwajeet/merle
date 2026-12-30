@@ -602,13 +602,14 @@ fn answer(changed: &async_channel::Sender<Kept>, written: Result<(), (String, St
         return;
     }
     let kept = written.map_err(|(error, still)| {
-        let (notifier, keep_running) = load(&still);
-        set_notifies(!notifier.quiet(), cx);
+        let (kept, keep_running) = load(&still);
+        set_notifies(!kept.quiet(), cx);
         set_keep_running(keep_running, cx);
-        let paused = notifier.paused_until(&TimeZone::system()).is_some();
-        if paused != paused_until(cx).is_some() {
-            set_paused(paused, cx);
-        }
+        let (now, zone, settings) = (now(cx), TimeZone::system(), settings(cx));
+        let notifier = &mut cx.global_mut::<Desktop>().notifier;
+        let ended = notifier.take_pause(&kept, now, &zone, &settings);
+        quiet_changed(ended, cx);
+        watch_clock(cx);
         error
     });
     let _ = changed.try_send(kept);
@@ -2008,6 +2009,38 @@ mod tests {
         assert!(first.try_recv().is_err_and(|error| error.is_closed()));
         assert!(second.try_recv().unwrap().is_err());
         assert!(cx.update(|cx| notifies(cx)));
+    }
+
+    #[gpui_kit::test]
+    fn a_change_that_is_not_written_leaves_the_pause_with_the_end_it_had(cx: &mut gpui_kit::TestAppContext) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("notifications");
+        cx.update(|cx| start_on(path.clone(), cx));
+        set_clock(cx, "2026-12-29T15:00");
+        cx.update(|cx| set_paused(true, cx));
+        cx.run_until_parked();
+        std::fs::create_dir(path.with_extension("new")).unwrap();
+        let failed = |set: fn(&mut App), cx: &mut gpui_kit::TestAppContext| {
+            let kept = cx.update(|cx| super::change(set, cx));
+            cx.run_until_parked();
+            kept.try_recv().unwrap().is_err()
+        };
+
+        set_clock(cx, "2026-12-30T01:00");
+        let resumed = (
+            failed(|cx| set_paused(false, cx), cx),
+            cx.update(|cx| paused_until(cx)),
+        );
+        assert_eq!(resumed, (true, Some("Today, 08:00".to_owned())));
+
+        set_clock(cx, "2026-12-30T09:00");
+        pass(cx, CLOCK_CHECK);
+        let over = cx.update(|cx| paused_until(cx));
+        let quieted = (
+            failed(|cx| set_notifies(false, cx), cx),
+            cx.update(|cx| paused_until(cx)),
+        );
+        assert_eq!((over, quieted), (None, (true, None)));
     }
 
     struct Switches {

@@ -31,9 +31,10 @@
 //! hold row:2 more-tabs  press on the third row and carry it over that element, the button still down
 //! hover archive       move the pointer over the element with that id
 //! expect undo         fail unless the element with that id shows
-//! expect-gone undo    fail while the element with that id shows
+//! expect-absent undo  fail while the element with that id shows (or `expect-gone undo`)
 //! expect-label row:0 Lunch on Friday  fail unless that element's label has that text
 //! expect-translated   fail while an element has, or selectable text is, one of our texts in English
+//! expect-text trust-line Encrypted  fail unless a text component or `.test_text` paints that text in that element
 //! send-now            end the undo-send window of the mail waiting it out, and send it
 //! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
 //! drop compose a.png  drop that file, relative to the working directory, on the element with that id
@@ -275,6 +276,15 @@ fn english_shown(window: &Window) -> Vec<String> {
     english_among(said.chain(painted))
 }
 
+/// The texts painted in `element`, but for those scrolled out of view.
+fn painted(window: &Window, element: &ElementSnapshot) -> Vec<String> {
+    texts(window)
+        .iter()
+        .filter(|text| text.visible() && text.path().starts_with(element.path()))
+        .map(|text| text.text().to_owned())
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum View {
     Inbox,
@@ -325,12 +335,16 @@ enum Command {
     },
     Hover(String),
     Expect(String),
-    ExpectGone(String),
+    ExpectAbsent(String),
     ExpectLabel {
         target: String,
         text: String,
     },
     ExpectTranslated,
+    ExpectText {
+        target: String,
+        text: String,
+    },
     SendNow,
     Scroll {
         target: String,
@@ -668,15 +682,18 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
         "hover" => return Err("hover: missing element id".into()),
         "expect" if !argument.is_empty() => Command::Expect(argument.into()),
         "expect" => return Err("expect: missing element id".into()),
-        "expect-gone" if !argument.is_empty() => Command::ExpectGone(argument.into()),
-        "expect-gone" => return Err("expect-gone: missing element id".into()),
-        "expect-label" => match argument.split_once(' ') {
-            Some((target, text)) if !text.trim().is_empty() => Command::ExpectLabel {
-                target: target.into(),
-                text: text.trim().into(),
-            },
-            _ => return Err("expect-label: expected an element id and text".into()),
-        },
+        "expect-absent" | "expect-gone" if !argument.is_empty() => Command::ExpectAbsent(argument.into()),
+        "expect-absent" | "expect-gone" => return Err(format!("{name}: missing element id")),
+        "expect-label" | "expect-text" => {
+            let (target, text) = argument
+                .split_once(' ')
+                .map(|(target, text)| (target.to_owned(), text.trim().to_owned()))
+                .ok_or_else(|| format!("{name}: expected an element id and text"))?;
+            match name {
+                "expect-label" => Command::ExpectLabel { target, text },
+                _ => Command::ExpectText { target, text },
+            }
+        }
         "expect-translated" => Command::ExpectTranslated,
         "send-now" => Command::SendNow,
         "scroll" => match argument
@@ -1397,13 +1414,13 @@ impl Driver {
                 let element = self.row("expect", id)?;
                 self.on_window(|window, cx| act(window, &Command::Expect(element), cx))
             }
-            Command::ExpectGone(id) => {
-                let Ok(element) = self.row("expect-gone", id.clone()) else {
-                    return Ok(format!(",\"gone\":{id:?}"));
+            Command::ExpectAbsent(id) => {
+                let Ok(element) = self.row("expect-absent", id.clone()) else {
+                    return Ok(format!(",\"absent\":{id:?}"));
                 };
                 self.on_window(|window, _| match visible(window, &element)[..] {
-                    [] => Ok(format!(",\"gone\":{id:?}")),
-                    _ => Err(format!("expect-gone: {id:?} is still shown")),
+                    [] => Ok(format!(",\"absent\":{id:?}")),
+                    _ => Err(format!("expect-absent: {id:?} is still shown")),
                 })
             }
             Command::ExpectTranslated => self.on_window(|window, _| match &english_shown(window)[..] {
@@ -1411,23 +1428,11 @@ impl Driver {
                 english => Err(format!("expect-translated: in English: {english:?}")),
             }),
             Command::ExpectLabel { target, text } => {
-                let element = self.row("expect-label", target.clone())?;
-                self.on_window(|window, _| {
-                    let labels: Vec<_> = visible(window, &element)
-                        .iter()
-                        .map(|element| label(window, element))
-                        .collect();
-                    if labels.is_empty() {
-                        return Err(format!("expect-label: {target:?} isn't shown"));
-                    }
-                    if !labels.iter().any(|label| label.contains(&text)) {
-                        return Err(format!(
-                            "expect-label: {target:?} is labelled {labels:?}, without {text:?}"
-                        ));
-                    }
-                    Ok(format!(",\"label\":{text:?}"))
+                self.expect_said("expect-label", &target, &text, |window, element| {
+                    vec![label(window, element)]
                 })
             }
+            Command::ExpectText { target, text } => self.expect_said("expect-text", &target, &text, painted),
             Command::SendNow => {
                 let mail = self.mail.clone();
                 let window = self.cx.update(|cx| {
@@ -1616,6 +1621,28 @@ impl Driver {
         Ok(String::new())
     }
 
+    /// Fails unless `target` shows and something `read` takes from it has `text`.
+    fn expect_said(
+        &mut self,
+        command: &str,
+        target: &str,
+        text: &str,
+        read: impl Fn(&Window, &ElementSnapshot) -> Vec<String>,
+    ) -> Result<String, String> {
+        let element = self.row(command, target.to_owned())?;
+        self.on_window(|window, _| {
+            let shown = visible(window, &element);
+            if shown.is_empty() {
+                return Err(format!("{command}: {target:?} isn't shown"));
+            }
+            let said: Vec<_> = shown.iter().flat_map(|element| read(window, element)).collect();
+            if !said.iter().any(|said| said.contains(text)) {
+                return Err(format!("{command}: {target:?} says {said:?}, without {text:?}"));
+            }
+            Ok(format!(",\"says\":{text:?}"))
+        })
+    }
+
     /// `spec`, with `row:N` as the message in that row of the list.
     fn row(&mut self, command: &str, spec: String) -> Result<String, String> {
         let Some(row) = spec
@@ -1749,6 +1776,25 @@ mod tests {
         ] {
             assert_eq!(parse(line), Ok(command), "{line:?}");
         }
+    }
+
+    #[test]
+    fn each_check_parses_with_its_arguments_and_not_without() {
+        let (target, text) = ("trust-line".to_owned(), "Encrypted \u{b7} Signed by".to_owned());
+        for (check, argument, command) in [
+            ("expect", "undo", Command::Expect("undo".into())),
+            ("expect-absent", "undo", Command::ExpectAbsent("undo".into())),
+            ("expect-gone", "undo", Command::ExpectAbsent("undo".into())),
+            (
+                "expect-text",
+                "trust-line  Encrypted \u{b7} Signed by",
+                Command::ExpectText { target, text },
+            ),
+        ] {
+            assert_eq!(parse(&format!("{check} {argument}")), Ok(Some(command)));
+            assert!(parse(check).is_err_and(|error| error.starts_with(&format!("{check}: "))));
+        }
+        assert!(parse("expect-text trust-line").is_err());
     }
 
     #[test]
@@ -1982,23 +2028,23 @@ mod tests {
         let (mut driver, _scratch) = demo_driver();
         play(
             &mut driver,
-            "expect-gone undo\nkey e\nwait 500\nexpect undo\nexpect-gone row:99\n\
+            "expect-absent undo\nkey e\nwait 500\nexpect undo\nexpect-absent row:99\n\
              expect-label undo Undo\nexpect-label demo1@example.org/Inbox Inbox",
         );
-        let [missing, shown, gone, label] = play_refused(
+        let [missing, shown, unlabelled, label] = play_refused(
             &mut driver,
             [
                 "expect compose-subject",
-                "expect-gone undo",
+                "expect-absent undo",
                 "expect-label compose-subject Lunch",
                 "expect-label undo Redo",
             ],
         );
         assert_eq!(
-            [missing, shown, gone],
+            [missing, shown, unlabelled],
             [
                 "expect: \"compose-subject\" isn't shown",
-                "expect-gone: \"undo\" is still shown",
+                "expect-absent: \"undo\" is still shown",
                 "expect-label: \"compose-subject\" isn't shown"
             ]
         );
@@ -2009,6 +2055,30 @@ mod tests {
             play_refused(&mut driver, ["screenshot settings-09-found-light.png"]),
             ["screenshot: \"settings-09-found-light\" would show the other appearance"]
         );
+    }
+
+    #[test]
+    fn expect_text_fails_unless_the_element_paints_that_text() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "own-key backed-up\ndeliver encrypted\nkey k\nwait-idle\n\
+             expect-text trust-line Encrypted \u{b7} Signed by",
+        );
+        let [missing, other, elsewhere] = play_refused(
+            &mut driver,
+            [
+                "expect-text undo Undo",
+                "expect-text trust-line Not signed",
+                "expect-text open-settings Encrypted",
+            ],
+        );
+        assert_eq!(missing, "expect-text: \"undo\" isn't shown");
+        assert!(
+            other.contains("Encrypted") && other.contains("without \"Not signed\""),
+            "{other}"
+        );
+        assert!(elsewhere.contains("without \"Encrypted\""), "{elsewhere}");
     }
 
     #[test]

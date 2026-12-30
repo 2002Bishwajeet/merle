@@ -250,6 +250,19 @@ impl Notifier {
         self.follow_clock(now, zone, settings)
     }
 
+    /// Has the pause of `other` in place of its own, unless that one is over. Returns whether that ended a
+    /// quiet time.
+    pub fn take_pause(
+        &mut self,
+        other: &Notifier,
+        now: SystemTime,
+        zone: &TimeZone,
+        settings: &Settings,
+    ) -> bool {
+        self.pause = other.pause;
+        self.follow_clock(now, zone, settings)
+    }
+
     /// When the pause ends, if there is one.
     pub fn paused_until(&self, zone: &TimeZone) -> Option<SystemTime> {
         SystemTime::try_from(zone.to_timestamp(self.pause?).ok()?).ok()

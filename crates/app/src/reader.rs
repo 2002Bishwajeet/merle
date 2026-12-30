@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use engine::{AccountId, Attendance, MailKey, MailboxId, MessageId};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Selectable as _;
+use gpui_kit::base::{Selectable as _, TestTextExt as _};
 use gpui_kit::component::attachment::{
     Attachment, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup,
     AttachmentMedia, AttachmentStatus, AttachmentTitle,
@@ -3142,8 +3142,9 @@ fn render_plain_text(plain_text: &PlainText, id: u64, window: &Window, cx: &App)
         let text = div()
             .id(("text-piece", index))
             .text_role(TextRole::Reader)
-            .child(SharedString::from(text[piece].to_owned()))
-            .test_support();
+            .child(SharedString::from(text[piece.clone()].to_owned()))
+            .test_support()
+            .test_text(text[piece].to_owned());
         column()
             .child(div().max_w(theme::reader_text_width()).child(text))
             .into_any_element()

@@ -97,7 +97,7 @@ wait-idle 60000
 key enter
 wait-idle 60000
 expect-label message-body Plans for the surprise party
-expect trust-line
+expect-text trust-line Encrypted · Signed by alice@rust-mail.test · Subject not signed
 screenshot openpgp-07-received-dark.png
 appearance light
 screenshot openpgp-07-received-light.png

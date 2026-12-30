@@ -74,7 +74,7 @@ wait 500
 expect-label quiet Nothing in Promotions.
 expect category-promotions
 expect undo
-expect toast-offer
+expect-label toast-offer Always from Kettle & Co
 screenshot categories-07-moved-light.png
 appearance dark
 screenshot categories-07-moved-dark.png
