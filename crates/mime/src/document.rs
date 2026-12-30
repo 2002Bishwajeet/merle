@@ -478,7 +478,7 @@ fn markdown_inline(nodes: &[Node], block: Block, styles: &[Style], out: &mut Wri
                 match ["", "http://", "mailto:"].into_iter().any(spelt) {
                     true => markdown_inline(&link.children, block, styles, out),
                     false => {
-                        markdown_inline(&link.children, block, &with(Style::Link(link.url.clone())), out)
+                        markdown_inline(&link.children, block, &with(Style::Link(link.url.clone())), out);
                     }
                 }
             }

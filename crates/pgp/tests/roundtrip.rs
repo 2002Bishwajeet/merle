@@ -328,7 +328,7 @@ fn compression_bomb() -> String {
 fn a_message_expanding_past_the_limit_is_refused() {
     let bomb = compression_bomb();
     let mut inline = ann_to_bob_draft();
-    inline.text.clone_from(&bomb);
+    inline.text = bomb.clone().into();
     for raw in [
         build_message(&inline),
         build_encrypted(&ann_to_bob_draft(), &bomb),
