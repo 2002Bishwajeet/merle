@@ -14,10 +14,14 @@ command -v cargo-ndk >/dev/null || cargo install --quiet --locked cargo-ndk@4.1.
 image="system-images;android-30;google_apis;x86_64"
 connected() { adb devices | grep -qE '[[:space:]]device$'; }
 if ! connected; then
-  yes 2>/dev/null | sdkmanager --install "ndk;27.1.12297006" emulator platform-tools "$image" >/dev/null || true
+  sdkmanager --install "ndk;27.1.12297006" emulator platform-tools "$image" >/dev/null < <(yes 2>/dev/null)
+  # Without it, avdmanager on GitHub's runners writes to a folder the emulator doesn't read.
+  export ANDROID_AVD_HOME="$HOME/.android/avd"
+  mkdir -p "$ANDROID_AVD_HOME"
   echo no | avdmanager --silent create avd --force --name merle-tests --package "$image" --device pixel_5
   emulator -avd merle-tests -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 \
     >/tmp/merle-emulator.log 2>&1 &
+  emulator=$!
   trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
 fi
 # Built while the emulator starts.
@@ -26,7 +30,9 @@ cd mobile/android
 ./gradlew --quiet "-Pabi=$abi" assembleDebug assembleDebugAndroidTest
 timeout=300
 until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
-  [ $((timeout -= 2)) -gt 0 ] || { echo "the emulator didn't start:"; tail -20 /tmp/merle-emulator.log; exit 1; }
+  if [ $((timeout -= 2)) -le 0 ] || { [ -n "${emulator:-}" ] && ! kill -0 "$emulator" 2>/dev/null; }; then
+    echo "the emulator didn't start:"; tail -20 /tmp/merle-emulator.log; exit 1
+  fi
   sleep 2
 done
 status=0
