@@ -350,21 +350,22 @@ impl HeaderMarks {
 }
 
 /// The fields of a raw message header, unfolded (RFC 5322 §2.2.3), as name and value pairs in
-/// order, up to the first blank line.
+/// order, up to the first blank line. A line of spaces alone still belongs to the field above it, as
+/// `mail_mime` reads it.
 pub fn header_fields(raw: &[u8]) -> Vec<(String, String)> {
     let mut fields: Vec<(String, String)> = Vec::new();
     let lines = raw
         .split(|&b| b == b'\n')
-        .take_while(|line| !line.trim_ascii().is_empty());
+        .take_while(|line| !matches!(*line, b"" | b"\r"));
     for line in lines {
         let line = String::from_utf8_lossy(line);
-        let line = line.trim_end_matches('\r');
+        let text = line.trim();
         match fields.last_mut() {
             Some((_, value)) if line.starts_with([' ', '\t']) => {
-                if !value.is_empty() {
+                if !value.is_empty() && !text.is_empty() {
                     value.push(' ');
                 }
-                value.push_str(line.trim());
+                value.push_str(text);
             }
             _ => {
                 if let Some((name, value)) = line.split_once(':') {
@@ -669,7 +670,7 @@ mod tests {
 
     #[test]
     fn header_fields_are_unfolded_up_to_the_blank_line() {
-        let raw = b"Subject: two\r\n  lines\r\nMessage-ID:\r\n <a@example.org>\r\n\r\nBody: no\r\n";
+        let raw = b"Subject: two\r\n  lines\r\n \t\r\nMessage-ID:\r\n <a@example.org>\r\n\r\nBody: no\r\n";
         assert_eq!(
             header_fields(raw),
             [

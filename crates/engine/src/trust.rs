@@ -2,9 +2,6 @@
 //! a server the user trusts says of them, whom the user knows, and the tier that makes. Headers the sender
 //! wrote can only lower a tier.
 
-use base64::Engine as _;
-use base64::prelude::BASE64_STANDARD as STANDARD;
-
 use crate::category::{domain_of, is_under};
 use crate::{Address, is_automated, is_valid_email};
 
@@ -183,7 +180,7 @@ pub fn tier(
     if profile.known && (wrong_domain || wrong_key) {
         return Tier::KnownMismatch;
     }
-    if relayed {
+    if relayed || authentication.status == AuthStatus::Forged {
         return Tier::NewUnauthenticated;
     }
     match (right_key, passes) {
@@ -196,7 +193,7 @@ pub fn tier(
 
 /// Platforms whose mail carries what someone else wrote, by the domain or the address it is from. DKIM
 /// says only that the platform sent it.
-const RELAYS: [&str; 45] = [
+const RELAYS: [&str; 46] = [
     "airtable.com",
     "asana.com",
     "atlassian.com",
@@ -239,9 +236,10 @@ const RELAYS: [&str; 45] = [
     "wetransfer.com",
     "youtube.com",
     "zendesk.com",
-    "zoho.com",
-    "zoom.us",
+    "zohobooks.com",
     "zohodesk.com",
+    "zohoinvoice.com",
+    "zoom.us",
 ];
 
 /// Whether `email` is of a platform that passes on what others wrote.
@@ -342,7 +340,8 @@ pub struct Signature {
 }
 
 impl Signature {
-    fn parse(value: &str) -> Option<Self> {
+    /// The signature in the `value` of a DKIM-Signature field.
+    pub fn parse(value: &str) -> Option<Self> {
         let written = |wanted: &str| {
             tag_value(value, wanted)
                 .map(|value| value.chars().filter(|c| !c.is_whitespace()).collect::<String>())
@@ -360,11 +359,6 @@ impl Signature {
             relaxed: tag("c").is_some_and(|c| c.ends_with("/relaxed")),
             value: written("b")?,
         })
-    }
-
-    /// Whether this is the signature with the `bytes` that verified.
-    pub fn is(&self, bytes: &[u8]) -> bool {
-        STANDARD.decode(&self.value).is_ok_and(|value| value == bytes)
     }
 
     /// Whether nothing can have been added under `body`, `None` for one that isn't all here.
@@ -419,17 +413,18 @@ fn canonical_length(body: &[u8], relaxed: bool) -> usize {
 }
 
 fn count(fields: &[(String, String)], name: &str) -> usize {
-    fields
-        .iter()
-        .filter(|(field, _)| field.eq_ignore_ascii_case(name))
-        .count()
+    fields.iter().filter(|field| is_named(field, name)).count()
+}
+
+fn is_named((field, _): &(String, String), name: &str) -> bool {
+    field.eq_ignore_ascii_case(name)
 }
 
 /// The first `at_most` DKIM signatures in the header `fields`; one that can't be read counts too.
 fn signatures(fields: &[(String, String)], at_most: usize) -> Vec<Signature> {
     fields
         .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("DKIM-Signature"))
+        .filter(|field| is_named(field, "DKIM-Signature"))
         .take(at_most)
         .filter_map(|(_, value)| Signature::parse(value))
         .collect()
@@ -472,6 +467,8 @@ pub fn judge(
     }
 }
 
+const RESULTS: &str = "Authentication-Results";
+
 /// What a server the user trusts found, from its Authentication-Results.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerResults {
@@ -487,15 +484,25 @@ impl ServerResults {
     }
 }
 
-/// What the servers in `trusted` found, from the topmost Authentication-Results of theirs down to the next
-/// Received, below which the sender wrote. `None` when they say nothing of DKIM.
-pub fn server_results(fields: &[(String, String)], trusted: &[String]) -> Option<ServerResults> {
-    let results = fields
+/// What the servers in `trusted` found, from the Authentication-Results only they can have written: a sender may
+/// write their name too, and not every server takes such a field out. `own` as for [`own_server_ids`]. `None`
+/// when they say nothing of DKIM.
+pub fn server_results(
+    fields: &[(String, String)],
+    trusted: &[String],
+    own: &[&str],
+) -> Option<ServerResults> {
+    let own: Vec<&str> = own
         .iter()
-        .skip_while(|(name, value)| !trusted_results(name, value, trusted))
-        .take_while(|(name, _)| !name.eq_ignore_ascii_case("Received"))
-        .filter(|(name, value)| trusted_results(name, value, trusted))
+        .copied()
+        .chain(trusted.iter().map(String::as_str))
+        .collect();
+    let results = own_fields(fields, &own)
+        .iter()
+        .chain(gmail_results(fields, &own))
+        .filter(|field| is_named(field, RESULTS))
         .filter_map(|(_, value)| parse_results(value))
+        .filter(|(id, _)| trusted.contains(id))
         .map(|(_, methods)| methods);
     let mut dkim = None;
     let mut rejected = None;
@@ -520,11 +527,6 @@ pub fn server_results(fields: &[(String, String)], trusted: &[String]) -> Option
             .collect(),
         rejected,
     })
-}
-
-fn trusted_results(name: &str, value: &str, trusted: &[String]) -> bool {
-    name.eq_ignore_ascii_case("Authentication-Results")
-        && parse_results(value).is_some_and(|(id, _)| trusted.contains(&id))
 }
 
 /// What one check of a server found, in lower case.
@@ -619,28 +621,55 @@ fn split_remarks(value: &str) -> Vec<(String, String)> {
     parts
 }
 
-/// The names of the servers whose Authentication-Results sit above the hop where the account's own mail
-/// server took the message in, and so were written by it. `own`: its host, and the domain of the
-/// account's address. None when that hop can't be told.
+/// The names of the servers whose Authentication-Results only the account's own mail server can have written.
+/// `own`: its host, and the domain of the account's address.
 pub fn own_server_ids(fields: &[(String, String)], own: &[&str]) -> Vec<String> {
-    let hop = fields.iter().position(|(name, value)| {
-        name.eq_ignore_ascii_case("Received") && !word_after(value, "with").starts_with("lmtp")
-    });
-    let Some(hop) = hop.filter(|&hop| {
-        let host = word_after(&fields[hop].1, "by");
-        own.iter().any(|own| same_house(&host, &own.to_lowercase()))
-    }) else {
-        return Vec::new();
-    };
-    let mut ids: Vec<String> = fields[..hop]
+    let mut ids: Vec<String> = own_fields(fields, own)
         .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("Authentication-Results"))
+        .filter(|field| is_named(field, RESULTS))
         .filter_map(|(_, value)| parse_results(value))
         .map(|(id, _)| id)
         .collect();
     ids.sort_unstable();
     ids.dedup();
     ids
+}
+
+/// The `fields` above the hop where a server of the `own` hosts and domains took the message in, below which the
+/// sender wrote. None when the topmost hop but for deliveries within isn't one of theirs.
+fn own_fields<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(String, String)] {
+    let hop = fields
+        .iter()
+        .position(|field| is_named(field, "Received") && !word_after(&field.1, "with").starts_with("lmtp"));
+    let hop = hop.filter(|&hop| {
+        let host = word_after(&fields[hop].1, "by");
+        own.iter().any(|own| same_house(&host, &own.to_lowercase()))
+    });
+    &fields[..hop.unwrap_or_default()]
+}
+
+/// The field with what Gmail found, in the mail of an account there: the first under the hop where it took the
+/// message in. No other server is read below its hop, but Gmail writes one there on all mail.
+fn gmail_results<'a>(fields: &'a [(String, String)], own: &[&str]) -> &'a [(String, String)] {
+    let gmail = |own: &&str| {
+        ["gmail.com", "googlemail.com"]
+            .iter()
+            .any(|gmail| is_under(own, gmail))
+    };
+    // The hops above it, from one machine of Google's to the next, don't say from where.
+    let from_elsewhere =
+        |field: &(String, String)| is_named(field, "Received") && !word_after(&field.1, "from").is_empty();
+    let hop = fields.iter().position(from_elsewhere);
+    let Some(hop) =
+        hop.filter(|&hop| own.iter().any(gmail) && word_after(&fields[hop].1, "by") == "mx.google.com")
+    else {
+        return &[];
+    };
+    let below = &fields[hop + 1..];
+    let first = below
+        .iter()
+        .position(|field| is_named(field, "Received") || is_named(field, RESULTS));
+    first.map_or(&[], |first| &below[first..=first])
 }
 
 /// The word after `clause` in a Received field, in lower case and without its remarks.
@@ -664,6 +693,7 @@ mod tests {
 
     const ADA: &str = "ada@example.org";
     const SIGNED: &str = "from:from:subject:to:date:content-type";
+    const HOP: &str = "Received: from evil.example by mx.example.net with ESMTPS id 1\r\n";
 
     fn signature(tags: &str) -> String {
         format!("DKIM-Signature: v=1; {tags}; a=rsa-sha256; c=relaxed/relaxed; s=one; b=AA==; bh=AA==\r\n")
@@ -694,59 +724,80 @@ mod tests {
     #[test]
     fn every_combination_has_its_tier() {
         use AuthStatus::{Forged, Pass, Unchecked, Unverified};
-        use Tier::{KnownAuthenticated, KnownMismatch, NewAuthenticated, NewUnauthenticated, VerifiedKey};
-        let (own, other) = (Some("example.org"), Some("mail.example.org"));
-        let (pinned, wrong) = (Some("AAAA"), Some("BBBB"));
-        // known, its domain, its key, what was found, the domain that signed, the key that signed: the tier.
+        use Tier::{
+            KnownAuthenticated as Known, KnownMismatch as Mismatch, NewAuthenticated as New,
+            NewUnauthenticated as Lowest, VerifiedKey as Key,
+        };
+        const OWN: &str = "example.org";
+        const OTHER: &str = "mail.example.org";
+        // Whether the sender is known, what was found, and whether their profile has the domain that signed
+        // (`None`: it has no domain). Then the tier with no OpenPGP signature that says anything, one by the
+        // sender's key, and one by another key than theirs.
         let table = [
-            (false, None, None, Unchecked, None, None, NewUnauthenticated),
-            (false, None, None, Unverified, None, None, NewUnauthenticated),
-            (false, None, None, Unverified, own, None, NewUnauthenticated),
-            (false, None, None, Forged, None, None, NewUnauthenticated),
-            (false, None, None, Pass, own, None, NewAuthenticated),
-            (false, other, None, Pass, own, None, NewAuthenticated),
-            (true, None, None, Unchecked, None, None, NewUnauthenticated),
-            (true, own, None, Unchecked, None, None, NewUnauthenticated),
-            (true, None, None, Unverified, None, None, NewUnauthenticated),
-            (true, None, None, Pass, own, None, KnownAuthenticated),
-            (true, own, None, Pass, own, None, KnownAuthenticated),
-            (true, own, None, Pass, other, None, KnownMismatch),
-            (true, own, None, Unverified, None, None, KnownMismatch),
-            (true, own, None, Unverified, own, None, NewUnauthenticated),
-            (true, own, None, Forged, None, None, KnownMismatch),
-            (true, None, None, Forged, None, None, KnownMismatch),
-            (true, own, pinned, Pass, own, None, KnownAuthenticated),
-            (true, own, pinned, Pass, own, pinned, VerifiedKey),
-            (true, own, pinned, Pass, own, wrong, KnownMismatch),
-            (true, own, pinned, Unchecked, None, wrong, KnownMismatch),
-            (true, own, pinned, Unverified, None, pinned, KnownMismatch),
-            (false, None, pinned, Unchecked, None, pinned, VerifiedKey),
-            (false, None, pinned, Pass, own, wrong, NewAuthenticated),
-            (true, own, None, Pass, own, wrong, KnownAuthenticated),
+            ((true, Unchecked, None), [Lowest, Key, Mismatch]),
+            ((true, Unchecked, Some(true)), [Lowest, Key, Mismatch]),
+            ((true, Unchecked, Some(false)), [Lowest, Key, Mismatch]),
+            ((true, Unverified, None), [Lowest, Key, Mismatch]),
+            ((true, Unverified, Some(true)), [Lowest, Key, Mismatch]),
+            ((true, Unverified, Some(false)), [Mismatch; 3]),
+            ((true, Forged, None), [Mismatch; 3]),
+            ((true, Forged, Some(true)), [Mismatch; 3]),
+            ((true, Forged, Some(false)), [Mismatch; 3]),
+            ((true, Pass, None), [Known, Key, Mismatch]),
+            ((true, Pass, Some(true)), [Known, Key, Mismatch]),
+            ((true, Pass, Some(false)), [Mismatch; 3]),
+            ((false, Unchecked, None), [Lowest, Key, Lowest]),
+            ((false, Unchecked, Some(true)), [Lowest, Key, Lowest]),
+            ((false, Unchecked, Some(false)), [Lowest, Key, Lowest]),
+            ((false, Unverified, None), [Lowest, Key, Lowest]),
+            ((false, Unverified, Some(true)), [Lowest, Key, Lowest]),
+            ((false, Unverified, Some(false)), [Lowest, Key, Lowest]),
+            ((false, Forged, None), [Lowest; 3]),
+            ((false, Forged, Some(true)), [Lowest; 3]),
+            ((false, Forged, Some(false)), [Lowest; 3]),
+            ((false, Pass, None), [New, Key, New]),
+            ((false, Pass, Some(true)), [New, Key, New]),
+            ((false, Pass, Some(false)), [New, Key, New]),
         ];
-        for (known, domain, key, status, signer, signed_by, expected) in table {
-            let profile = profile(known, domain, key);
-            let found = authenticated(status, signer);
-            let tier = |listed, relayed| tier(&found, signed_by, &profile, listed, relayed);
-            let on_a_list = match expected {
-                VerifiedKey | KnownAuthenticated => NewAuthenticated,
-                other => other,
-            };
-            let relayed = match expected {
-                KnownMismatch => KnownMismatch,
-                _ => NewUnauthenticated,
-            };
-            assert_eq!(
-                [
-                    tier(false, false),
-                    tier(true, false),
-                    tier(false, true),
-                    tier(true, true)
-                ],
-                [expected, on_a_list, relayed, relayed],
-                "{profile:?} {found:?} signed by {signed_by:?}"
-            );
+        let mut seen = 0;
+        for known in [true, false] {
+            for status in AuthStatus::ALL {
+                for (domain, signer) in [None, Some(OWN)]
+                    .into_iter()
+                    .flat_map(|domain| [None, Some(OWN), Some(OTHER)].map(|signer| (domain, signer)))
+                {
+                    let row = (known, status, domain.map(|domain| signer == Some(domain)));
+                    let mut rows = table.iter().filter(|(of, _)| *of == row);
+                    let (Some((_, tiers)), None) = (rows.next(), rows.next()) else {
+                        panic!("{row:?} is in the table once");
+                    };
+                    for (key, signed_by, expected) in [
+                        (None, None, tiers[0]),
+                        (Some("AAAA"), None, tiers[0]),
+                        (None, Some("BBBB"), tiers[0]),
+                        (Some("AAAA"), Some("AAAA"), tiers[1]),
+                        (Some("AAAA"), Some("BBBB"), tiers[2]),
+                    ] {
+                        let profile = profile(known, domain, key);
+                        let found = authenticated(status, signer);
+                        let on_a_list = match expected {
+                            Key | Known => New,
+                            other => other,
+                        };
+                        let relayed = if expected == Mismatch { Mismatch } else { Lowest };
+                        let tiers = [(false, false), (true, false), (false, true), (true, true)]
+                            .map(|(listed, relayed)| tier(&found, signed_by, &profile, listed, relayed));
+                        assert_eq!(
+                            tiers,
+                            [expected, on_a_list, relayed, relayed],
+                            "{profile:?} {found:?} signed by {signed_by:?}"
+                        );
+                        seen += 1;
+                    }
+                }
+            }
         }
+        assert_eq!(seen, 2 * 4 * 2 * 3 * 5);
     }
 
     #[test]
@@ -949,7 +1000,6 @@ mod tests {
             ("Authentication-Results: mx.example.net; spf=pass smtp.mailfrom=example.org\r\n".into(), None),
             // The server's own field first, then what the sender put in the message.
             (format!("Authentication-Results: mx.example.net; dkim=none\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), Some((false, false))),
-            (format!("Authentication-Results: mx.example.net; spf=pass\r\nReceived: from evil by mx.example.net\r\nAuthentication-Results: mx.example.net; {pass}\r\n"), None),
             // A signature that claims the key of a good one may be what passed, unless the server says which did.
             ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((false, false))),
             ("Authentication-Results: mx.example.net; dkim=pass header.d=example.org header.b=aa\r\nDKIM-Signature: a=rsa-sha256; d=example.org; s=one; h=from; b=BBBB\r\n".into(), Some((true, false))),
@@ -960,13 +1010,112 @@ mod tests {
             ("Authentication-Results: mx.example.net; dkim=none; dmarc=fail (p=none sp=reject)\r\n".into(), Some((false, false))),
         ];
         for (header, expected) in table {
-            let fields = message(&[header.clone(), signature("d=example.org; h=from")].concat());
-            let found = server_results(&fields, &ours);
+            let fields = message(&[&header, HOP, &signature("d=example.org; h=from")].concat());
+            let found = server_results(&fields, &ours, &["imap.example.net"]);
             let signed = aligned_signatures(&fields, ADA);
             let own = signed.last().unwrap();
             let said = found.map(|found| (found.verified(own), found.rejected));
             assert_eq!(said, expected, "{header}");
-            assert_eq!(server_results(&fields, &[]), None, "{header}");
+            assert_eq!(
+                server_results(&fields, &[], &["imap.example.net"]),
+                None,
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn authentication_results_count_only_where_the_own_server_writes() {
+        let result = "Authentication-Results: mx.example.net; dkim=pass header.d=example.org\r\n";
+        let nothing = "Authentication-Results: mx.example.net; spf=pass\r\n";
+        let delivery = "Received: from mx.example.net by store.example.net with LMTP id 1\r\n";
+        let elsewhere = "Received: from a by mx.example.com with ESMTP\r\n";
+        let inside = "Received: by 2002:a05:6022:1a07::1 with SMTP id a1; Tue, 1 Dec 2026 02:00:00 -0800\r\n";
+        let taken_in = "Received: from out.example.org (out.example.org. [192.0.2.1])\r\n by mx.google.com with ESMTPS id 1\r\n";
+        let gmail =
+            "Authentication-Results: mx.google.com;\r\n dkim=pass header.i=@example.org header.s=one\r\n";
+        let no_dkim = "Authentication-Results: mx.google.com;\r\n spf=pass\r\n";
+        // What the header says, the account's host and whether the signature is good.
+        let table = [
+            ("the server's", vec![result, HOP], "imap.example.net", Some(true)),
+            (
+                "under a delivery within",
+                vec![delivery, result, HOP],
+                "imap.example.net",
+                Some(true),
+            ),
+            (
+                "at a host of another name",
+                vec![result, HOP],
+                "imap.example.com",
+                Some(true),
+            ),
+            (
+                "the sender's, and the server said nothing",
+                vec![HOP, result],
+                "imap.example.net",
+                None,
+            ),
+            (
+                "the sender's, under another check",
+                vec![nothing, HOP, result],
+                "imap.example.net",
+                None,
+            ),
+            (
+                "the sender's, over a hop of the sender's",
+                vec![HOP, result, HOP],
+                "imap.example.net",
+                None,
+            ),
+            (
+                "under a hop elsewhere",
+                vec![elsewhere, result, HOP],
+                "imap.example.net",
+                None,
+            ),
+            ("no hop", vec![result], "imap.example.net", None),
+            (
+                "Gmail's",
+                vec![inside, taken_in, gmail],
+                "imap.gmail.com",
+                Some(true),
+            ),
+            (
+                "the sender's, under Gmail's",
+                vec![inside, taken_in, no_dkim, gmail],
+                "imap.gmail.com",
+                None,
+            ),
+            (
+                "the sender's, under the next hop",
+                vec![inside, taken_in, elsewhere, gmail],
+                "imap.gmail.com",
+                None,
+            ),
+            (
+                "mail Gmail took from elsewhere",
+                vec![elsewhere, taken_in, gmail],
+                "imap.gmail.com",
+                None,
+            ),
+            (
+                "Gmail's name at another host",
+                vec![taken_in, gmail],
+                "imap.example.net",
+                None,
+            ),
+        ];
+        let trusted = ["mx.example.net".to_owned(), "mx.google.com".to_owned()];
+        for (what, header, host, expected) in table {
+            let fields = message(
+                &[&header.concat(), &signature("d=example.org; h=from")]
+                    .map(String::as_str)
+                    .concat(),
+            );
+            let found = server_results(&fields, &trusted, &[host, "example.com"]);
+            let signed = aligned_signatures(&fields, ADA);
+            assert_eq!(found.map(|found| found.verified(&signed[0])), expected, "{what}");
         }
     }
 
@@ -998,6 +1147,7 @@ mod tests {
             ADA,
             "ada+work@example.org",
             "a.lovelace@mail.example.org",
+            "ada@zoho.com",
             "helping.hands@example.org",
         ] {
             assert!(may_be_known(person), "{person}");
