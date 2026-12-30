@@ -3033,7 +3033,9 @@ async fn tooltips_buttons_and_the_search_field_show_keys_only_with_the_setting_o
         cx,
         opened,
         &[
-            ("compose-close", "Close and keep the draft", Some("escape"), false),
+            ("compose-minimise", "Minimise", Some("escape"), false),
+            ("compose-large", "Large", None, false),
+            ("compose-close", "Close and keep the draft", None, false),
             ("compose-send", "Send", Some("ctrl-enter"), true),
             (
                 "compose-send-later",
