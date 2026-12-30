@@ -4863,10 +4863,6 @@ impl Inbox {
     /// mailbox was last brought up to date.
     fn list_status(&self, cx: &App) -> String {
         let list = self.list.read(cx).delegate();
-        let messages = |count: usize, one: &str, many: &str| match count {
-            1 => format!("1 {one}"),
-            count => format!("{count} {many}"),
-        };
         match (list.checked_count(), self.current) {
             (0, _) if list.searching() => {
                 format!(
@@ -4880,8 +4876,8 @@ impl Inbox {
                     (_, unread) if unread > 0 => Some(format!("{unread} unread")),
                     _ if list.len() == 0 => None,
                     (Count::Unread(_), _) => Some("All read".to_owned()),
-                    (Count::Total(drafts), _) => Some(messages(drafts, "draft", "drafts")),
-                    (Count::None, _) => Some(messages(list.len(), "message", "messages")),
+                    (Count::Total(drafts), _) => Some(format::count(drafts, "draft")),
+                    (Count::None, _) => Some(plural!("messages", list.len()).to_string()),
                 };
                 match (count, self.synced(cx)) {
                     (Some(count), Some(at)) => format!("{count}, updated {at}"),
@@ -4890,8 +4886,8 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
-            (0, _) if self.listing == Listing::LocalDrafts => messages(list.len(), "draft", "drafts"),
-            (0, _) => messages(list.len(), "message", "messages"),
+            (0, _) if self.listing == Listing::LocalDrafts => format::count(list.len(), "draft"),
+            (0, _) => plural!("messages", list.len()).to_string(),
             (marked, _) => format!("{marked} selected, Esc clears"),
         }
     }
@@ -6014,7 +6010,7 @@ impl Inbox {
     fn render_marked(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let marked = self.list.read(cx).delegate().checked_indices();
         let space = cx.theme().spacing_tokens();
-        let title = format!("{} selected", format::count(marked.len(), "message"));
+        let title = format!("{} selected", plural!("messages", marked.len()));
         v_flex()
             .flex_1()
             .min_h_0()

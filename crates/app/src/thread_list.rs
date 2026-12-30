@@ -1030,7 +1030,7 @@ impl ListDelegate for ThreadList {
         let checked = self.is_checked(&row);
         let marked = checked && self.checked.len() > 1;
         let preview = match marked {
-            true => format::count(self.checked.len(), "message"),
+            true => plural!("messages", self.checked.len()).to_string(),
             false => format::subject(row.subject.as_deref()),
         };
         let dragged = Dragged {
