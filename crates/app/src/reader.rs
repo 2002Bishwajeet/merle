@@ -389,6 +389,8 @@ pub enum ReaderEvent {
     NotJunk(MailKey),
     /// The user asked to review the sender's key, which they haven't verified.
     ReviewKey,
+    /// The user asked Homebase for the key that opens the shown message, or asked anew while it waits.
+    GetKey(AccountId),
     /// The user asked for the setting that loads remote content in all mail.
     PicturesSetting,
     /// The user asked to leave the mailing list the shown message came from.
@@ -558,6 +560,8 @@ pub struct Reader {
     staging: Option<tempfile::TempDir>,
     /// Whether it shows an email that waits to be sent, which can't be answered.
     preview: bool,
+    /// Whether Homebase is being asked for a key.
+    asking_homebase: bool,
     _quitting: Subscription,
     _theme: Subscription,
 }
@@ -607,6 +611,7 @@ impl Reader {
             showing_progress: false,
             staging: None,
             preview: false,
+            asking_homebase: false,
             _quitting: cx.on_app_quit(|reader: &mut Reader, _| {
                 reader.staging.take();
                 async {}
@@ -824,6 +829,27 @@ impl Reader {
     /// The message on screen, by key and id.
     pub fn shown(&self) -> Option<(MailKey, MessageId)> {
         self.message.as_ref().map(OpenMessage::id)
+    }
+
+    /// Whether the key that is missing is being asked for.
+    pub(crate) fn set_asking_homebase(&mut self, asking: bool, cx: &mut Context<Self>) {
+        self.asking_homebase = asking;
+        cx.notify();
+    }
+
+    /// Has the shown message wait for its body again if no key opened it, now that there is another.
+    pub(crate) fn read_again(&mut self, cx: &mut Context<Self>) {
+        let closed =
+            |message: &&mut OpenMessage| message.trust.as_ref().is_some_and(|trust| trust.missing_key);
+        if let Some(message) = self.message.as_mut().filter(closed) {
+            message.body = Body::Preparing;
+            message.trust = None;
+            self.markdown = None;
+            self.plain_text = None;
+            self.drop_page(cx);
+            self.scroll = ScrollHandle::new();
+            self.update_body(cx);
+        }
     }
 
     /// Whether the shown message's body is still on its way.
@@ -1938,6 +1964,7 @@ impl Reader {
         let avatar = (!self.preview).then(|| self.render_avatar(message, cx));
         let earlier = self.render_collapsed(message, true, cx);
         let space = cx.theme().spacing_tokens();
+        let account = message.key.account;
         let star = self.flagged.map(|flagged| {
             let (icon, label) = match flagged {
                 true => (IconName::StarFill, "Unflag"),
@@ -1964,6 +1991,13 @@ impl Reader {
         .address(message.sender_email.clone().unwrap_or_default())
         .recipients(message.recipients.clone())
         .on_review_key(cx.listener(|_, _, _, cx| cx.emit(ReaderEvent::ReviewKey)))
+        .on_get_key(
+            match self.asking_homebase {
+                true => text!("homebase.getting_key"),
+                false => text!("homebase.get_key"),
+            },
+            cx.listener(move |_, _, _, cx| cx.emit(ReaderEvent::GetKey(account))),
+        )
         .when(!message.folder.is_empty(), |header| {
             header.folder(message.folder.clone())
         })
@@ -4557,6 +4591,27 @@ pub(crate) mod tests {
             reader.show(message(1, Body::Fetching), cx);
         });
         assert!(!cx.update(|cx| reader.read(cx).waits_for_body()));
+    }
+
+    #[gpui_kit::test]
+    async fn a_text_body_read_again_with_its_key_replaces_the_ciphertext(cx: &mut TestAppContext) {
+        let reader = cx.new(Reader::new);
+        let mut closed = message(1, Body::text("-----BEGIN PGP MESSAGE-----"));
+        closed.trust = Some(Trust {
+            missing_key: true,
+            ..Trust::default()
+        });
+        reader.update(cx, |reader, cx| {
+            reader.show(closed, cx);
+            reader.read_again(cx);
+            reader.show(message(1, Body::Preparing), cx);
+            reader.set_body(key(1), MessageId(1), Body::text("Noon?").into(), cx);
+        });
+        let shown = reader.read_with(cx, |reader, _| {
+            let plain_text = reader.plain_text.as_ref();
+            plain_text.map(|plain_text| plain_text.text.to_string())
+        });
+        assert_eq!(shown.as_deref(), Some("Noon?"));
     }
 
     #[gpui_kit::test]

@@ -220,6 +220,7 @@ impl Gallery {
             Trust {
                 encrypted: true,
                 undecryptable: Some("none of your keys opens it".into()),
+                missing_key: true,
                 ..Trust::default()
             },
             Trust {
@@ -239,6 +240,7 @@ impl Gallery {
                     .trust(trust)
                     .on_unsubscribe(|_, _, _| {})
                     .on_review_key(|_, _, _| {})
+                    .on_get_key(text!("homebase.get_key"), |_, _, _| {})
             }))
     }
 

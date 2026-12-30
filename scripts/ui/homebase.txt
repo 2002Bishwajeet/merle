@@ -1,0 +1,89 @@
+# Adding a Homebase account (#885), on made-up identities whose names say what they do: the choice under
+# the address, the name it asks for, the browser that is waited for, and each way it fails with what to do
+# next. Then mail to a key that was replaced in Homebase: its trust line offers the new key, which opens it.
+# At 1280x800, then at 900x700. Light and dark. fixture/first-launch/homebase.txt takes the approval to its
+# end, which needs a mail server.
+resize 1280x800
+seed 5
+wait-idle
+appearance light
+key ctrl-k
+type add an account
+key enter
+expect setup-homebase
+screenshot homebase-choice-light.png
+appearance dark
+screenshot homebase-choice-dark.png
+click setup-homebase
+wait-idle
+expect setup-homebase-name
+screenshot homebase-name-dark.png
+appearance light
+screenshot homebase-name-light.png
+type waits.example.com
+key enter
+wait 300
+expect-label homebase-continue Waiting for Homebase…
+screenshot homebase-waiting-light.png
+appearance dark
+screenshot homebase-waiting-dark.png
+click setup-cancel
+wait-idle
+key ctrl-a
+type ada@example.org
+key enter
+wait-idle
+expect setup-error-identity
+screenshot homebase-error-dark.png
+appearance light
+screenshot homebase-error-light.png
+key ctrl-a
+type offline.example.com
+key enter
+wait-idle
+expect setup-error-identity
+screenshot homebase-error-offline-light.png
+key ctrl-a
+type declines.example.com
+key enter
+wait-idle
+expect setup-error
+screenshot homebase-error-declined-light.png
+click setup-identity
+key ctrl-a
+type no-email.example.com
+key enter
+wait-idle
+expect setup-error
+appearance dark
+screenshot homebase-error-no-email-dark.png
+resize 900x700
+appearance dark
+key ctrl-k
+type add an account
+key enter
+screenshot homebase-900x700-choice-dark.png
+click setup-homebase
+type declines.example.com
+key enter
+wait-idle
+screenshot homebase-900x700-error-dark.png
+appearance light
+screenshot homebase-900x700-error-light.png
+key escape
+key escape
+resize 1280x800
+deliver missing-key
+key k 1
+wait-idle
+expect-label message-body The spare key
+expect get-key
+screenshot homebase-new-key-light.png
+appearance dark
+screenshot homebase-new-key-dark.png
+click get-key
+wait-idle
+expect-gone get-key
+screenshot homebase-new-key-opened-dark.png
+appearance light
+screenshot homebase-new-key-opened-light.png

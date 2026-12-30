@@ -622,6 +622,7 @@ mod tests {
     struct Demo {
         directory: tempfile::TempDir,
         mail: Entity<Mail>,
+        inbox: Entity<Inbox>,
         window: AnyWindowHandle,
         gravatar: HttpServer,
     }
@@ -666,10 +667,11 @@ mod tests {
                     cx.new(|cx| Inbox::new(mail, window, cx))
                 })
             });
-            let (window, _) = opening.await.expect("open the inbox window");
+            let (window, inbox) = opening.await.expect("open the inbox window");
             Self {
                 directory,
                 mail,
+                inbox,
                 window,
                 gravatar,
             }
@@ -761,7 +763,11 @@ mod tests {
         /// Opens the first account's dialog from the account button.
         fn open_dialog(&self, cx: &mut TestAppContext) {
             self.click(cx, "account");
-            self.click(cx, "account-photo");
+            let item = match self.shows(cx, "account-add-photo") {
+                true => "account-add-photo",
+                false => "account-photo",
+            };
+            self.click(cx, item);
             assert!(self.shows(cx, "photo-circle"));
         }
 
@@ -993,6 +999,38 @@ mod tests {
         demo.click(cx, "photo-remove");
         assert!(!demo.shows(cx, "photo-circle"));
         assert_eq!(demo.photos(cx), [(None, false), (None, false)]);
+    }
+
+    #[gpui_kit::test]
+    async fn add_a_photo_saves_one_for_the_account_shown_and_ends_the_offer(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 404, Vec::new()).await;
+        demo.run(cx, |window, cx| {
+            demo.inbox
+                .update(cx, |inbox, cx| inbox.show_inbox_of(SECOND, window, cx));
+        });
+        demo.click(cx, "account");
+        demo.click(cx, "account-add-photo");
+        demo.drop_files(cx, &[&demo.picture()]);
+        demo.click(cx, "photo-save");
+        let photos = demo.photos(cx).map(|(kept, shown)| (kept.is_some(), shown));
+        let badge = demo.shows(cx, "account-photo-badge");
+        demo.click(cx, "account");
+        assert_eq!(
+            (photos, badge, demo.shows(cx, "account-photo-offer")),
+            ([(false, false), (true, true)], false, false)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn offering_a_photo_asks_no_server(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 200, png()).await;
+        assert!(demo.shows(cx, "account-photo-badge"));
+        demo.open_dialog(cx);
+        demo.press(cx, &["escape"]);
+        demo.click(cx, "account");
+        demo.click(cx, "account-no-thanks");
+        assert!(!demo.shows(cx, "account-photo-badge"));
+        assert_eq!(demo.gravatar.requested(), [""; 0]);
     }
 
     #[gpui_kit::test]

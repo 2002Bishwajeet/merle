@@ -490,6 +490,8 @@ pub struct Inbox {
     tab_editor: Option<EditingTabs>,
     zone: TimeZone,
     parsing: Option<((MailKey, MessageId), Task<()>)>,
+    /// Homebase being asked for a key that a message needs.
+    getting_key: Option<Task<()>>,
     /// The message of the selected thread the reader shows. It stays there when newer mail joins
     /// the thread, until the user opens another or asks for the thread again.
     opened: Option<MessageId>,
@@ -665,6 +667,7 @@ impl Inbox {
             settings: None,
             zone: TimeZone::system(),
             parsing: None,
+            getting_key: None,
             opened: None,
             marking_read: None,
             moved_on: false,
@@ -795,6 +798,7 @@ impl Inbox {
             && self.printing.is_none()
             && !self.reader.read(cx).rendering()
             && self.agent_card_settled(cx)
+            && self.getting_key.is_none()
             && self.setup().is_none_or(|page| page.read(cx).settled(cx))
             && self
                 .onboarding
@@ -1596,9 +1600,11 @@ impl Inbox {
 
     fn parse_in_background(&mut self, key: MailKey, message: MessageId, cx: &mut Context<Self>) {
         let bodies = self.mail.read(cx).bodies();
+        let asks_homebase = self.mail.read(cx).asks_homebase(key.account);
         let parsing = cx.background_spawn(async move {
             match bodies.open(message) {
-                Ok(Some(readable)) => {
+                Ok(Some(mut readable)) => {
+                    readable.trust.missing_key = readable.trust.missing_key && asks_homebase();
                     let mut parsed = Parsed {
                         trust: Some(readable.trust),
                         ..Body::read(&readable.raw, readable.message)
@@ -1840,6 +1846,12 @@ impl Inbox {
     /// Opens the dialog that gives `account` its photo, from the account button's menu.
     pub(crate) fn choose_photo(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         photo_dialog::open(self.mail.clone(), account, &self.account_button, window, cx);
+    }
+
+    pub(crate) fn decline_photo(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        if let Err(error) = self.mail.update(cx, |mail, cx| mail.decline_photo(account, cx)) {
+            log::warn!("can't keep the no to a photo: {error}");
+        }
     }
 
     /// The focus of what is drawn: the account page, Settings, the tab editor over the list or the list.
@@ -2209,6 +2221,35 @@ impl Inbox {
         }
     }
 
+    /// Asks Homebase for the key of `account`'s mailbox that Merle lacks, and reads the shown message again
+    /// with it. Asked while it still waits, for an approval in a browser window that was closed, it starts
+    /// over.
+    fn get_new_key(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = self
+            .mail
+            .update(cx, |mail, cx| mail.new_key_from_homebase(account, cx));
+        self.reader
+            .update(cx, |reader, cx| reader.set_asking_homebase(true, cx));
+        self.getting_key = Some(cx.spawn_in(window, async move |this, cx| {
+            let found = asking.await;
+            this.update_in(cx, |this, window, cx| {
+                this.getting_key = None;
+                this.reader.update(cx, |reader, cx| {
+                    reader.set_asking_homebase(false, cx);
+                    if found == Ok(true) {
+                        reader.read_again(cx);
+                    }
+                });
+                match found {
+                    Ok(true) => this.show_selected(cx),
+                    Ok(false) => window.push_notification(text!("homebase.no_new_key"), cx),
+                    Err(error) => window.push_notification(error, cx),
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn on_reader_event(
         &mut self,
         _: &Entity<Reader>,
@@ -2267,6 +2308,7 @@ impl Inbox {
                     self.show_selected(cx);
                 }
             }
+            &ReaderEvent::GetKey(account) => self.get_new_key(account, window, cx),
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
             ReaderEvent::PicturesSetting => {
                 self.show_settings(window, cx);
@@ -11004,6 +11046,70 @@ pub(crate) mod tests {
             inbox.show_settings_at(Area::Inbox, window, cx);
         });
         assert!(!in_view(cx), "the photos come first");
+    }
+
+    #[gpui_kit::test]
+    async fn mail_to_a_key_replaced_in_homebase_opens_once_its_key_is_asked_for(cx: &mut TestAppContext) {
+        use crate::fake_homebase::{FORGOT, FakeHomebase};
+
+        let homebase = std::sync::Arc::new(FakeHomebase::new("demo1@example.org", "secret"));
+        let raw = homebase.mail_to(2).unwrap();
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            crate::demo::deliver(store, &raw).unwrap();
+        })
+        .await;
+        cx.executor().allow_parking();
+        let mailbox = demo.mailbox(cx, MailboxRole::Inbox);
+        let open = |cx: &mut TestAppContext| {
+            demo.run(cx, &|inbox, window, cx| {
+                let mail = inbox.mail.read(cx);
+                let key = MailKey {
+                    account: mail.accounts()[0].account.id,
+                    mailbox,
+                    uid: *mail.store().uids(mailbox).unwrap().last().unwrap(),
+                };
+                inbox.open_message(key, window, cx);
+            });
+            cx.run_until_parked();
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("get-key").is_some()
+            })
+            .unwrap()
+        };
+        let elsewhere = open(cx);
+        demo.mail.update(cx, |mail, cx| {
+            mail.came_from_homebase(homebase, FORGOT).unwrap();
+            mail.reload(cx);
+        });
+        demo.run(cx, &|inbox, _, cx| {
+            inbox.reader.update(cx, |reader, cx| {
+                reader.clear(Placeholder::Blank, cx);
+            });
+        });
+        let offered = open(cx);
+        cx.update_window(demo.window, |_, window, cx| window.click("get-key", cx))
+            .unwrap();
+        let mut opened = false;
+        for _ in 0..1000 {
+            cx.run_until_parked();
+            opened = cx.update(|cx| {
+                let (trust, _) = demo.inbox.read(cx).reader().read(cx).trust_and_remote_content();
+                trust.is_some_and(|trust| trust.encrypted && trust.undecryptable.is_none())
+            });
+            if opened {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let still = cx
+            .update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("get-key").is_some()
+            })
+            .unwrap();
+        assert_eq!((elsewhere, offered, opened, still), (false, true, true, false));
     }
 
     #[gpui_kit::test]

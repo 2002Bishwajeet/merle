@@ -1,5 +1,8 @@
 //! What email setup made on an identity: the mailbox, its keyrings on the email drive, and app passwords. The
 //! files are those of odin-core's `EmailDriveFileTypes`.
+//!
+//! The query and the upload are ported from Homebase Filesync (AGPL-3.0),
+//! `crates/hbsync-homebase/src/drive/wire.rs`.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -60,6 +63,8 @@ pub struct Keyring {
 pub struct AppPassword {
     /// What the mail server knows it by.
     pub id: String,
+    /// What the Homebase app lists it as.
+    pub label: String,
     pub secret: Secret,
 }
 
@@ -223,8 +228,7 @@ impl Login {
         };
         if let Err(cause) = self.record(&keys, &record) {
             let cause = cause.to_string();
-            let path = format!("{APP_PASSWORDS}/{}", url_encode(&issued.id));
-            return Err(match self.delete(&path, "revoke the app password") {
+            return Err(match self.revoke_app_password(&issued.id) {
                 Ok(()) => Error::PasswordRevoked { cause },
                 Err(error) => Error::PasswordNotRevoked {
                     cause,
@@ -234,8 +238,16 @@ impl Login {
         }
         Ok(AppPassword {
             id: issued.id,
+            label,
             secret: issued.secret,
         })
+    }
+
+    /// Takes the app password with this `id` off the mail server, which then refuses it. One that isn't there
+    /// is fine.
+    pub fn revoke_app_password(&self, id: &str) -> Result<()> {
+        let path = format!("{APP_PASSWORDS}/{}", url_encode(id));
+        self.delete(&path, "revoke the app password")
     }
 
     fn record(&self, keys: &DriveKeys, record: &AppPasswordFile) -> Result<()> {
