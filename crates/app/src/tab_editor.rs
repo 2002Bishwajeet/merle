@@ -642,7 +642,6 @@ impl TabEditor {
 /// another tab shows that name.
 fn name_to_keep(categories: &Categories, tab: Option<Category>, typed: &str) -> Result<String, TabRefused> {
     let typed = typed.trim();
-    // The name a tab comes with is kept in English, and shown in the language in use.
     let kept = match tab {
         Some(tab) if category_label(tab) == typed => tab.label(),
         _ => typed,

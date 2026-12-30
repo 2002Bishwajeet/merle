@@ -559,7 +559,6 @@ async fn an_english_name_no_tab_shows_is_accepted_in_the_test_language(cx: &mut 
     assert_eq!(shown(cx, made[0]), "Updates");
     assert_eq!(shown(cx, Category::Updates), category_label(Category::Updates));
 
-    // A built-in tab goes back to the name it comes with, which no other tab shows.
     edit(&demo, cx, Category::Updates);
     type_in(&demo, cx, "News");
     demo.press(cx, "enter");

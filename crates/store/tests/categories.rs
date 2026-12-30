@@ -848,7 +848,6 @@ async fn a_deleted_tab_does_not_come_back_once_its_name_is_taken() {
 fn a_deleted_tab_with_the_english_name_of_a_built_in_one_comes_back() {
     let mut store = open().store;
     let tab = store.add_tab("Choir").unwrap();
-    // As the app keeps it while the built-in tab shows its name in another language.
     store
         .change_settings(|settings| {
             let tabs = &mut settings.categories.tabs;
