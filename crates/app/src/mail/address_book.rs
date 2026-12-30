@@ -233,13 +233,8 @@ impl Mail {
             .clone();
         let (host, username) = (login.host.clone(), login.username.clone());
         let passwords = self.profile.passwords.clone();
-        let password = cx.background_spawn(async move {
-            passwords
-                .get(&host, &username)
-                .ok()
-                .flatten()
-                .ok_or(Error::SignIn)
-        });
+        let password =
+            cx.background_spawn(async move { passwords.get(&host, &username)?.ok_or(Error::SignIn) });
         Some((login, password))
     }
 

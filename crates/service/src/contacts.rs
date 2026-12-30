@@ -14,7 +14,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use engine::{AccountId, ContactId, Secret};
-use mail_store::{Store, WaitingCard};
+use mail_store::{PasswordError, Store, WaitingCard};
 
 use crate::download::{put_in_place, staged, unwritten};
 use dav::{Dav, Written};
@@ -43,6 +43,8 @@ pub enum Error {
     Status(u16),
     #[error("the contacts server's answer isn't complete")]
     Incomplete,
+    #[error(transparent)]
+    Keyring(#[from] PasswordError),
     #[error(transparent)]
     Store(#[from] mail_store::Error),
 }

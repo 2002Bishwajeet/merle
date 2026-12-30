@@ -28,6 +28,7 @@ use crate::correspondents;
 use crate::inbox::{FocusSearch, LIST_KEY_CONTEXT, sheet};
 use crate::mail::{Mail, MailEvent};
 use crate::quiet::{Quiet, QuietPage};
+use crate::reasons::said;
 use crate::settings::controls::{Group, Row, Standing, rows};
 use crate::settings::standing;
 use crate::texts::paragraph;
@@ -1085,7 +1086,8 @@ pub(crate) fn reason(error: &Error) -> SharedString {
         Error::NoBook => text!("address_book.error.no_book"),
         Error::Status(status) => text!("address_book.error.status", status = status),
         Error::Incomplete => text!("address_book.error.incomplete"),
-        Error::Store(error) => error.to_string().into(),
+        Error::Keyring(error) => said(error).into(),
+        Error::Store(error) => said(error).into(),
     }
 }
 

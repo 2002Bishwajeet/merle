@@ -353,6 +353,45 @@ async fn a_refused_password_is_not_sent_again_until_the_user_says_so(cx: &mut Te
     assert!(server.requested().len() > asked);
 }
 
+#[gpui_kit::test]
+async fn a_keyring_that_fails_to_answer_is_named_and_the_next_sync_asks_it_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let server = HttpServer::answering(|_, _| (401, Vec::new()));
+    let demo = open(cx, |_| ()).await;
+    let account = demo.mail.update(cx, |mail, cx| {
+        let account = mail.accounts()[0].account.clone();
+        let passwords = &mail.profile.passwords;
+        passwords
+            .set(&account.host, &account.username, "correct horse")
+            .unwrap();
+        passwords.fail_next(&account.host, &account.username);
+        mail.store_mut()
+            .set_contacts_server(account.id, Some(&format!("{}/book/", server.base())))
+            .unwrap();
+        mail.sync_contacts(cx);
+        account.id
+    });
+    let failed = |demo: &Demo, cx: &mut TestAppContext| {
+        wait_for(demo, cx, |demo, cx| !syncing(demo, account, cx));
+        let failed = cx.update(|cx| demo.mail.read(cx).contacts_sync().failed(account).cloned());
+        reason(&failed.expect("the sync failed")).to_string()
+    };
+    assert_eq!(
+        failed(&demo, cx),
+        "The keyring didn't read the password: Platform failure: locked"
+    );
+    assert!(server.requested().is_empty());
+
+    demo.mail
+        .update(cx, |mail, cx| mail.save_contact(None, &contact("Ada", &[]), cx))
+        .unwrap();
+    assert_eq!(
+        failed(&demo, cx),
+        "The server didn't accept the account's password."
+    );
+    assert_eq!(server.requested().len(), 1);
+}
+
 fn syncing(demo: &Demo, account: AccountId, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| demo.mail.read(cx).contacts_sync().running(account))
 }
