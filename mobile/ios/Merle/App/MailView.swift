@@ -89,6 +89,10 @@ struct MailView: View {
         case .inDrafts: list.toast = Toast(text: String(localized: "Saved in Drafts"))
         case .gone: break
         }
-        Task { await list.refresh() }
+        Task {
+            // Only now, so that its "Sent" comes after "Sending".
+            await list.mail.wake()
+            await list.refresh()
+        }
     }
 }

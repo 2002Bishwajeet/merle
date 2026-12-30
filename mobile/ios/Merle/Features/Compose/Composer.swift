@@ -175,7 +175,7 @@ final class Composer: Identifiable {
     private func end<Result: Sendable>(
         _ work: @escaping @Sendable (Writing) throws -> Result, as ending: (Result) -> Ending
     ) async {
-        await attempt { self.ending = ending(try await mail.end(writing, work)) }
+        await attempt { self.ending = ending(try await mail.with(writing, work)) }
     }
 
     /// Whether anything is in it that its writer put there.

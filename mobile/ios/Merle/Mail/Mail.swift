@@ -151,16 +151,12 @@ actor Mail {
     /// The drafts of `account` that only this phone has.
     func draftsHere(_ account: UInt64) throws -> [DraftSummary] { try store.draftsHere(account: account) }
 
-    /// Does `work` to a message being written.
+    /// Does `work` to a message being written. When it ends the writing, `wake` has the sync send or save it.
     func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
         try work(writing)
     }
 
-    /// Ends the writing of a message with `work`, which leaves the running sync something to send or save.
-    func end<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
-        defer { running?.wake() }
-        return try work(writing)
-    }
+    func wake() { running?.wake() }
 
     #if DEBUG
     func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }

@@ -59,9 +59,8 @@ fun MerleNavHost(
     val signedIn by session.uiState.collectAsStateWithLifecycle()
     val ended = { ending: Ending ->
         nav.popBackStack()
-        val isOffline = signedIn.link is Link.Waiting
         when (ending) {
-            Ending.Sent -> list.say(Words.Own(if (isOffline) R.string.sends_when_online else R.string.sending))
+            Ending.Sent -> if (signedIn.link is Link.Waiting) list.say(Words.Own(R.string.sends_when_online))
             Ending.InDrafts -> list.say(Words.Own(R.string.saved_in_drafts))
             Ending.Gone -> Unit
             is Ending.NotOpened -> list.say(ending.reason)

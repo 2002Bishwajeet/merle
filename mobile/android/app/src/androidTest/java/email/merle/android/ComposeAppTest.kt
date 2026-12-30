@@ -1,6 +1,8 @@
 package email.merle.android
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsOff
@@ -96,17 +98,17 @@ class ComposeAppTest {
         app.setContent { MerleTheme { MerleApp(mail) } }
         waitFor(row("Inès"))
         app.onNode(row("Inès")).performClick()
-        waitFor(hasText("Reply"))
-        app.onNodeWithText("Reply").performClick()
+        waitFor(hasContentDescription("Reply"))
+        tap("Reply")
         waitFor(hasContentDescription("Message"))
         app.onNode(hasText(" wrote", substring = true) and hasClickAction()).performScrollTo().performClick()
         waitFor(hasText("> ", substring = true))
-        tap("Show everyone it goes to")
+        app.onNode(SemanticsMatcher("shows everyone it goes to") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show everyone it goes to, and the subject" }).performClick()
         field("Subject").assertTextContains("Re: ", substring = true)
         // Back on the conversation, which still works.
         tap("Close")
         app.waitUntilDoesNotExist(hasContentDescription("Message"), SLOW)
-        waitFor(hasText("Reply"))
+        waitFor(hasContentDescription("Reply"))
     }
 
     @Test

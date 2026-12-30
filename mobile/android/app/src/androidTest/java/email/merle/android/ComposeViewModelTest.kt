@@ -20,6 +20,8 @@ import email.merle.core.Person
 import email.merle.core.SendQuestion
 import java.io.File
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -95,7 +97,8 @@ class ComposeViewModelTest {
 
     @Test
     fun whatCannotGoStaysAndSaysWhy() = onMain {
-        val model = writing(place.open(samples = 20u))
+        val mail = place.open(samples = 20u)
+        val model = writing(mail)
         model.write("The plan is attached.")
         model.on(ComposeAction.Send())
         assertNotNull(model.uiState.until { it.problem != null }.problem)
@@ -109,6 +112,7 @@ class ComposeViewModelTest {
         assertEquals(listOf(SendQuestion.NO_SUBJECT, SendQuestion.FORGOTTEN_ATTACHMENT), state.state?.questions)
         model.on(ComposeAction.Send(asItIs = true))
         assertEquals(Ending.Sent, model.ending())
+        assertEquals(Words.Own(R.string.sending), withTimeout(5_000) { mail.told.first() })
     }
 
     @Test
