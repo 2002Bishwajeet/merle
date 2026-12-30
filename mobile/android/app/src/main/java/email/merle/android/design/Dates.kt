@@ -30,6 +30,8 @@ fun shortDay(date: Instant): String {
     return if (day >= LocalDate.now().minusDays(1)) dayHeading(day) else formatted(date, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
 }
 
+val Instant.isToday get() = atZone(ZoneId.systemDefault()).toLocalDate() == LocalDate.now()
+
 /** "3 December". */
 @Composable
 fun longDay(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_DATE)

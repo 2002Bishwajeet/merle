@@ -3,8 +3,10 @@
 //! thread.
 
 mod actions;
+mod compose;
 mod protection;
 mod reader;
+mod rich;
 #[cfg(feature = "sample")]
 mod sample;
 mod servers;
@@ -21,10 +23,15 @@ use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
 
 pub use actions::Undoable;
+pub use compose::{
+    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
+    Writing, typed_people,
+};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
+pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
@@ -70,6 +77,19 @@ pub enum MailError {
     Server { host: String, reason: String },
     #[error("This email is too large to download on a phone.")]
     TooLarge,
+    #[error("Open this email once it has downloaded to answer it.")]
+    NotHereYet,
+    /// The message being written isn't ready to go: a sentence saying what to do.
+    #[error("{why}")]
+    CannotSend { why: String },
+    #[error("{why}")]
+    CannotEdit { why: String },
+    #[error("This message is on its way, so it can't be changed anymore.")]
+    BeingSent,
+    #[error("Merle can't read {name}. Pick it again.")]
+    FileUnreadable { name: String },
+    #[error("A message can't carry more than {megabytes} MB of files. Send a link to this one instead.")]
+    FilesTooLarge { megabytes: u64 },
 }
 
 impl From<mail_store::Error> for MailError {

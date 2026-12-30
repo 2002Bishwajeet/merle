@@ -9,7 +9,7 @@ use mail_smime::{Certificate, Distrust, Error, Identity, Opened, Protection, Sig
 use mail_store::Store;
 
 use crate::Unprotected;
-use crate::openpgp::Readable;
+use crate::openpgp::{KeyStatus, Readable};
 use crate::trust::{Signature, Trust};
 
 /// The user's own certificates with their private keys, leaving out, and logging, any that
@@ -64,6 +64,25 @@ pub fn recipient_certificate(store: &Store, own: &[Identity], email: &str) -> Op
     identity_for(own, email, Certificate::encrypts)
         .map(|identity| identity.certificate().clone())
         .or_else(|| certificate(store, email).filter(|cert| cert.valid_at(SystemTime::now())))
+}
+
+/// What compose can do for a draft from `from` to `recipients` with S/MIME: `None` when the
+/// sender has no certificate of their own to sign with that is valid now.
+pub fn key_status(store: &Store, from: &str, recipients: &[Address]) -> Option<KeyStatus> {
+    let own = own(store);
+    identity_for(&own, from, Certificate::signs)?;
+    let missing = recipients
+        .iter()
+        .filter(|address| recipient_certificate(store, &own, &address.email).is_none())
+        .map(|address| address.email.clone())
+        .collect();
+    Some(KeyStatus {
+        own: true,
+        encrypts: identity_for(&own, from, Certificate::encrypts).is_some(),
+        missing,
+        smime: true,
+        ..KeyStatus::default()
+    })
 }
 
 /// `built` signed and encrypted with S/MIME as `draft` asks, when the sender has a certificate

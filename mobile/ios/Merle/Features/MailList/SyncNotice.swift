@@ -6,34 +6,10 @@ struct SyncNotice: View {
     let signInAgain: () -> Void
 
     var body: some View {
-        if let reason {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Icon(.triangleAlert, size: 18)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(reason).font(.subheadline)
-                    if case .refused = link {
-                        Button(action: signInAgain) {
-                            Text("Sign in again")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(Color.cta)
-                                .frame(minHeight: 44)
-                                .contentShape(.rect)
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
-            }
-            .foregroundStyle(Color.mute)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var reason: String? {
         switch link {
-        case .waiting(let reason), .refused(let reason), .ended(let reason): reason
-        case .connecting, .gettingMail, .inStep: nil
+        case .refused(let reason): Notice(words: reason, action: "Sign in again", act: signInAgain)
+        case .waiting(let reason), .ended(let reason): Notice(words: reason)
+        case .connecting, .gettingMail, .inStep: EmptyView()
         }
     }
 }

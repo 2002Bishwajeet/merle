@@ -16,7 +16,8 @@ private extension MailError {
         switch self {
         case .WrongKey(let words), .KeyLength(let words), .Store(let words), .Gone(let words), .KeyChanged(let words),
             .NoPassword(let words), .NeedsBrowser(let words), .SignInRefused(let words), .Offline(let words), .Unreachable(let words), .Untrusted(let words),
-            .Server(let words), .TooLarge(let words):
+            .Server(let words), .TooLarge(let words), .NotHereYet(let words), .CannotSend(let words),
+            .CannotEdit(let words), .BeingSent(let words), .FileUnreadable(let words), .FilesTooLarge(let words):
             words
         }
     }

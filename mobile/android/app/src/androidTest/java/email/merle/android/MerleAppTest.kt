@@ -118,7 +118,7 @@ class MerleAppTest {
         app.waitUntil(SLOW) { list.uiState.value.folder != null }
         app.runOnUiThread { list.choose(list.uiState.value.folders.first { it.role == FolderRole.SENT }) }
         val reader = ReaderViewModel(mail, inbox, thread)
-        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft = false) {} } }
+        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft = false, { _, _ -> }) {} } }
         waitFor(hasContentDescription("Archive"))
         app.onNodeWithContentDescription("Archive").performClick()
         app.waitUntil(SLOW) { list.uiState.value.notice != null }
@@ -133,7 +133,7 @@ class MerleAppTest {
         val reader = ReaderViewModel(mail, inbox, runBlocking { mail.read { it.conversations(inbox, null).first().id } })
         val list = runBlocking { mail.list() }
         var isLeft by mutableStateOf(false)
-        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft) {} } }
+        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft, { _, _ -> }) {} } }
         assertTrue(app.runOnIdle { reader.viewModelScope.isActive })
         isLeft = true
         assertFalse(app.runOnIdle { reader.viewModelScope.isActive })

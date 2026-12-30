@@ -4,12 +4,11 @@ import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import email.merle.android.R
+import email.merle.android.design.isToday
 import email.merle.android.design.shortDay
 import email.merle.android.design.timeOf
 import email.merle.core.Folder
 import email.merle.core.FolderRole
-import java.time.LocalDate
-import java.time.ZoneId
 
 val Folder.title: String
     @Composable get() = when (role) {
@@ -27,8 +26,7 @@ val Folder.status: String
     @Composable get() {
         val unread = if (unread == 0uL) stringResource(R.string.all_read) else stringResource(R.string.unread_count, unread.toString())
         val updated = updated ?: return unread
-        val isToday = updated.atZone(ZoneId.systemDefault()).toLocalDate() == LocalDate.now()
-        return stringResource(R.string.updated, unread, if (isToday) timeOf(updated) else shortDay(updated))
+        return stringResource(R.string.updated, unread, if (updated.isToday) timeOf(updated) else shortDay(updated))
     }
 
 @get:DrawableRes

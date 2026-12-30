@@ -7,7 +7,7 @@ use engine::{Acceptance, Address, KeyOrigin, LocalDraft, MessageId};
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore, SignatureCheck,
-    SignatureStatus, own_encryption_key, own_signing_key,
+    SignatureStatus, Unusable, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 use zeroize::Zeroizing;
@@ -320,6 +320,75 @@ pub fn usable_keys<'k, 'a>(
             })
             .collect(),
     }
+}
+
+/// What compose can do with the keys there are for a draft.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyStatus {
+    /// The sender has a key of their own to sign with.
+    pub own: bool,
+    /// The sender has an OpenPGP key for the address, but it has expired or was revoked.
+    pub lapsed: bool,
+    /// The sender's key can also encrypt, for the copy they keep.
+    pub encrypts: bool,
+    /// The recipients without a key that can be encrypted to now, by address.
+    pub missing: Vec<String>,
+    /// The keys are S/MIME certificates: the sender has one and no OpenPGP key.
+    pub smime: bool,
+    /// Those of `missing` with a key found online that the user hasn't accepted yet.
+    pub unaccepted: Vec<String>,
+    /// Those of `missing` whose kept key can't be encrypted to now, and why.
+    pub unusable: Vec<(String, Unusable)>,
+    /// Those of `missing` with no key kept at all, to look up.
+    pub unknown: Vec<String>,
+    /// The recipients whose mail offered a different key than the one the user decided on.
+    pub pending: Vec<String>,
+}
+
+/// The keys there are for a draft from `from` to `recipients`: S/MIME certificates when the
+/// sender has one and no OpenPGP key that can be used now.
+pub fn key_status(store: &mut Store, from: &str, recipients: &[Address]) -> KeyStatus {
+    let own = own_keys(store)
+        .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
+        .unwrap_or_default();
+    let now = SystemTime::now();
+    let usable = usable_keys(store, &own, from, recipients);
+    let signs = usable.signing.is_some();
+    let encrypts = usable.encryption.is_some();
+    if !signs
+        && !encrypts
+        && let Some(status) = smime::key_status(store, from, recipients)
+    {
+        return status;
+    }
+    let mut status = KeyStatus::default();
+    for (email, key) in &usable.recipients {
+        if store
+            .public_key(email)
+            .ok()
+            .flatten()
+            .is_some_and(|kept| kept.pending.is_some())
+        {
+            status.pending.push(email.clone());
+        }
+        if key.is_some() {
+            continue;
+        }
+        status.missing.push(email.clone());
+        match contact_key(store, email) {
+            Some(contact) if contact.acceptance == Acceptance::Rejected => {}
+            Some(contact) => match contact.key.check_encrypts_for(email, now) {
+                Err(why) => status.unusable.push((email.clone(), why)),
+                Ok(()) => status.unaccepted.push(email.clone()),
+            },
+            None if own.iter().any(|key| key.has_email(email)) => {}
+            None => status.unknown.push(email.clone()),
+        }
+    }
+    status.lapsed = !signs && !encrypts && own.iter().any(|key| key.has_email(from));
+    status.own = signs;
+    status.encrypts = encrypts;
+    status
 }
 
 /// `built`, the message `draft` goes out as, encrypted and signed as it asks and with an

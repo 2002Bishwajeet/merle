@@ -34,20 +34,11 @@ final class SignInUITests: XCTestCase {
     /// and the email that came opens.
     func testSigningInBringsMailThatOpens() {
         let app = XCUIApplication.merle()
-        app.buttons["Get started"].tap()
-        app.fill(app.textFields["Email address"], with: "bea@merle.invalid\n")
-        let password = app.secureTextFields["App password"]
-        XCTAssert(password.waitForExistence(timeout: 30))
-        app.fill(password, with: "wrong-password")
-        app.fill(app.textFields["Incoming, IMAP"], with: "127.0.0.1")
-        app.fill(app.textFields["Port"].firstMatch, with: "31994")
-        app.fill(app.textFields["Outgoing, SMTP"], with: "127.0.0.1")
-        app.fill(app.textFields.matching(identifier: "Port").element(boundBy: 1), with: "31466")
-        app.buttons["Sign in"].tap()
+        app.enterServers(password: "wrong-password")
         let refusal = app.text(containing: "127.0.0.1 refused this password")
         XCTAssert(refusal.waitForExistence(timeout: 30), "is mobile/fake-mail-server.py running? scripts/mobile-ios.sh starts it")
 
-        app.fill(password, with: "right-password")
+        app.fill(app.secureTextFields["App password"], with: "right-password")
         app.buttons["Sign in"].tap()
         XCTAssert(app.staticTexts["Your mail is here"].waitForExistence(timeout: 30))
         app.buttons["Open inbox"].tap()

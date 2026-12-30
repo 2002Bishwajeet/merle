@@ -6,6 +6,7 @@
 pub mod approval;
 pub mod autoconfig;
 pub mod avatar;
+pub mod compose;
 pub mod diagnostics;
 mod download;
 mod fetch;

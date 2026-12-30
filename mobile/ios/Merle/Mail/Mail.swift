@@ -134,6 +134,35 @@ actor Mail {
         try store.undo(change: change)
     }
 
+    // MARK: Writing
+
+    func write(from account: UInt64) throws -> Writing { try store.write(account: account) }
+
+    /// The answer to `message`. A forward gets the files that are still on the server.
+    nonisolated func answer(_ message: UInt64, _ kind: AnswerKind, of account: UInt64) async throws -> Writing {
+        try await blocking { [store, passwords] in
+            try store.answer(message: message, kind: kind, password: kind == .forward ? try? passwords.load(account) : nil)
+        }
+    }
+
+    func draft(_ id: UInt64) throws -> Writing { try store.openDraft(id: id) }
+    func draft(_ thread: UInt64, in folder: Folder) throws -> Writing { try store.editDraft(folder: folder.id, thread: thread) }
+
+    /// The drafts of `account` that only this phone has.
+    func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }
+
+    /// Does `work` to a message being written. After one that ends the writing, `wake` has the sync send or save it.
+    func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
+        try work(writing)
+    }
+
+    /// Attaches a copy of `file` beside the queue: what is typed goes on being kept while a large one is copied.
+    nonisolated func attach(_ file: URL, to writing: Writing) async throws {
+        try await blocking { _ = try writing.attach(name: file.lastPathComponent, path: file.path(percentEncoded: false)) }
+    }
+
+    func wake() { running?.wake() }
+
     #if DEBUG
     func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }
     #endif

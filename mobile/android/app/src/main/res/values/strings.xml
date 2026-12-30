@@ -71,6 +71,57 @@
     </plurals>
     <string name="archived">Archived</string>
     <string name="moved_to_trash">Moved to Trash</string>
+    <string name="only_on_this_phone">Only on this phone</string>
+    <string name="not_sent">A message wasn\'t sent. %1$s</string>
+    <string name="open_unsent">Open message</string>
+
+    <!-- Writing -->
+    <string name="close">Close</string>
+    <string name="saved_at">Saved %1$s</string>
+    <string name="send">Send</string>
+    <string name="to">To</string>
+    <string name="cc">Cc</string>
+    <string name="bcc">Bcc</string>
+    <string name="cc_bcc">Cc, Bcc</string>
+    <string name="subject">Subject</string>
+    <string name="message">Message</string>
+    <string name="show_recipients">Show everyone it goes to, and the subject</string>
+    <string name="remove">Remove %1$s</string>
+    <string name="has_key">Has a key</string>
+    <string name="attach">Attach</string>
+    <string name="photos">Photos</string>
+    <string name="files">Files</string>
+    <plurals name="attaching">
+        <item quantity="one">Attaching a file</item>
+        <item quantity="other">Attaching %1$d files</item>
+    </plurals>
+    <string name="formatting">Formatting</string>
+    <string name="close_formatting">Close formatting</string>
+    <string name="bold">Bold</string>
+    <string name="italic">Italic</string>
+    <string name="bulleted_list">Bulleted list</string>
+    <string name="link">Link</string>
+    <string name="address">Address</string>
+    <string name="add">Add</string>
+    <string name="remove_link">Remove link</string>
+    <string name="cancel">Cancel</string>
+    <string name="not_an_address">%1$s isn\'t a web or email address.</string>
+    <string name="encrypt">Encrypt</string>
+    <string name="encrypted">Encrypted</string>
+    <string name="not_encrypted">Not encrypted</string>
+    <string name="delete_draft">Delete draft</string>
+    <string name="delete_draft_title">Delete this draft?</string>
+    <string name="send_anyway_title">Send it like this?</string>
+    <string name="send_anyway">Send anyway</string>
+    <string name="wrote">%1$s wrote</string>
+    <string name="wrote_today">%1$s wrote, today at %2$s</string>
+    <string name="wrote_on">%1$s wrote, %2$s at %3$s</string>
+    <string name="open">Open</string>
+    <string name="folded">Folded</string>
+    <string name="sending">Sending</string>
+    <string name="sends_when_online">You\'re offline. Merle sends it when it\'s open and online</string>
+    <string name="message_sent">Sent</string>
+    <string name="saved_in_drafts">Saved in Drafts</string>
 
     <!-- Empty mailboxes, in the desktop\'s words (crates/app/src/quiet.rs) -->
     <string name="quiet_inbox">No mail waiting.</string>
@@ -97,6 +148,7 @@
     <string name="mark_unread">Mark as unread</string>
     <string name="reply">Reply</string>
     <string name="reply_all">Reply all</string>
+    <string name="forward">Forward</string>
     <plurals name="more_messages">
         <item quantity="one">%1$d more message</item>
         <item quantity="other">%1$d more messages</item>
