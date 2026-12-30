@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
-import java.io.IOException
 
 /** A file or photo picked from another app, which only that app can read. */
 class PickedFile(private val resolver: ContentResolver, private val uri: Uri) {
@@ -17,11 +16,7 @@ class PickedFile(private val resolver: ContentResolver, private val uri: Uri) {
         }
 
     fun copyTo(file: File) {
-        val input = try {
-            resolver.openInputStream(uri)
-        } catch (error: SecurityException) {
-            throw IOException(error)
-        } ?: throw FileNotFoundException(uri.toString())
+        val input = resolver.openInputStream(uri) ?: throw FileNotFoundException(uri.toString())
         input.use { from -> file.outputStream().use(from::copyTo) }
     }
 }

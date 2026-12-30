@@ -15,8 +15,7 @@ import email.merle.core.Mark
 import email.merle.core.RichText
 import email.merle.core.SyncNews
 import email.merle.core.typedPeople
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.delay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -108,26 +107,81 @@ class SessionTest {
 
             suspend fun send(address: String, text: String): ULong {
                 val writing = mail.read { it.write(account) }
-                val fields = DraftFields(typedPeople(address, true).people, emptyList(), emptyList(), "Thursday", RichText(text, listOf(Mark(0u, 4u, Look.Bold))))
+                val fields = DraftFields(typedPeople(emptyList(), address, true).people, emptyList(), emptyList(), "Thursday", RichText(text, listOf(Mark(0u, 4u, Look.Bold))))
                 mail.read { writing.change(fields) }
-                mail.change { writing.send() }
+                mail.send(writing)
                 return mail.read { writing.draft().id }
             }
             send("ada@example.org", "Till Thursday.")
-            val sent = withTimeout(30_000) { mail.told.first() }
-            assertEquals(Words.Own(R.string.message_sent), sent)
+            assertEquals(Words.Own(R.string.sending), mail.nextTold())
+            assertEquals(Words.Own(R.string.message_sent), mail.nextTold())
             val arrived = server.sent.single()
-            assertTrue(arrived, "Till Thursday." in arrived && "text/plain" in arrived && "text/html" in arrived)
+            assertTrue(arrived, "Till Thursday." in arrived && "text/plain" in arrived && "<b>Till</b> Thursday." in arrived)
+            assertTrue(mail.sending.value.isEmpty())
 
             val refused = send("refused@example.org", "Is this you?")
-            val unsent = session.uiState.until { it.unsent.isNotEmpty() }.unsent.single()
+            val unsent = mail.unsent.until { it.isNotEmpty() }.single()
             assertEquals(refused, unsent.draft)
             assertTrue(unsent.reason, "nobody here has that address" in unsent.reason)
-            assertEquals("Is this you?", mail.read { it.openDraft(refused).draft().fields.body.text })
-            session.forget(refused)
-            assertTrue(session.uiState.value.unsent.isEmpty())
+            assertTrue(mail.sending.value.isEmpty())
+
+            // It goes out after all, without a word to the notice about it.
+            val again = mail.read { it.openDraft(refused) }
+            val fields = mail.read { again.draft().fields }
+            assertEquals("Is this you?", fields.body.text)
+            mail.read { again.change(fields.copy(to = typedPeople(emptyList(), "ada@example.org", true).people)) }
+            mail.send(again)
+            mail.unsent.until { it.isEmpty() }
+            assertEquals(2, server.sent.size)
             session.isOnScreen(false)
         }
+    }
+
+    @Test
+    fun whatIsBeingSentWhenTheAppIsLeftStillGoesOut() = onMain {
+        FakeMailServer("secret").use { server ->
+            val mail = place.open()
+            val account = mail.signIn("bea@example.org", "secret", server.servers)
+            val session = opened(mail)
+            session.isOnScreen(true)
+            session.uiState.until { it.link == Link.InStep }
+            val goesOn = server.stalls()
+            val writing = mail.read { it.write(account) }
+            mail.read { writing.change(DraftFields(typedPeople(emptyList(), "ada@example.org", true).people, emptyList(), emptyList(), "Thursday", RichText("Till then.", emptyList()))) }
+            mail.send(writing)
+            assertEquals(Words.Own(R.string.sending), mail.nextTold())
+            session.isOnScreen(false)
+            delay(500)
+            // Coming back and leaving again changes nothing either.
+            session.isOnScreen(true)
+            session.isOnScreen(false)
+            delay(500)
+            goesOn.countDown()
+            assertEquals(Words.Own(R.string.message_sent), mail.nextTold())
+            assertEquals(1, server.sent.size)
+            eventually { server.imapClients == 0 }
+        }
+    }
+
+    @Test
+    fun aSyncThatCannotReachItsServerEndsWithTheAppLeft() = onMain {
+        val server = FakeMailServer("secret")
+        val mail = place.open()
+        val account = mail.signIn("bea@example.org", "secret", server.servers)
+        val session = opened(mail)
+        session.isOnScreen(true)
+        session.uiState.until { it.link == Link.InStep }
+        val goesOn = server.stalls()
+        val writing = mail.read { it.write(account) }
+        mail.read { writing.change(DraftFields(typedPeople(emptyList(), "ada@example.org", true).people, emptyList(), emptyList(), "Thursday", RichText("Till then.", emptyList()))) }
+        mail.send(writing)
+        session.isOnScreen(false)
+        delay(500)
+        assertTrue(server.imapClients > 0)
+        session.hear(SyncNews.Waiting("no network"))
+        eventually { server.imapClients == 0 }
+        goesOn.countDown()
+        server.close()
     }
 
     @Test

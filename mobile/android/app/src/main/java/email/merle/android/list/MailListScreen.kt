@@ -34,30 +34,25 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
+import email.merle.android.data.Unsent
 import email.merle.android.design.dayHeading
 import email.merle.android.session.Link
-import email.merle.android.session.SessionUiState.Unsent
 import email.merle.android.session.SessionViewModel
 import email.merle.android.session.trouble
 import email.merle.android.signin.SignInAgainSheet
-import email.merle.core.DraftSummary
 import email.merle.core.FolderRole
-import email.merle.core.ThreadSummary
 
 @Composable
-fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: (MailListAction) -> Unit) {
+fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: (MailListAction.Go) -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val signedIn by session.uiState.collectAsStateWithLifecycle()
-    MailListContent(state, signedIn.link, signedIn.unsent) { action ->
+    val unsent by viewModel.unsent.collectAsStateWithLifecycle()
+    MailListContent(state, signedIn.link, unsent) { action ->
         when (action) {
             is MailListAction.ChooseFolder -> viewModel.choose(action.folder)
             is MailListAction.ChooseTab -> viewModel.choose(action.tab)
             is MailListAction.Show -> viewModel.show(action.position)
-            is MailListAction.Open, is MailListAction.OpenDraft, MailListAction.Compose -> go(action)
-            is MailListAction.OpenUnsent -> {
-                session.forget(action.message.draft)
-                go(action)
-            }
+            is MailListAction.Go -> go(action)
             is MailListAction.Archive -> viewModel.archive(action.thread, action.folder)
             MailListAction.CheckNow -> {
                 viewModel.showChecking()
@@ -109,7 +104,7 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                 item("heading") { MailboxHeading(folder, link) { choosesMailbox = true } }
                 item("sync") { SyncNotice(link) { onAction(MailListAction.SignInAgain) } }
                 items(unsent, { "unsent ${it.draft}" }) {
-                    StandingNotice(stringResource(R.string.not_sent, it.reason), stringResource(R.string.open_unsent)) { onAction(MailListAction.OpenUnsent(it)) }
+                    StandingNotice(stringResource(R.string.not_sent, it.reason), stringResource(R.string.open_unsent)) { onAction(MailListAction.OpenDraft(it.draft)) }
                 }
                 if (folder.role == FolderRole.INBOX && state.tabs.size > 1) {
                     stickyHeader("tabs") {
@@ -127,7 +122,7 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                     item("drafts here") { DayHeading(stringResource(R.string.only_on_this_phone)) }
                     itemsIndexed(state.draftsHere, { _, draft -> "draft ${draft.id}" }) { position, draft ->
                         Box(Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-                            ThreadRow(draft.row, ListItemDefaults.segmentedShapes(position, state.draftsHere.size), null) { onAction(MailListAction.OpenDraft(draft.id)) }
+                            ThreadRow(draft, ListItemDefaults.segmentedShapes(position, state.draftsHere.size), null) { onAction(MailListAction.OpenDraft(draft.id)) }
                         }
                     }
                 }
@@ -158,9 +153,6 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
         }
     }
 }
-
-private val DraftSummary.row
-    get() = ThreadSummary(id, person, subject.ifEmpty { null }, saved, snippet, encrypted, messages = 1uL, unread = false, starred = false)
 
 private val Line.key: Any
     get() = when (this) {

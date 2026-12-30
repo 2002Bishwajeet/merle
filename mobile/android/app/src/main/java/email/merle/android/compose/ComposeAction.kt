@@ -11,8 +11,11 @@ sealed interface ComposeAction {
 
     data class Remove(val person: Person, val from: Recipients) : ComposeAction
 
-    /** The cursor left the field, or went on in it after Return. */
+    /** The cursor left the field. */
     data class Leave(val field: Recipients) : ComposeAction
+
+    /** Return was pressed on what is typed in the field. */
+    data class Enter(val field: Recipients) : ComposeAction
 
     data class Attach(val files: List<PickedFile>) : ComposeAction
 
@@ -29,6 +32,4 @@ sealed interface ComposeAction {
     data object Discard : ComposeAction
 
     data class Tell(val problem: Words) : ComposeAction
-
-    data object Told : ComposeAction
 }

@@ -1,8 +1,9 @@
 package email.merle.android.data
 
+import email.merle.android.R
 import email.merle.core.AnswerKind
-import email.merle.core.DraftFile
 import email.merle.core.MailAccount
+import email.merle.core.MailException
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
 import email.merle.core.Servers
@@ -11,7 +12,6 @@ import email.merle.core.SyncWatcher
 import email.merle.core.Syncing
 import email.merle.core.Writing
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -19,9 +19,14 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,6 +56,16 @@ open class MailRepository(
 
     /** What went wrong while nobody was asking, as a change the server didn't take. It waits for a screen to tell it. */
     val told: Flow<Words> = problems.receiveAsFlow()
+
+    private val handedOver = MutableStateFlow(emptySet<ULong>())
+
+    /** The messages handed over to be sent, until they went out or came back. */
+    val sending: StateFlow<Set<ULong>> = handedOver.asStateFlow()
+
+    private val cameBack = MutableStateFlow(emptyList<Unsent>())
+
+    /** The messages that weren't sent, until they are opened. */
+    val unsent: StateFlow<List<Unsent>> = cameBack.asStateFlow()
 
     suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
 
@@ -93,6 +108,11 @@ open class MailRepository(
             read { running = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
                 if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep || one is SyncNews.Sent || one is SyncNews.NotSent) changes.tryEmit(Unit)
+                if (one is SyncNews.Sent) forget(one.draft)
+                if (one is SyncNews.NotSent) {
+                    forget(one.draft)
+                    cameBack.update { it + Unsent(one.draft, one.words) }
+                }
                 hear(one)
             }
         } finally {
@@ -122,17 +142,43 @@ open class MailRepository(
         store.answer(message, kind, password)
     }
 
-    /** Attaches a copy of [picked] to the message being written. */
-    suspend fun attach(writing: Writing, picked: PickedFile): DraftFile = read {
-        val name = picked.name
-        val copy = File(directory, "$ATTACHING${UUID.randomUUID()}")
+    /** Goes on with the message being written that has this [id]. */
+    suspend fun openDraft(id: ULong): Writing = read { store ->
         try {
-            picked.copyTo(copy)
-            writing.attach(name, copy.path)
-        } catch (error: IOException) {
-            throw Unreadable(name, error)
-        } finally {
-            copy.delete()
+            store.openDraft(id)
+        } catch (gone: MailException.Gone) {
+            forget(id)
+            throw gone
+        }
+    }
+
+    /** Hands the message being written over to be sent. */
+    suspend fun send(writing: Writing) = change {
+        val id = writing.draft().id
+        writing.send()
+        handedOver.update { it + id }
+        // Before the sync hears of it: its "Sent" comes after this.
+        tell(Words.Own(R.string.sending))
+    }
+
+    /** Forgets how the sending of [draft] went, and gives why it came back if it did. */
+    fun forget(draft: ULong): String? {
+        handedOver.update { it - draft }
+        return cameBack.getAndUpdate { all -> all.filter { it.draft != draft } }.find { it.draft == draft }?.reason
+    }
+
+    /** Attaches a copy of [picked] to the message being written. */
+    suspend fun attach(writing: Writing, picked: PickedFile) {
+        read {
+            val copy = File(directory, "$ATTACHING${UUID.randomUUID()}")
+            val name = runCatching { picked.name }
+            try {
+                name.mapCatching { picked.copyTo(copy) }.onFailure { copy.delete() }
+                // Where there is no copy, the Rust side says that the file can't be read.
+                writing.attach(name.getOrDefault("the file"), copy.path)
+            } finally {
+                copy.delete()
+            }
         }
     }
 
@@ -155,6 +201,3 @@ private class Feed(private val news: Channel<SyncNews>) : SyncWatcher {
         this.news.trySend(news)
     }
 }
-
-/** A picked file that the app it is in didn't hand over. */
-class Unreadable(val name: String, cause: Exception) : Exception(cause)

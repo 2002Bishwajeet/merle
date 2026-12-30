@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import email.merle.android.R
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Unsent
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
@@ -35,6 +36,9 @@ private const val CHECKING_SHOWS = 600L
 class MailListViewModel(private val mail: MailRepository, private val account: MailAccount, private val saved: SavedStateHandle) : ViewModel() {
     private val _uiState = MutableStateFlow(MailListUiState(account))
     val uiState: StateFlow<MailListUiState> = _uiState.asStateFlow()
+
+    /** The messages that came back, to say so above the list. */
+    val unsent: StateFlow<List<Unsent>> = mail.unsent
 
     private val refreshing = Mutex()
     private val loading = mutableSetOf<ULong>()
