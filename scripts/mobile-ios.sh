@@ -10,6 +10,7 @@ xcrun simctl list devices available | grep -q '^ *Merle (' || xcrun simctl creat
 mobile/build-ios.sh
 result=mobile/ios/build/tests.xcresult
 rm -rf "$result"
+mkdir -p mobile/ios/build
 mobile/fake-mail-server.py >mobile/ios/build/fake-mail-server.log &
 trap 'kill %1' EXIT
 xcodebuild test -quiet -project mobile/ios/Merle.xcodeproj -scheme Merle \
