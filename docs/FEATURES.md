@@ -32,7 +32,7 @@ Format: **Feature** — what it does — key files and types — main tests — 
 
 - **Encrypted store** — one SQLCipher database per profile, key in the keyring, migrations — `crates/store/src/lib.rs` `Store`, `crates/store/src/key.rs` `KeyringKey` — `crates/store/tests/store.rs`, `crates/store/src/lib.rs` tests
 - **Secrets without a keyring** — a server's store key, passwords and refresh tokens sealed under a root key that systemd decrypts with the TPM2; the backend is chosen at startup — `crates/store/src/key.rs` `Backend` `open_profile`, `crates/store/src/sealed.rs` `RootKey` `KeyFile` `Sealed` — `crates/store/src/sealed/tests.rs`
-- **Threading** — groups messages by In-Reply-To/References, then by subject — `crates/store/src/thread.rs`, `crates/store/src/messages.rs` `thread` — `crates/store/tests/threading.rs`
+- **Threading** — groups messages by In-Reply-To/References, then a reply that names nothing stored by subject with the message before it, the same in every order of arrival — `crates/store/src/thread.rs`, `crates/store/src/messages.rs` `thread` — `crates/store/tests/threading.rs`
 - **Kept parts** — attachment parts cached with an LRU limit — `crates/store/src/parts.rs` — `parts.rs` unit tests
 
 ## Mailbox list & threads
