@@ -606,7 +606,7 @@ async fn perf_inbox_mail_arrives_within_5_s_during_a_10000_message_first_sync() 
     if !fresh_fixture() {
         return;
     }
-    fixture::Imap::login(&BOB).append_all("INBOX", (0..HISTORY).map(message));
+    multiappend(&BOB, (0..HISTORY).map(message));
     let mut store = open().store;
     let mut backfilled = 0;
     let mut waited = Duration::MAX;
@@ -638,7 +638,7 @@ async fn syncing_2000_messages_grows_peak_rss_by_less_than_50_mb() {
     if !fresh_fixture() {
         return;
     }
-    fixture::Imap::login(&BOB).append_all("INBOX", (0..2000).map(message));
+    multiappend(&BOB, (0..2000).map(message));
     let mut store = open().store;
     let mut imap = login(BOB).await.unwrap();
 

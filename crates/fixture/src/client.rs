@@ -78,29 +78,10 @@ impl Imap {
         imap
     }
 
-    /// Appends `messages` to `mailbox` in one MULTIAPPEND (RFC 3502) with LITERAL+ (RFC 7888) literals: the
-    /// fixture refuses thousands of separate APPENDs a minute. Panics if the server refuses it.
-    pub fn append_all(&mut self, mailbox: &str, messages: impl IntoIterator<Item = Vec<u8>>) {
-        let tag = self.next_tag();
-        let mut command = format!("{tag}APPEND \"{mailbox}\"").into_bytes();
-        for message in messages {
-            command.extend(format!(" {{{}+}}\r\n", message.len()).as_bytes());
-            command.extend(message);
-        }
-        command.extend(b"\r\n");
-        self.conn.write(&command).expect("send APPEND");
-        let reply = self.reply(&tag).expect("reply to APPEND");
-        assert!(reply.status.starts_with("OK"), "APPEND: {}", reply.status);
-    }
-
-    fn next_tag(&mut self) -> String {
-        self.tag += 1;
-        format!("a{} ", self.tag)
-    }
-
     /// Runs `command`, sending `literal` after the server's continuation (RFC 9051 §4.3).
     pub fn run(&mut self, command: &str, literal: Option<&[u8]>) -> io::Result<Reply> {
-        let tag = self.next_tag();
+        self.tag += 1;
+        let tag = format!("a{} ", self.tag);
         self.conn.send(&format!("{tag}{command}"))?;
         if let Some(literal) = literal {
             let continuation = self.conn.line()?;
@@ -112,14 +93,10 @@ impl Imap {
             }
             self.conn.write(&[literal, b"\r\n"].concat())?;
         }
-        self.reply(&tag)
-    }
-
-    fn reply(&mut self, tag: &str) -> io::Result<Reply> {
         let mut untagged = Vec::new();
         loop {
             let mut line = self.conn.line()?;
-            if let Some(status) = line.strip_prefix(tag) {
+            if let Some(status) = line.strip_prefix(&tag) {
                 return Ok(Reply {
                     untagged,
                     status: status.to_owned(),
