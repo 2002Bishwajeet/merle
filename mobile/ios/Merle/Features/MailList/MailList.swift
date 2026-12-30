@@ -81,7 +81,7 @@ final class MailList {
             let folder = folders.first { $0.id == shown } ?? folders.first { $0.role == .inbox } ?? folders.first
             let tab = tabs.first { $0.id == chosen } ?? tabs.first
             guard let folder else { return }
-            let lines = try await mail.lines(of: folder, tab: folder.role == .inbox ? tab : nil)
+            let lines = try await mail.lines(of: folder, tab: tab)
             let found = try await mail.threads(held, in: folder)
             // Another mailbox was chosen meanwhile, which reads its own.
             guard shown == self.folder?.id, chosen == self.tab?.id else { return }

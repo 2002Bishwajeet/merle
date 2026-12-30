@@ -1,9 +1,5 @@
 package email.merle.android.navigation
 
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -29,8 +25,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
 import email.merle.android.R
 import email.merle.android.data.MailRepository
+import email.merle.android.design.enter
+import email.merle.android.design.exit
 import email.merle.android.list.MailListScreen
 import email.merle.android.list.MailListViewModel
 import email.merle.android.reader.ReaderScreen
@@ -52,10 +51,10 @@ fun MerleNavHost(
         NavHost(
             nav,
             MailListRoute,
-            enterTransition = { slideInHorizontally(motion.defaultSpatialSpec()) { it / 8 } + fadeIn(motion.defaultEffectsSpec()) },
-            exitTransition = { slideOutHorizontally(motion.defaultSpatialSpec()) { -it / 8 } + fadeOut(motion.fastEffectsSpec()) },
-            popEnterTransition = { slideInHorizontally(motion.defaultSpatialSpec()) { -it / 8 } + fadeIn(motion.defaultEffectsSpec()) },
-            popExitTransition = { slideOutHorizontally(motion.defaultSpatialSpec()) { it / 8 } + fadeOut(motion.fastEffectsSpec()) },
+            enterTransition = { motion.enter(1) },
+            exitTransition = { motion.exit(1) },
+            popEnterTransition = { motion.enter(-1) },
+            popExitTransition = { motion.exit(-1) },
         ) {
             composable<MailListRoute> {
                 MailListScreen(list, session) { thread, folder ->
@@ -65,7 +64,9 @@ fun MerleNavHost(
             composable<ReaderRoute> { entry ->
                 val current by nav.currentBackStackEntryAsState()
                 val isLeft = current != null && current?.id != entry.id
-                ReaderScreen(viewModel { ReaderViewModel(mail, createSavedStateHandle()) }, list, isLeft) { nav.popBackStack<MailListRoute>(inclusive = false) }
+                val route = entry.toRoute<ReaderRoute>()
+                val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong()) }
+                ReaderScreen(reader, list, isLeft) { nav.popBackStack<MailListRoute>(inclusive = false) }
             }
         }
         Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))

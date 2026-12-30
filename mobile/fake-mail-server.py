@@ -33,7 +33,6 @@ SELECTED = (
 )
 ADA = '(("Ada Lovelace" NIL "ada" "example.org"))'
 ITEMS = {
-    "UID": "1",
     "FLAGS": "()",
     "INTERNALDATE": '"29-Dec-2026 09:00:00 +0000"',
     "RFC822.SIZE": str(len(HEAD + TEXT)),
@@ -55,7 +54,7 @@ def section(name: str, start: int | None, length: int | None) -> str:
 def fetched(wanted: str) -> str:
     answers = ["UID 1"]
     for name, start, length, item in re.findall(r"BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?|([A-Z0-9.]+)", wanted):
-        if item in ITEMS and item != "UID":
+        if item in ITEMS:
             answers.append(f"{item} {ITEMS[item]}")
         elif not item:
             answers.append(section(name, int(start) if start else None, int(length) if length else None))

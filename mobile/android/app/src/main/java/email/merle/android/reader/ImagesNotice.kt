@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.color
 import email.merle.core.RemoteImages
 
 /** Why an email's images aren't shown, and how to show them where that is allowed. */

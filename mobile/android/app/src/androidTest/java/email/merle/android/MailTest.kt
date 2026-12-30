@@ -23,7 +23,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,7 +38,7 @@ class MailTest {
     private val mail: MailRepository by lazy { place.open(samples = 200u) }
 
     private suspend fun list(saved: SavedStateHandle = SavedStateHandle()) =
-        MailListViewModel(mail, mail.read { it.accounts().single() }, saved).also { list -> list.uiState.until { it.lines.isNotEmpty() } }
+        mail.list(saved).also { list -> list.uiState.until { it.lines.isNotEmpty() } }
 
     private fun MailListUiState.folder(role: FolderRole): Folder = folders.first { it.role == role }
 
@@ -99,24 +98,24 @@ class MailTest {
         assertEquals(Body.NotDownloaded, state.newest?.body)
         reader.fetchAgain(before.id)
         // The sample mail came without a password.
-        assertEquals(Words.Own(R.string.password_gone, Words.Said("bea@example.org")), reader.uiState.until { it.failure != null && it.fetching.isEmpty() }.failure)
+        assertEquals(Words.Said("This phone no longer has the password of bea@example.org."), reader.uiState.until { it.failure != null && it.fetching.isEmpty() }.failure)
         assertTrue(mail.read { it.conversation(inbox, jonas) }.messages.last().unread)
     }
 
     @Test
     fun aTextThatArrivesAfterTheReaderWasLeftIsNotRead() = onMain {
-        val (asked, arrives) = CompletableDeferred<Unit>() to CompletableDeferred<Boolean>()
+        val (asked, arrives) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
         // Its text comes with the download, which ends when the test says so.
         val slow = object : MailRepository(place.directory, place.passwords, { KEY }, { it.addSampleMail(200u) }) {
             override suspend fun openMessage(id: ULong, loadImages: Boolean) =
                 super.openMessage(id, loadImages).let { if (arrives.isCompleted) it else it.copy(body = Body.NotDownloaded) }
 
-            override suspend fun download(message: ULong, account: ULong): Boolean {
+            override suspend fun download(message: ULong, account: ULong) {
                 asked.complete(Unit)
-                return withContext(NonCancellable) { arrives.await() }
+                withContext(NonCancellable) { arrives.await() }
             }
         }
-        val inbox = slow.read { store -> store.folders().first { it.role == FolderRole.INBOX }.id }
+        val inbox = slow.inbox()
         val ines = slow.read { store ->
             store.threads(inbox, store.conversations(inbox, null).take(PAGE).map(Listed::id)).first { it.person.name.startsWith("Inès") }.id
         }
@@ -127,20 +126,20 @@ class MailTest {
         asked.await()
         assertTrue(reader.uiState.value.fetching.isNotEmpty())
         reader.leave()
-        arrives.complete(true)
+        arrives.complete(Unit)
         reader.uiState.until { it.fetching.isEmpty() }
         delay(500)
         assertTrue(isUnread())
 
         // One that stays open is read once its text is here.
         ReaderViewModel(slow, inbox, ines).uiState.until { it.newest?.body is Body.Text }
-        withTimeout(5_000) { while (isUnread()) delay(50) }
+        eventually { !isUnread() }
     }
 
     @Test
     fun everyRowHeldIsStillThereAfterARefresh() = onMain {
         val mail = place.open(samples = 1_000u)
-        val list = MailListViewModel(mail, mail.read { it.accounts().single() }, SavedStateHandle())
+        val list = mail.list()
         list.uiState.until { it.lines.size > 500 }
         var held = 0
         for (position in 0..500 step PAGE) {

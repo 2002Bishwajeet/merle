@@ -48,7 +48,7 @@ struct SessionTests {
         let session = try await signedIn()
         session.hear(.inbox(stored: 200, total: 5_040))
         #expect(session.link == .gettingMail(stored: 200, total: 5_040))
-        session.hear(.inbox(stored: 5_040, total: 5_040))
+        session.hear(.inStep)
         #expect(session.link == .inStep)
         session.hear(.problem(words: "put back"))
         #expect(session.link == .inStep)
@@ -59,9 +59,9 @@ struct SessionTests {
         #expect(list.toast?.text == "put back")
         session.hear(.waiting(reason: "no network"))
         #expect(session.link == .waiting("no network"))
-        session.hear(.ended(reason: "refused", signIn: true))
+        session.hear(.refused(reason: "refused"))
         #expect(session.link == .refused("refused"))
-        session.hear(.ended(reason: "broken", signIn: false))
+        session.hear(.ended(reason: "broken"))
         #expect(session.link == .ended("broken"))
     }
 

@@ -3,7 +3,6 @@ package email.merle.android
 import android.net.Uri
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.list.KEPT
 import email.merle.android.list.Line
 import email.merle.android.list.MailListUiState
@@ -28,20 +27,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
-import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StoreTest {
-    private val directory = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "store-test")
-    private val database = File(directory, "mail.db").path
-
-    @Before
-    fun startEmpty() {
-        directory.deleteRecursively()
-        directory.mkdirs()
-    }
+    @get:Rule val place = TestMail()
+    private val database = File(place.directory, "mail.db").path
 
     @Test
     fun anEncryptedEmailOpensChecked() = withSampleMail { store ->
@@ -87,14 +80,14 @@ class StoreTest {
 
     private fun row(id: ULong) = ThreadSummary(id, Person("Ada", "ada@example.org", "A", 0u), null, null, "", false, 1uL, false, false)
 
-    private fun withSampleMail(test: (MailStore) -> Unit) = MailStore.open(database, ByteArray(32) { 0x11 }).use { store ->
+    private fun withSampleMail(test: (MailStore) -> Unit) = MailStore.open(database, KEY).use { store ->
         store.addSampleMail(200u)
         test(store)
     }
 
     @Test
     fun anotherKeyDoesNotOpenTheStore() {
-        MailStore.open(database, ByteArray(32) { 0x11 }).close()
+        MailStore.open(database, KEY).close()
         val refused = assertThrows(MailException.WrongKey::class.java) { MailStore.open(database, ByteArray(32) { 0x22 }) }
         assertEquals("The key on this phone doesn't open this mail store.", refused.message)
     }

@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import email.merle.android.design.color
 import email.merle.android.protection.ProtectionPage
 import email.merle.android.protection.ProtectionSheet
 import email.merle.core.Body

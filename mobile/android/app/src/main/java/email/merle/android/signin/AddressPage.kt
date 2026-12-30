@@ -29,6 +29,7 @@ fun AddressPage(state: SignInUiState, fields: SignInFields, onAction: (SignInAct
         title = stringResource(R.string.address_title),
         line = stringResource(R.string.address_line),
         back = { onAction(SignInAction.Back) },
+        canGoBack = state.canGoBack,
         picture = R.drawable.art_address,
         pictureHeight = height,
     ) {

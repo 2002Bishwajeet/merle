@@ -50,10 +50,9 @@ class SecretsTest {
         passwords.save(1u, "sécond")
         assertEquals("sécond", Passwords(place.directory, "test-password-key").load(1u))
         assertFalse(File(place.directory, "password-1").readBytes().decodeToString().contains("cond"))
-        passwords.remove(1u)
-        assertNull(passwords.load(1u))
         assertEquals("other", passwords.load(2u))
         passwords.removeAll()
+        assertNull(passwords.load(1u))
         assertNull(passwords.load(2u))
     }
 

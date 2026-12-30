@@ -21,12 +21,10 @@
     <string name="continue_on">Continue</string>
     <string name="looking_up">Looking up your provider</string>
     <string name="app_password_note">You sign in with an app password, which you make at your provider.</string>
-    <string name="microsoft_later">Microsoft wants its own sign-in page, which Merle can\'t open on a phone yet.</string>
     <string name="sign_in_to">Sign in to %1$s</string>
     <string name="found_servers">Found your servers</string>
     <string name="change">Change</string>
     <string name="app_password">App password</string>
-    <string name="enter_password">Enter the app password.</string>
     <string name="show_password">Show password</string>
     <string name="hide_password">Hide password</string>
     <string name="make_password">Make one in your provider\'s security settings. Merle keeps it in Android\'s keystore.</string>
@@ -34,7 +32,6 @@
     <string name="sign_in">Sign in</string>
     <string name="signing_in">Signing in</string>
     <string name="servers_title">Servers and password</string>
-    <string name="no_servers_found">Merle found no settings for %1$s. Your provider\'s help pages list them.</string>
     <string name="incoming">Incoming, IMAP</string>
     <string name="outgoing">Outgoing, SMTP</string>
     <string name="port">Port</string>
@@ -46,7 +43,6 @@
     <string name="open_inbox">Open inbox</string>
     <string name="sign_in_again">Sign in again</string>
     <string name="unexpected">Something went wrong on this phone (%1$s).</string>
-    <string name="password_gone">This phone no longer has the password of %1$s.</string>
 
     <!-- The list -->
     <string name="loading">Loading</string>

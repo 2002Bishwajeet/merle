@@ -65,7 +65,7 @@ final class Session {
 
     func signInAgain(password: String) async throws {
         guard let list else { return }
-        try await list.mail.signIn(again: list.account, password: password)
+        try await list.mail.signIn(again: list.account.id, password: password)
         restart()
     }
 
@@ -93,8 +93,9 @@ final class Session {
             guard isOnScreen, !Task.isCancelled, let list else { return }
             link = .connecting
             do {
-                let found = try await list.mail.sync(list.account.id, hear: hear)
-                if !found { link = .refused(String(localized: "This phone no longer has the password of \(list.account.person.email).")) }
+                try await list.mail.sync(list.account.id, hear: hear)
+            } catch MailError.NoPassword(let words) {
+                link = .refused(words)
             } catch {
                 link = .ended(error.words)
             }
@@ -104,7 +105,7 @@ final class Session {
     func hear(_ news: SyncNews) {
         switch news {
         case .inbox(let stored, let total):
-            link = stored < total ? .gettingMail(stored: stored, total: total) : .inStep
+            link = .gettingMail(stored: stored, total: total)
             readAgain()
         case .changed: readAgain()
         case .inStep:
@@ -112,7 +113,8 @@ final class Session {
             readAgain()
         case .problem(let words): list?.toast = Toast(text: words)
         case .waiting(let reason): link = .waiting(reason)
-        case .ended(let reason, let signIn): link = signIn ? .refused(reason) : .ended(reason)
+        case .refused(let reason): link = .refused(reason)
+        case .ended(let reason): link = .ended(reason)
         }
     }
 

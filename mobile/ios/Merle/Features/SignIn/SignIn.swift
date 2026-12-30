@@ -23,13 +23,13 @@ final class SignIn {
     private(set) var isBusy = false
     private(set) var failure: Failure?
 
-    private let find: @Sendable (String) async throws -> FoundServers?
+    private let find: @Sendable (String) async throws -> FoundServers
     private let enter: (_ email: String, _ password: String, Servers) async throws -> Void
     private let signedIn: () async throws -> Void
 
     init(
         mail: Mail,
-        find: @escaping @Sendable (String) async throws -> FoundServers? = { email in
+        find: @escaping @Sendable (String) async throws -> FoundServers = { email in
             try await blocking { try findServers(email: email) }
         },
         enter: ((_ email: String, _ password: String, Servers) async throws -> Void)? = nil,
@@ -49,15 +49,11 @@ final class SignIn {
             let email = try checkEmail(typed: typed)
             let found = try await find(email)
             guard path.last == .address else { return }
-            if found?.browser == .microsoft {
-                failure = Failure(field: .email, words: String(localized: "Microsoft wants its own sign-in page, which Merle can't open on a phone yet."))
-                return
-            }
             if email != self.email { password = "" }
             self.email = email
             self.found = found
-            form = serverForm(email: email, servers: found?.servers)
-            path.append(found == nil || found?.warning != nil ? .servers : .password)
+            form = serverForm(email: email, servers: found.servers)
+            path.append(found.warning != nil ? .servers : .password)
         }
     }
 
@@ -96,7 +92,7 @@ final class SignIn {
 
     private static func field(of error: Error) -> Field? {
         switch error {
-        case FormError.Email: .email
+        case FormError.Email, MailError.NeedsBrowser: .email
         case FormError.Password, MailError.SignInRefused: .password
         case FormError.ImapHost: .imapHost
         case FormError.ImapPort: .imapPort

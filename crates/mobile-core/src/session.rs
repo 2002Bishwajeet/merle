@@ -8,25 +8,26 @@ use mail_service::{Report, Status, Worker, runtime};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::sync::{explain, login, trusted};
+use crate::sync::{explain, trusted};
 use crate::{MailError, MailStore};
 
 /// What a running sync has to say.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum SyncNews {
-    /// The Inbox now holds `stored` of the `total` messages the server has there, newest first.
+    /// The Inbox holds `stored` of the `total` messages the server has there, newest first, and more are coming.
     Inbox { stored: u64, total: u64 },
     /// The mail on the phone changed: a list on screen reads it again.
     Changed,
-    /// Everything the server has is here, and new mail comes as it arrives.
+    /// The whole Inbox is here, and new mail comes as it arrives.
     InStep,
     /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
     Problem { words: String },
     /// The server can't be reached or trusted. The sync tries again by itself.
     Waiting { reason: String },
-    /// The sync ended by itself, and stays so until it is started again; `sign_in` when the server refused the
-    /// password.
-    Ended { reason: String, sign_in: bool },
+    /// The server refused the password, which ended the sync.
+    Refused { reason: String },
+    /// The sync ended by itself, and stays so until it is started again.
+    Ended { reason: String },
 }
 
 /// Hears a sync out, on a thread of the sync's own: it hands the news on and returns at once.
@@ -44,19 +45,20 @@ pub struct Syncing {
 #[uniffi::export]
 impl MailStore {
     /// Keeps `account` in step with its server until the answer is stopped: what was done on the phone goes
-    /// there, and mail comes here. Returns at once; `watcher` hears how it goes.
+    /// there, and mail comes here. Returns at once; `watcher` hears how it goes. `password`
+    /// is what the app has kept, if it still does.
     pub fn start_sync(
         &self,
         account: u64,
-        password: &str,
+        password: Option<String>,
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
-        let account = self.account(AccountId(account))?;
+        let (account, login) = self.login(AccountId(account), password)?;
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();
         let worker = Worker::start(
             &runtime,
-            login(&account, password),
+            login,
             trusted(&account.smtp.host).1,
             self.place.clone(),
             sender,
@@ -127,9 +129,12 @@ fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
                 stored,
                 total,
             },
-        ) if mailbox.eq_ignore_ascii_case("INBOX") => SyncNews::Inbox {
-            stored: count(stored),
-            total: count(total),
+        ) if mailbox.eq_ignore_ascii_case("INBOX") => match stored < total {
+            true => SyncNews::Inbox {
+                stored: count(stored),
+                total: count(total),
+            },
+            false => SyncNews::InStep,
         },
         Report::Sync(_, SyncEvent::Progress { .. } | SyncEvent::HistoryProgress { .. })
         | Report::Inbox(_)
@@ -153,16 +158,14 @@ fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
         Report::Sync(_, SyncEvent::Retrying { error, .. }) => SyncNews::Waiting {
             reason: explain(&error, host, port).to_string(),
         },
-        Report::Stopped(_, Status::LoginRefused) => SyncNews::Ended {
+        Report::Stopped(_, Status::LoginRefused) => SyncNews::Refused {
             reason: MailError::SignInRefused {
                 host: host.to_owned(),
             }
             .to_string(),
-            sign_in: true,
         },
         Report::Stopped(_, Status::Stopped(why)) => SyncNews::Ended {
             reason: why.to_string(),
-            sign_in: false,
         },
         _ => return None,
     })
@@ -184,22 +187,23 @@ mod tests {
 
     #[test]
     fn only_the_inbox_counts_towards_the_first_sync() {
-        let history = |mailbox: &str| {
+        let history = |mailbox: &str, stored| {
             let mailbox = mailbox.to_owned();
             heard(SyncEvent::HistoryProgress {
                 mailbox,
-                stored: 200,
+                stored,
                 total: 5040,
             })
         };
         assert_eq!(
-            history("Inbox"),
+            history("Inbox", 200),
             Some(SyncNews::Inbox {
                 stored: 200,
                 total: 5040
             })
         );
-        assert_eq!(history("Archive"), Some(SyncNews::Changed));
+        assert_eq!(history("INBOX", 5040), Some(SyncNews::InStep));
+        assert_eq!(history("Archive", 5040), Some(SyncNews::Changed));
         // One new email while older ones still come doesn't make the Inbox complete.
         let arrived = SyncEvent::Progress {
             mailbox: "INBOX".to_owned(),
@@ -240,9 +244,6 @@ mod tests {
             "imap.example.org",
             993,
         );
-        assert!(
-            matches!(refused, Some(SyncNews::Ended { sign_in: true, .. })),
-            "{refused:?}"
-        );
+        assert!(matches!(refused, Some(SyncNews::Refused { .. })), "{refused:?}");
     }
 }

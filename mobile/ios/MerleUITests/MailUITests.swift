@@ -9,7 +9,7 @@ final class MailUITests: XCTestCase {
         let row = row(from: "Inès", in: app)
         XCTAssert(row.label.hasPrefix("Unread"))
         row.tap()
-        XCTAssert(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'The street door code'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(app.text(containing: "The street door code").waitForExistence(timeout: 10))
         XCTAssert(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Signed by ines@example.org'")).firstMatch.exists)
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssert(row.waitForExistence(timeout: 5))
@@ -35,7 +35,7 @@ final class MailUITests: XCTestCase {
     }
 
     private func row(from name: String, in app: XCUIApplication) -> XCUIElement {
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        let row = app.row(from: name)
         XCTAssert(row.waitForExistence(timeout: 15), "no email from \(name)")
         return row
     }

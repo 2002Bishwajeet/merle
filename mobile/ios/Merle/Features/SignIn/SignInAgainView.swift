@@ -20,14 +20,11 @@ struct SignInAgainView: View {
 
     private func enter() {
         guard !isBusy else { return }
-        guard !password.isEmpty else {
-            failure = String(localized: "Enter the app password.")
-            return
-        }
         isBusy = true
         failure = nil
         Task {
             do {
+                try checkPassword(password: password)
                 try await session.signInAgain(password: password)
                 dismiss()
             } catch {

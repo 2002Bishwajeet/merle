@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -28,14 +29,15 @@ import email.merle.android.design.MerleTheme
 import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListContent
 import email.merle.android.list.MailListUiState
-import email.merle.android.list.MailListViewModel
 import email.merle.android.reader.ReaderScreen
 import email.merle.android.reader.ReaderViewModel
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.android.signin.SignInScreen
 import email.merle.android.signin.SignInViewModel
+import email.merle.android.signin.typed
 import email.merle.core.FolderRole
+import email.merle.core.FoundServers
 import email.merle.core.Listed
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
@@ -50,6 +52,7 @@ import org.junit.runner.RunWith
 private const val SLOW = 30_000L
 
 /** The app as it is used, from the first screen to the last. */
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class MerleAppTest {
     private val place = TestMail()
@@ -61,13 +64,12 @@ class MerleAppTest {
 
     private fun pressBack() = app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
 
-    private fun waitFor(matcher: SemanticsMatcher) =
-        app.waitUntil(SLOW) { app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty() }
+    private fun waitFor(matcher: SemanticsMatcher) = app.waitUntilAtLeastOneExists(matcher, SLOW)
 
     @Test
     fun signingInGoesAsFarAsTheServerThatCannotBeReached() {
         val mail = place.open()
-        val signIn = SignInViewModel(mail, SavedStateHandle(), { null }) { error("signed in") }
+        val signIn = SignInViewModel(mail, SavedStateHandle(), { FoundServers(null, null, false) }) { error("signed in") }
         val session = SessionViewModel(mail)
         app.setContent { MerleTheme { SignInScreen(mail, session, signIn) } }
 
@@ -88,7 +90,7 @@ class MerleAppTest {
 
         waitFor(hasText("127.0.0.1", substring = true) and !hasSetTextAction())
         app.onNode(hasText("127.0.0.1", substring = true) and !hasSetTextAction()).performScrollTo().assertIsDisplayed()
-        assertEquals("secret", signIn.fields.password.text.toString())
+        assertEquals("secret", signIn.fields.password.typed)
     }
 
     @Test
@@ -110,14 +112,9 @@ class MerleAppTest {
     @Test
     fun theReaderFilesItsConversationInItsOwnFolder() {
         val mail = place.open(samples = 200u)
-        val (inbox, thread) = runBlocking {
-            mail.read { store ->
-                val inbox = store.folders().first { it.role == FolderRole.INBOX }.id
-                inbox to store.conversations(inbox, null).first().id
-            }
-        }
-        val account = runBlocking { mail.read { it.accounts().single() } }
-        val list = MailListViewModel(mail, account, SavedStateHandle())
+        val inbox = runBlocking { mail.inbox() }
+        val thread = runBlocking { mail.read { it.conversations(inbox, null).first().id } }
+        val list = runBlocking { mail.list() }
         app.waitUntil(SLOW) { list.uiState.value.folder != null }
         app.runOnUiThread { list.choose(list.uiState.value.folders.first { it.role == FolderRole.SENT }) }
         val reader = ReaderViewModel(mail, inbox, thread)
@@ -132,10 +129,9 @@ class MerleAppTest {
     @Test
     fun aReaderThatIsLeftEndsWhatIsUnderWay() {
         val mail = place.open(samples = 200u)
-        val inbox = runBlocking { mail.read { store -> store.folders().first { it.role == FolderRole.INBOX }.id } }
-        val account = runBlocking { mail.read { it.accounts().single() } }
+        val inbox = runBlocking { mail.inbox() }
         val reader = ReaderViewModel(mail, inbox, runBlocking { mail.read { it.conversations(inbox, null).first().id } })
-        val list = MailListViewModel(mail, account, SavedStateHandle())
+        val list = runBlocking { mail.list() }
         var isLeft by mutableStateOf(false)
         app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft) {} } }
         assertTrue(app.runOnIdle { reader.viewModelScope.isActive })
@@ -160,7 +156,7 @@ class MerleAppTest {
         waitFor(row("Marek"))
         app.onNode(row("Marek")).performTouchInput { swipeLeft() }
         waitFor(hasText("Archived"))
-        app.waitUntil(SLOW) { app.onAllNodes(row("Marek")).fetchSemanticsNodes().isEmpty() }
+        app.waitUntilDoesNotExist(row("Marek"), SLOW)
         app.onNodeWithText("Undo").performClick()
         waitFor(row("Marek"))
     }

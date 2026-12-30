@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Mark
-import email.merle.android.design.color
 import email.merle.core.AttachedFile
 
 @Composable

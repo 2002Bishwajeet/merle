@@ -70,20 +70,20 @@ open class MailRepository(
         account
     }
 
-    /** Signs in to an account's own servers again, with a new password. */
-    suspend fun signInAgain(account: MailAccount, password: String) {
-        signIn(account.person.email, password, read { it.servers(account.id) })
+    /** Signs in to an account's own servers again, with a new password that is then kept. */
+    suspend fun signInAgain(account: ULong, password: String) = read { store ->
+        store.signInAgain(account, password)
+        passwords.save(account, password)
     }
 
     /**
-     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. False at once
-     * without a password to sign in with. One runs at a time: another waits until the last has stopped.
+     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. One runs at a
+     * time: another waits until the last has stopped.
      */
-    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit): Boolean = syncing.withLock {
-        val password = read { passwords.load(account) } ?: return false
+    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit) = syncing.withLock {
         val news = Channel<SyncNews>(Channel.UNLIMITED)
         try {
-            read { running = it.startSync(account, password, Feed(news)) }
+            read { running = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
                 if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep) changes.tryEmit(Unit)
                 hear(one)
@@ -94,7 +94,6 @@ open class MailRepository(
                 running = null
             }
         }
-        true
     }
 
     /** Checks every folder for new mail now. */
@@ -107,12 +106,8 @@ open class MailRepository(
 
     open suspend fun openMessage(id: ULong, loadImages: Boolean): OpenedMessage = read { it.openMessage(id, loadImages) }
 
-    /** Gets the text of an email that isn't here yet; false without a password to sign in with. */
-    open suspend fun download(message: ULong, account: ULong): Boolean = read { store ->
-        val password = passwords.load(account) ?: return@read false
-        store.download(message, password)
-        true
-    }
+    /** Gets the text of an email that isn't here yet. */
+    open suspend fun download(message: ULong, account: ULong) = read { it.download(message, passwords.load(account)) }
 
     private suspend fun opened(): MailStore = opening.withLock {
         store ?: run {

@@ -19,7 +19,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.FailureLine
-import email.merle.android.design.MainButton
 import email.merle.android.design.Mark
 import email.merle.android.design.isLargeText
 import email.merle.android.signin.SignInUiState.Field
@@ -31,11 +30,10 @@ fun ServersPage(state: SignInUiState, fields: SignInFields, onAction: (SignInAct
     title = stringResource(R.string.servers_title),
     line = state.email,
     back = { onAction(SignInAction.Back) },
-    canGoBack = !state.isBusy,
+    canGoBack = state.canGoBack,
 ) {
     val signIn = { onAction(SignInAction.SignIn) }
-    val notice = if (state.found == null) stringResource(R.string.no_servers_found, state.domain) else state.found.warning
-    notice?.let { Notice(it) }
+    state.found?.warning?.let { Notice(it) }
     state.words(null)?.let { FailureLine(it, Modifier.padding(top = 16.dp)) }
     Column(Modifier.padding(top = 16.dp), Arrangement.spacedBy(16.dp)) {
         AppPasswordField(fields.password, state.words(Field.PASSWORD))
@@ -49,12 +47,7 @@ fun ServersPage(state: SignInUiState, fields: SignInFields, onAction: (SignInAct
             submit = signIn,
         )
     }
-    MainButton(
-        stringResource(R.string.sign_in),
-        signIn,
-        Modifier.padding(top = 24.dp),
-        busy = if (state.isBusy) stringResource(R.string.signing_in) else null,
-    )
+    SignInButton(state.isBusy, signIn, Modifier.padding(top = 24.dp))
 }
 
 /** A server and its port, which goes below it where large text leaves no room beside it. */

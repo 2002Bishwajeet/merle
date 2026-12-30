@@ -16,19 +16,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.fromHtml
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.FailureLine
-import email.merle.android.design.MainButton
+import email.merle.android.design.linkStyles
 import email.merle.android.design.Mark
 import email.merle.android.design.extendedColors
 import email.merle.android.design.isLargeText
-import email.merle.core.BrowserSignIn
 
 @Composable
 fun PasswordPage(state: SignInUiState, fields: SignInFields, onAction: (SignInAction) -> Unit) = SignInCard(
@@ -36,26 +32,20 @@ fun PasswordPage(state: SignInUiState, fields: SignInFields, onAction: (SignInAc
     title = stringResource(R.string.sign_in_to, state.domain),
     line = state.email,
     back = { onAction(SignInAction.Back) },
-    canGoBack = !state.isBusy,
+    canGoBack = state.canGoBack,
     picture = R.drawable.art_sign_in,
 ) {
     FoundServersCard(fields, !state.isBusy) { onAction(SignInAction.ChangeServers) }
     AppPasswordField(fields.password, state.words(SignInUiState.Field.PASSWORD), Modifier.padding(top = 16.dp)) { onAction(SignInAction.SignIn) }
-    val link = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
-    val isGoogle = state.found?.browser == BrowserSignIn.GOOGLE
+    val isGoogle = state.found?.isGoogle == true
     Text(
-        AnnotatedString.fromHtml(stringResource(if (isGoogle) R.string.make_google_password else R.string.make_password), link),
+        AnnotatedString.fromHtml(stringResource(if (isGoogle) R.string.make_google_password else R.string.make_password), linkStyles),
         Modifier.padding(top = 8.dp),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     state.words(null)?.let { FailureLine(it, Modifier.padding(top = 16.dp)) }
-    MainButton(
-        stringResource(R.string.sign_in),
-        { onAction(SignInAction.SignIn) },
-        Modifier.padding(top = 16.dp),
-        busy = if (state.isBusy) stringResource(R.string.signing_in) else null,
-    )
+    SignInButton(state.isBusy, { onAction(SignInAction.SignIn) }, Modifier.padding(top = 16.dp))
 }
 
 /** Where the password goes, with a way to change it, which large text leaves no room for beside it. */

@@ -17,19 +17,13 @@ const SMTPS_PORT: u16 = 465;
 /// What was found for an address.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FoundServers {
-    pub servers: Servers,
-    /// Why someone on the network could have chosen these, to be agreed to before a password goes there.
+    /// `None` when they have to be typed.
+    pub servers: Option<Servers>,
+    /// What to tell before a password goes anywhere: that nothing was found, or that someone on the network could
+    /// have chosen these.
     pub warning: Option<String>,
-    /// Whose sign-in page these servers want.
-    pub browser: Option<BrowserSignIn>,
-}
-
-/// A provider that signs people in on a page of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum BrowserSignIn {
-    /// Takes an app password as well.
-    Google,
-    Microsoft,
+    /// Google's, which has a page of its own for making app passwords.
+    pub is_google: bool,
 }
 
 /// The servers as a form shows them and the user types them.
@@ -62,14 +56,13 @@ pub enum FormError {
 }
 
 /// Looks up the servers of `email`: its domain's own answer, then Thunderbird's list of providers. Only the
-/// domain is sent. `None` when they have to be typed. Takes up to ten seconds or so.
+/// domain is sent. Takes up to ten seconds or so.
 #[uniffi::export]
-pub fn find_servers(email: &str) -> Result<Option<FoundServers>, MailError> {
+pub fn find_servers(email: &str) -> Result<FoundServers, MailError> {
     let email = email.trim();
     match lookup(email, Arc::new(HttpNet::new())) {
-        Some(found) => Ok(Some(offered(found, email))),
         None if offline() => Err(MailError::Offline),
-        None => Ok(None),
+        found => offered(found, email),
     }
 }
 
@@ -88,6 +81,15 @@ pub fn check_email(typed: &str) -> Result<String, FormError> {
             Ok(email.to_owned())
         }
         _ => Err(FormError::Email),
+    }
+}
+
+/// Refuses an empty password before a server does.
+#[uniffi::export]
+pub fn check_password(password: &str) -> Result<(), FormError> {
+    match password {
+        "" => Err(FormError::Password),
+        _ => Ok(()),
     }
 }
 
@@ -124,9 +126,7 @@ pub fn check_form(
     form: &ServerForm,
     found: Option<Servers>,
 ) -> Result<Servers, FormError> {
-    if password.is_empty() {
-        return Err(FormError::Password);
-    }
+    check_password(password)?;
     let host = |typed: &str, error| match typed.trim() {
         host if host.is_empty() || host.contains(char::is_whitespace) => Err(error),
         host => Ok(host.to_owned()),
@@ -160,8 +160,20 @@ pub fn check_form(
     })
 }
 
-fn offered(found: Found, email: &str) -> FoundServers {
+fn offered(found: Option<Found>, email: &str) -> Result<FoundServers, MailError> {
     let domain = email.rsplit('@').next().unwrap_or_default();
+    let Some(found) = found else {
+        return Ok(FoundServers {
+            servers: None,
+            warning: Some(format!(
+                "Merle found no settings for {domain}. Your provider's help pages list them."
+            )),
+            is_google: false,
+        });
+    };
+    if found.oauth == Some(Provider::Microsoft) {
+        return Err(MailError::NeedsBrowser);
+    }
     let warning = match &found.source {
         _ if found.trusted() => None,
         Source::Mx(exchanger) => Some(format!(
@@ -173,13 +185,10 @@ fn offered(found: Found, email: &str) -> FoundServers {
              changed them, so check them with your provider."
         )),
     };
-    FoundServers {
+    Ok(FoundServers {
         warning,
-        browser: found.oauth.map(|provider| match provider {
-            Provider::Google => BrowserSignIn::Google,
-            Provider::Microsoft => BrowserSignIn::Microsoft,
-        }),
-        servers: Servers {
+        is_google: found.oauth == Some(Provider::Google),
+        servers: Some(Servers {
             imap_host: found.host,
             imap_port: if found.starttls { IMAPS_PORT } else { found.port },
             username: found.username,
@@ -187,8 +196,8 @@ fn offered(found: Found, email: &str) -> FoundServers {
             smtp_port: found.smtp.port,
             smtp_starttls: found.smtp.tls == TlsMode::StartTls,
             smtp_username: found.smtp.username,
-        },
-    }
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -199,7 +208,7 @@ mod tests {
 
     const EMAIL: &str = "bea@example.org";
 
-    fn found_at(host: &str, imap: (u16, &str), source: Source) -> FoundServers {
+    fn found_at(host: &str, imap: (u16, &str), source: Source) -> Result<FoundServers, MailError> {
         let (port, socket) = imap;
         let xml = format!(
             "<clientConfig><emailProvider id=\"example.org\">\
@@ -209,18 +218,18 @@ mod tests {
              <socketType>STARTTLS</socketType><username>%EMAILLOCALPART%</username></outgoingServer>\
              </emailProvider></clientConfig>"
         );
-        offered(parse(&xml, EMAIL, source).unwrap(), EMAIL)
+        offered(parse(&xml, EMAIL, source), EMAIL)
     }
 
     fn found(imap: (u16, &str), source: Source) -> FoundServers {
-        found_at("imap.example.org", imap, source)
+        found_at("imap.example.org", imap, source).unwrap()
     }
 
     #[test]
     fn a_providers_own_answer_is_taken_as_it_is() {
         let found = found((993, "SSL"), Source::Ispdb);
-        assert_eq!((found.warning, found.browser), (None, None));
-        let servers = found.servers;
+        assert_eq!((found.warning, found.is_google), (None, false));
+        let servers = found.servers.unwrap();
         assert_eq!(
             (servers.imap_host.as_str(), servers.imap_port),
             ("imap.example.org", 993)
@@ -235,14 +244,22 @@ mod tests {
     #[test]
     fn a_provider_with_a_page_of_its_own_is_named() {
         let google = found_at("imap.gmail.com", (993, "SSL"), Source::Ispdb);
-        assert_eq!(google.browser, Some(BrowserSignIn::Google));
+        assert!(google.unwrap().is_google);
         let microsoft = found_at("outlook.office365.com", (993, "SSL"), Source::Ispdb);
-        assert_eq!(microsoft.browser, Some(BrowserSignIn::Microsoft));
+        assert!(matches!(microsoft, Err(MailError::NeedsBrowser)), "{microsoft:?}");
     }
 
     #[test]
     fn a_server_that_lists_starttls_is_asked_on_the_tls_port() {
-        assert_eq!(found((143, "STARTTLS"), Source::Domain).servers.imap_port, 993);
+        let servers = found((143, "STARTTLS"), Source::Domain).servers.unwrap();
+        assert_eq!(servers.imap_port, 993);
+    }
+
+    #[test]
+    fn servers_nobody_lists_are_to_be_typed() {
+        let nothing = offered(None, EMAIL).unwrap();
+        assert_eq!(nothing.servers, None);
+        assert!(nothing.warning.unwrap().contains("no settings for example.org"));
     }
 
     #[test]
@@ -268,7 +285,7 @@ mod tests {
 
     #[test]
     fn what_was_found_comes_back_from_the_form_unchanged() {
-        let servers = found((993, "SSL"), Source::Ispdb).servers;
+        let servers = found((993, "SSL"), Source::Ispdb).servers.unwrap();
         let form = server_form(EMAIL, Some(servers.clone()));
         assert_eq!(form.username, "", "the same as the address");
         assert_eq!(

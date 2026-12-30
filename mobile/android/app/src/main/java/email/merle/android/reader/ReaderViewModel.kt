@@ -1,33 +1,23 @@
 package email.merle.android.reader
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.navigation.toRoute
-import email.merle.android.R
 import email.merle.android.data.MailRepository
-import email.merle.android.data.Words
+import email.merle.android.data.attempt
 import email.merle.android.data.words
-import email.merle.android.navigation.ReaderRoute
 import email.merle.core.Body
 import email.merle.core.KeyDecision
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 
 /** A conversation being read, in the folder it was opened from. */
 class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val thread: ULong) : ViewModel() {
-    constructor(mail: MailRepository, saved: SavedStateHandle) : this(mail, saved.toRoute<ReaderRoute>())
-
-    private constructor(mail: MailRepository, route: ReaderRoute) : this(mail, route.folder.toULong(), route.thread.toULong())
-
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
@@ -36,8 +26,9 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
         attempt {
             val (its, conversation) = mail.read { store -> store.folders().firstOrNull { it.id == folder } to store.conversation(folder, thread) }
             val messages = conversation.messages.filter { it.id in conversation.opens }
-            for (message in messages) show(message)
+            for (message in messages) keep(mail.openMessage(message.id, false))
             _uiState.update { it.copy(folder = its, conversation = conversation) }
+            markRead(messages)
             for (message in messages) fetch(message)
         }
     }
@@ -49,9 +40,14 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
 
     /** Opens what is on this phone of [message], which is read once its text is here. */
     private suspend fun show(message: MessageSummary) {
-        val shown = mail.openMessage(message.id, false)
-        keep(shown)
-        if (message.unread && shown.body !is Body.NotDownloaded) mail.change { it.markRead(message.folder, message.id, true) }
+        keep(mail.openMessage(message.id, false))
+        markRead(listOf(message))
+    }
+
+    private suspend fun markRead(messages: List<MessageSummary>) {
+        val opened = _uiState.value.opened
+        val read = messages.filter { it.unread && opened[it.id]?.body !is Body.NotDownloaded }
+        if (read.isNotEmpty()) mail.change { store -> for (message in read) store.markRead(message.folder, message.id, true) }
     }
 
     private suspend fun fetch(message: MessageSummary) {
@@ -60,12 +56,8 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
         if (state.opened[message.id]?.body !is Body.NotDownloaded || message.id in state.fetching) return
         _uiState.update { it.copy(fetching = it.fetching + message.id) }
         try {
-            if (mail.download(message.id, account)) {
-                show(message)
-            } else {
-                val email = mail.read { store -> store.accounts().firstOrNull { it.id == account }?.person?.email.orEmpty() }
-                _uiState.update { it.copy(failure = Words.Own(R.string.password_gone, Words.Said(email))) }
-            }
+            mail.download(message.id, account)
+            show(message)
         } finally {
             _uiState.update { it.copy(fetching = it.fetching - message.id) }
         }
@@ -108,15 +100,7 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
     private fun keep(message: OpenedMessage) = _uiState.update { it.copy(opened = it.opened + (message.id to message)) }
 
     private fun attempt(work: suspend () -> Unit) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(failure = null) }
-            try {
-                work()
-            } catch (stopped: CancellationException) {
-                throw stopped
-            } catch (error: Exception) {
-                _uiState.update { it.copy(failure = error.words) }
-            }
-        }
+        _uiState.update { it.copy(failure = null) }
+        attempt({ error -> _uiState.update { it.copy(failure = error.words) } }, work)
     }
 }

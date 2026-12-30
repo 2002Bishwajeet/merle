@@ -43,19 +43,7 @@ impl MailStore {
     /// the same server as the same user is replaced.
     pub fn add_account(&self, email: &str, password: &str, servers: Servers) -> Result<u64, MailError> {
         let mut account = account(email, servers);
-        let login = login(&account, password);
-        let smtp = trusted(&account.smtp.host).1;
-        runtime().block_on(async {
-            login
-                .check()
-                .await
-                .map_err(|error| explain(&error, &account.host, account.port))?;
-            let SmtpServer { host, port, .. } = &account.smtp;
-            login
-                .check_smtp(smtp)
-                .await
-                .map_err(|error| explain(&error, host, *port))
-        })?;
+        check(&account, password)?;
         let mut store = self.lock();
         if let Some(there) = store
             .accounts()?
@@ -70,9 +58,9 @@ impl MailStore {
         Ok(store.add_account(&account)?.0)
     }
 
-    /// Where `account` gets and sends its mail, to sign in there again.
-    pub fn servers(&self, account: u64) -> Result<Servers, MailError> {
-        Ok(servers(self.account(AccountId(account))?))
+    /// Signs in to both servers of `account` again, with a new password for the app to keep.
+    pub fn sign_in_again(&self, account: u64, password: &str) -> Result<(), MailError> {
+        check(&self.account(AccountId(account))?, password)
     }
 
     /// Brings `account` in step with its server and ends: what was done on the phone goes there first, then
@@ -120,16 +108,17 @@ impl MailStore {
         ended
     }
 
-    /// Downloads the text of an email that isn't here yet, so that it can be opened.
-    pub fn download(&self, message: u64, password: &str) -> Result<(), MailError> {
+    /// Downloads the text of an email that isn't here yet, so that it can be opened. `password` is what the app has
+    /// kept, if it still does.
+    pub fn download(&self, message: u64, password: Option<String>) -> Result<(), MailError> {
         let message = MessageId(message);
         let mailbox = self.lock().message(message)?.ok_or(MailError::Gone)?.mailbox;
         let (id, _) = crate::place_of(&self.lock(), mailbox)?.ok_or(MailError::Gone)?;
-        let account = self.account(id)?;
+        let (account, login) = self.login(id, password)?;
         // A connection of its own, so the list can go on reading.
         let mut store = Store::open(&self.place.0, &self.place.1)?;
         let fetching = async {
-            let mut imap = login(&account, password).connect().await?;
+            let mut imap = login.connect().await?;
             fetch_body_up_to(&mut imap, &mut store, message, WHOLE_MESSAGE_MAX).await
         };
         match runtime().block_on(fetching) {
@@ -144,6 +133,22 @@ impl MailStore {
     pub(crate) fn account(&self, id: AccountId) -> Result<Account, MailError> {
         let mut accounts = self.lock().accounts()?.into_iter();
         accounts.find(|account| account.id == id).ok_or(MailError::Gone)
+    }
+
+    /// An account and how to sign in to it, with the password the app still has.
+    pub(crate) fn login(
+        &self,
+        id: AccountId,
+        password: Option<String>,
+    ) -> Result<(Account, Login), MailError> {
+        let account = self.account(id)?;
+        let Some(password) = password else {
+            return Err(MailError::NoPassword {
+                email: account.identities.default_identity().email,
+            });
+        };
+        let login = login(&account, &password);
+        Ok((account, login))
     }
 }
 
@@ -175,19 +180,23 @@ fn account(email: &str, servers: Servers) -> Account {
     }
 }
 
-fn servers(account: Account) -> Servers {
-    Servers {
-        imap_host: account.host,
-        imap_port: account.port,
-        username: account.username,
-        smtp_host: account.smtp.host,
-        smtp_port: account.smtp.port,
-        smtp_starttls: account.smtp.tls == TlsMode::StartTls,
-        smtp_username: account.smtp.username,
-    }
+/// Whether both servers of `account` take `password`.
+fn check(account: &Account, password: &str) -> Result<(), MailError> {
+    let login = login(account, password);
+    let SmtpServer { host, port, .. } = &account.smtp;
+    runtime().block_on(async {
+        login
+            .check()
+            .await
+            .map_err(|error| explain(&error, &account.host, account.port))?;
+        login
+            .check_smtp(trusted(host).1)
+            .await
+            .map_err(|error| explain(&error, host, *port))
+    })
 }
 
-pub(crate) fn login(account: &Account, password: &str) -> Login {
+fn login(account: &Account, password: &str) -> Login {
     Login::new(
         account,
         Credential::Password(password.into()),
@@ -219,26 +228,5 @@ pub(crate) fn explain(error: &Error, host: &str, port: u16) -> MailError {
             host,
             reason: other.to_string(),
         },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_account_gives_back_the_servers_it_was_added_with() {
-        for smtp_starttls in [true, false] {
-            let given = Servers {
-                imap_host: "imap.example.org".to_owned(),
-                imap_port: 993,
-                username: "bea".to_owned(),
-                smtp_host: "smtp.example.org".to_owned(),
-                smtp_port: 587,
-                smtp_starttls,
-                smtp_username: "bea@example.org".to_owned(),
-            };
-            assert_eq!(servers(account("bea@example.org", given.clone())), given);
-        }
     }
 }

@@ -4,15 +4,17 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import email.merle.android.R
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
+import email.merle.android.data.attempt
 import email.merle.android.data.words
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionUiState.SignInAgain
+import email.merle.android.signin.typed
 import email.merle.core.MailAccount
+import email.merle.core.MailException
 import email.merle.core.SyncNews
-import kotlinx.coroutines.CancellationException
+import email.merle.core.checkPassword
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,14 +38,8 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     private var syncing: Job? = null
 
     init {
-        viewModelScope.launch {
-            try {
-                if (begin()) openInbox() else _uiState.update { it.copy(phase = Phase.SignedOut) }
-            } catch (stopped: CancellationException) {
-                throw stopped
-            } catch (error: Exception) {
-                _uiState.update { it.copy(phase = Phase.Failed(error.words)) }
-            }
+        attempt({ error -> _uiState.update { it.copy(phase = Phase.Failed(error.words)) } }) {
+            if (begin()) openInbox() else _uiState.update { it.copy(phase = Phase.SignedOut) }
         }
     }
 
@@ -74,28 +70,24 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
         syncing?.cancel()
         val account = account
         if (!isOnScreen || account == null) return
-        syncing = viewModelScope.launch {
+        val failed = { error: Exception ->
+            _uiState.update { it.copy(link = if (error is MailException.NoPassword) Link.Refused(error.words) else Link.Ended(error.words)) }
+        }
+        syncing = attempt(failed) {
             _uiState.update { it.copy(link = Link.Connecting) }
-            try {
-                if (!mail.sync(account.id, ::hear)) {
-                    _uiState.update { it.copy(link = Link.Refused(Words.Own(R.string.password_gone, Words.Said(account.person.email)))) }
-                }
-            } catch (stopped: CancellationException) {
-                throw stopped
-            } catch (error: Exception) {
-                _uiState.update { it.copy(link = Link.Ended(error.words)) }
-            }
+            mail.sync(account.id, ::hear)
         }
     }
 
     fun hear(news: SyncNews) {
         val link = when (news) {
-            is SyncNews.Inbox -> if (news.stored < news.total) Link.GettingMail(news.stored, news.total) else Link.InStep
+            is SyncNews.Inbox -> Link.GettingMail(news.stored, news.total)
             is SyncNews.Changed -> return
             is SyncNews.Problem -> return mail.tell(Words.Said(news.words))
             is SyncNews.InStep -> Link.InStep
             is SyncNews.Waiting -> Link.Waiting(Words.Said(news.reason))
-            is SyncNews.Ended -> if (news.signIn) Link.Refused(Words.Said(news.reason)) else Link.Ended(Words.Said(news.reason))
+            is SyncNews.Refused -> Link.Refused(Words.Said(news.reason))
+            is SyncNews.Ended -> Link.Ended(Words.Said(news.reason))
         }
         _uiState.update { it.copy(link = link) }
     }
@@ -111,22 +103,13 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun signInAgain() {
         val account = account ?: return
         if (_uiState.value.signInAgain?.isBusy != false) return
-        val password = newPassword.text.toString()
-        if (password.isEmpty()) {
-            _uiState.update { it.copy(signInAgain = SignInAgain(failure = Words.Own(R.string.enter_password))) }
-            return
-        }
         _uiState.update { it.copy(signInAgain = SignInAgain(isBusy = true)) }
-        viewModelScope.launch {
-            try {
-                mail.signInAgain(account, password)
-                closeSignInAgain()
-                restart()
-            } catch (stopped: CancellationException) {
-                throw stopped
-            } catch (error: Exception) {
-                _uiState.update { it.copy(signInAgain = it.signInAgain?.copy(isBusy = false, failure = error.words)) }
-            }
+        attempt({ error -> _uiState.update { it.copy(signInAgain = SignInAgain(failure = error.words)) } }) {
+            val password = newPassword.typed
+            checkPassword(password)
+            mail.signInAgain(account.id, password)
+            closeSignInAgain()
+            restart()
         }
     }
 }

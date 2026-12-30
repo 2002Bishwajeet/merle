@@ -9,6 +9,14 @@ extension XCUIApplication {
         return app
     }
 
+    func row(from name: String) -> XCUIElement {
+        buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+    }
+
+    func text(containing words: String) -> XCUIElement {
+        staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+    }
+
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
         field.tap()

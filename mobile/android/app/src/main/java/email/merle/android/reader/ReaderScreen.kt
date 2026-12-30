@@ -32,7 +32,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
-import email.merle.android.data.shown
 import email.merle.android.design.FailureLine
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title

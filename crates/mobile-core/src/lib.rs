@@ -26,7 +26,7 @@ pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
 pub use servers::{
-    BrowserSignIn, FormError, FoundServers, ServerForm, check_email, check_form, find_servers, server_form,
+    FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
 pub use session::{SyncNews, SyncWatcher, Syncing};
 pub use sync::Servers;
@@ -52,6 +52,10 @@ pub enum MailError {
     Gone,
     #[error("They sent a different key since. Compare the new one.")]
     KeyChanged,
+    #[error("This phone no longer has the password of {email}.")]
+    NoPassword { email: String },
+    #[error("Microsoft wants its own sign-in page, which Merle can't open on a phone yet.")]
+    NeedsBrowser,
     #[error("{host} refused this password. Make a new app password at your provider and type it here.")]
     SignInRefused { host: String },
     #[error("This phone is offline. Connect it and try again.")]
@@ -260,11 +264,13 @@ impl MailStore {
         Ok(categories.shown().into_iter().map(tab).collect())
     }
 
-    /// The conversations in `folder`, newest first, or only those the Inbox lists under `tab`. A list keeps
+    /// The conversations in `folder`, newest first; of the Inbox, only those under `tab`. A list keeps
     /// these and asks for the rows it shows with [`MailStore::threads`].
     pub fn conversations(&self, folder: u64, tab: Option<String>) -> Result<Vec<Listed>, MailError> {
         let store = self.lock();
         let folder = [MailboxId(folder)];
+        let is_inbox = role_of(&store, folder[0])? == Some(MailboxRole::Inbox);
+        let tab = tab.filter(|_| is_inbox);
         let threads = match tab.and_then(|tab| Category::from_key(&tab)) {
             Some(category) => {
                 store.threads_filed(&folder, &store.settings()?.categories.listed_in(category))?

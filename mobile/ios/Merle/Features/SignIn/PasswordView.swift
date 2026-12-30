@@ -39,7 +39,7 @@ struct PasswordView: View {
             AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password), submit: enter).padding(.top, 16)
             if let failure = signIn.words(for: nil) { FailureLine(words: failure).padding(.top, 8) }
             Group {
-                if signIn.found?.browser == .google {
+                if signIn.found?.isGoogle == true {
                     Text("Google gives you one at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), once 2-Step Verification is on. Merle keeps it in this iPhone's keychain.")
                 } else {
                     Text("Make one in your provider's security settings. Merle keeps it in this iPhone's keychain.")

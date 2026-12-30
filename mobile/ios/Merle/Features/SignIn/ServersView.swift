@@ -6,7 +6,7 @@ struct ServersView: View {
 
     var body: some View {
         SignInCard(title: "Servers and password", line: signIn.email, step: 2) {
-            if let notice {
+            if let notice = signIn.found?.warning {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Icon(.triangleAlert, size: 18)
                     Text(notice).font(.subheadline)
@@ -28,13 +28,6 @@ struct ServersView: View {
             MainButton("Sign in", busy: signIn.isBusy ? "Signing in" : nil, action: enter).padding(.top, 24)
         }
         .navigationBarBackButtonHidden(signIn.isBusy)
-    }
-
-    private var notice: String? {
-        guard let found = signIn.found else {
-            return String(localized: "Merle found no settings for \(signIn.domain). Your provider's help pages list them.")
-        }
-        return found.warning
     }
 
     /// The port goes below its server where large text leaves no room beside it.

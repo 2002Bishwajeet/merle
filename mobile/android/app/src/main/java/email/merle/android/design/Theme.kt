@@ -8,8 +8,11 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.sp
 
 private val LocalExtendedColors = staticCompositionLocalOf { lightExtended }
@@ -31,6 +34,10 @@ private val typography = Typography(
 
 /** Text of an email. */
 val reading = TextStyle(fontSize = 16.sp, lineHeight = 26.sp)
+
+/** Links in text. */
+val linkStyles: TextLinkStyles
+    @Composable get() = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
 
 /** Material 3 Expressive in Merle's own colours, never the wallpaper's. */
 @Composable

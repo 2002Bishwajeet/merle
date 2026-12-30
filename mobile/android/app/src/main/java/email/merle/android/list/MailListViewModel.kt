@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import email.merle.android.R
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
+import email.merle.android.data.attempt
 import email.merle.android.data.words
 import email.merle.core.Folder
 import email.merle.core.FolderRole
@@ -16,7 +17,6 @@ import email.merle.core.MailStore
 import email.merle.core.ThreadSummary
 import email.merle.core.Undoable
 import java.time.ZoneId
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,26 +66,18 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
     private suspend fun refresh(): Unit = refreshing.withLock {
         val (wanted, wantedTab) = saved.get<Long>(FOLDER)?.toULong() to saved.get<String>(TAB)
         val held = _uiState.value.rows.keys
-        val read = mail.read { store ->
+        val change = mail.read { store ->
             val folders = store.folders()
             val tabs = store.tabs()
             val folder = folders.firstOrNull { it.id == wanted } ?: folders.firstOrNull { it.role == FolderRole.INBOX } ?: folders.firstOrNull() ?: return@read null
             val tab = tabs.firstOrNull { it.id == wantedTab } ?: tabs.firstOrNull()
-            val listed = store.conversations(folder.id, tab?.id?.takeIf { folder.role == FolderRole.INBOX })
-            MailListUiState(
-                folders = folders,
-                tabs = tabs,
-                folder = folder,
-                tab = tab,
-                lines = linesOf(listed, ZoneId.systemDefault()),
-                rows = store.threads(folder.id, held.toList()).associateBy(ThreadSummary::id),
-            )
+            val lines = linesOf(store.conversations(folder.id, tab?.id), ZoneId.systemDefault())
+            val rows = store.threads(folder.id, held.toList()).associateBy(ThreadSummary::id);
+            { now: MailListUiState -> now.copy(folders = folders, tabs = tabs, folder = folder, tab = tab, isRead = true, lines = lines, rows = now.rows - held + rows) }
         }
         // Another mailbox was chosen meanwhile, which reads its own.
-        if (read == null || wanted != saved.get<Long>(FOLDER)?.toULong() || wantedTab != saved.get<String>(TAB)) return@withLock
-        _uiState.update {
-            it.copy(folders = read.folders, tabs = read.tabs, folder = read.folder, tab = read.tab, isRead = true, lines = read.lines, rows = it.rows - held + read.rows)
-        }
+        if (change == null || wanted != saved.get<Long>(FOLDER)?.toULong() || wantedTab != saved.get<String>(TAB)) return@withLock
+        _uiState.update(change)
     }
 
     /** Loads the rows around the line at [position]. */
@@ -111,15 +103,10 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
     fun trash(thread: ULong, folder: ULong) = move(R.string.moved_to_trash) { it.trash(folder, thread) }
 
     private fun move(@StringRes done: Int, move: (MailStore) -> Undoable) = attempt {
-        val change = mail.change(move)
-        say(Notice(Words.Own(done), change))
-        refresh()
+        say(Notice(Words.Own(done), mail.change(move)))
     }
 
-    fun undo(change: Undoable) = attempt {
-        mail.change { it.undo(change) }
-        refresh()
-    }
+    fun undo(change: Undoable) = attempt { mail.change { it.undo(change) } }
 
     /** Marks [message] of [folder] unread, which the reader can't do itself: it closes with it. */
     fun markUnread(folder: ULong, message: ULong) = attempt { mail.change { it.markRead(folder, message, false) } }
@@ -139,13 +126,5 @@ class MailListViewModel(private val mail: MailRepository, account: MailAccount, 
 
     fun heard(notice: Notice) = _uiState.update { if (it.notice === notice) it.copy(notice = null) else it }
 
-    private fun attempt(work: suspend () -> Unit) = viewModelScope.launch {
-        try {
-            work()
-        } catch (stopped: CancellationException) {
-            throw stopped
-        } catch (error: Exception) {
-            say(Notice(error.words))
-        }
-    }
+    private fun attempt(work: suspend () -> Unit) = attempt({ say(Notice(it.words)) }, work)
 }

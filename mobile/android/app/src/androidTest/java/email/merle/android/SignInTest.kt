@@ -9,7 +9,6 @@ import email.merle.android.signin.SignInUiState.Field
 import email.merle.android.signin.SignInUiState.Step
 import email.merle.android.signin.SignInViewModel
 import email.merle.android.signin.typed
-import email.merle.core.BrowserSignIn
 import email.merle.core.FoundServers
 import email.merle.core.MailException
 import email.merle.core.Servers
@@ -29,16 +28,13 @@ private const val BEA = "bea@example.org"
 @RunWith(AndroidJUnit4::class)
 class SignInTest {
     @get:Rule val place = TestMail()
-    private val unreachable = servers(1, 1)
-
-    private fun servers(imapPort: Int, smtpPort: Int) =
-        Servers("127.0.0.1", imapPort.toUShort(), BEA, "127.0.0.1", smtpPort.toUShort(), false, BEA)
+    private val unreachable = Servers("127.0.0.1", 1u, BEA, "127.0.0.1", 1u, false, BEA)
 
     private fun signIn(
         mail: MailRepository = place.open(),
         signedIn: suspend () -> Unit = { fail("signed in") },
         saved: SavedStateHandle = SavedStateHandle(),
-        find: suspend (String) -> FoundServers?,
+        find: suspend (String) -> FoundServers,
     ) = SignInViewModel(mail, saved, find, signedIn).apply {
         start()
         fields.address.setTextAndPlaceCursorAtEnd(" $BEA ")
@@ -62,7 +58,7 @@ class SignInTest {
     fun foundServersLeadToThePassword() = onMain {
         val signIn = signIn { email ->
             assertEquals(BEA, email)
-            FoundServers(unreachable, null, null)
+            FoundServers(unreachable, null, false)
         }
         val state = signIn.after { lookUp() }
         assertEquals(listOf(Step.ADDRESS, Step.PASSWORD), state.path)
@@ -72,14 +68,14 @@ class SignInTest {
 
     @Test
     fun serversTheNetworkCouldHaveForgedAreShownFirst() = onMain {
-        val state = signIn { FoundServers(unreachable, "unencrypted", null) }.after { lookUp() }
+        val state = signIn { FoundServers(unreachable, "unencrypted", false) }.after { lookUp() }
         assertEquals(listOf(Step.ADDRESS, Step.SERVERS), state.path)
         assertEquals("unencrypted", state.found?.warning)
     }
 
     @Test
     fun serversNobodyKnowsAreTyped() = onMain {
-        val signIn = signIn { null }
+        val signIn = signIn { FoundServers(null, "no settings", false) }
         assertEquals(listOf(Step.ADDRESS, Step.SERVERS), signIn.after { lookUp() }.path)
         assertEquals("993" to "465", signIn.fields.imapPort.typed to signIn.fields.smtpPort.typed)
         assertNotNull(signIn.after { signIn() }.words(Field.PASSWORD))
@@ -91,9 +87,9 @@ class SignInTest {
 
     @Test
     fun microsoftIsSaidToComeLater() = onMain {
-        val state = signIn { FoundServers(unreachable, null, BrowserSignIn.MICROSOFT) }.after { lookUp() }
+        val state = signIn { throw MailException.NeedsBrowser("later") }.after { lookUp() }
         assertEquals(listOf(Step.ADDRESS), state.path)
-        assertEquals(Words.Own(R.string.microsoft_later), state.words(Field.EMAIL))
+        assertEquals(Words.Said("later"), state.words(Field.EMAIL))
     }
 
     @Test
@@ -102,14 +98,14 @@ class SignInTest {
         val signIn = signIn { answer.await() }
         signIn.lookUp()
         signIn.back()
-        answer.complete(FoundServers(unreachable, null, null))
+        answer.complete(FoundServers(unreachable, null, false))
         assertEquals(emptyList<Step>(), signIn.uiState.until { !it.isBusy }.path)
     }
 
     @Test
     fun aServerThatCannotBeReachedKeepsWhatWasTypedAndNoAccount() = onMain {
         val mail = place.open()
-        val signIn = signIn(mail) { FoundServers(unreachable, null, null) }
+        val signIn = signIn(mail) { FoundServers(unreachable, null, false) }
         signIn.after { lookUp() }
         signIn.fields.password.setTextAndPlaceCursorAtEnd("secret")
         val state = signIn.after { signIn() }
@@ -124,7 +120,7 @@ class SignInTest {
         val offline = object : MailRepository(place.directory, place.passwords, { KEY }) {
             override suspend fun signIn(email: String, password: String, servers: Servers): ULong = throw MailException.Offline("offline")
         }
-        val signIn = signIn(offline) { FoundServers(unreachable, null, null) }
+        val signIn = signIn(offline) { FoundServers(unreachable, null, false) }
         signIn.after { lookUp() }
         signIn.fields.password.setTextAndPlaceCursorAtEnd("secret")
         val state = signIn.after { signIn() }
@@ -135,7 +131,7 @@ class SignInTest {
     @Test
     fun theAddressIsStillThereAfterAndroidEndedTheApp() = onMain {
         val saved = SavedStateHandle()
-        signIn(saved = saved) { FoundServers(unreachable, null, null) }.after { lookUp() }
+        signIn(saved = saved) { FoundServers(unreachable, null, false) }.after { lookUp() }
         val again = SignInViewModel(place.open(), saved) { fail("signed in") }
         assertEquals(listOf(Step.ADDRESS), again.uiState.value.path)
         assertEquals(BEA, again.fields.address.typed)
@@ -143,7 +139,7 @@ class SignInTest {
 
     @Test
     fun aPasswordIsNotKeptForAnotherAddress() = onMain {
-        val signIn = signIn { FoundServers(unreachable, null, null) }
+        val signIn = signIn { FoundServers(unreachable, null, false) }
         signIn.after { lookUp() }
         signIn.fields.password.setTextAndPlaceCursorAtEnd("secret")
         signIn.back()
@@ -157,7 +153,7 @@ class SignInTest {
         FakeMailServer("secret").use { server ->
             val mail = place.open()
             var signedIn = 0
-            val signIn = signIn(mail, { signedIn++ }) { FoundServers(servers(server.imapPort, server.smtpPort), null, null) }
+            val signIn = signIn(mail, { signedIn++ }) { FoundServers(server.servers, null, false) }
             signIn.after { lookUp() }
             signIn.fields.password.setTextAndPlaceCursorAtEnd("wrong")
             val refused = signIn.after { signIn() }
@@ -166,7 +162,7 @@ class SignInTest {
             assertEquals(0, mail.read { it.accounts() }.size)
 
             signIn.fields.password.setTextAndPlaceCursorAtEnd("secret")
-            assertEquals(listOf(Step.GETTING), signIn.after { signIn() }.path)
+            assertEquals(listOf(Step.ADDRESS, Step.PASSWORD, Step.SERVERS, Step.GETTING), signIn.after { signIn() }.path)
             assertEquals(1, signedIn)
             assertEquals("", signIn.fields.password.typed)
             val account = mail.read { it.accounts().single() }
@@ -174,7 +170,7 @@ class SignInTest {
             assertEquals("secret", place.passwords.load(account.id))
 
             place.passwords.removeAll()
-            mail.signInAgain(account, "secret")
+            mail.signInAgain(account.id, "secret")
             assertEquals(listOf(account), mail.read { it.accounts() })
             assertEquals("secret", place.passwords.load(account.id))
         }
@@ -187,7 +183,7 @@ class SignInTest {
             // In the way of the password, whichever id the account gets. Opening an empty store clears such files.
             mail.read { it.accounts() }
             repeat(10) { File(place.directory, "password-$it.new").mkdirs() }
-            val refused = runCatching { mail.signIn(BEA, "secret", servers(server.imapPort, server.smtpPort)) }
+            val refused = runCatching { mail.signIn(BEA, "secret", server.servers) }
             assertTrue(refused.exceptionOrNull().toString(), refused.exceptionOrNull() is java.io.IOException)
             assertEquals(0, mail.read { it.accounts() }.size)
         }

@@ -46,18 +46,17 @@ actor Mail {
         }
     }
 
-    /// Signs in to an account's own servers again, with a new password.
-    nonisolated func signIn(again account: MailAccount, password: String) async throws {
-        let servers = try await servers(of: account.id)
-        _ = try await signIn(email: account.person.email, password: password, servers: servers)
+    /// Signs in to an account's own servers again, with a new password that is then kept.
+    nonisolated func signIn(again account: UInt64, password: String) async throws {
+        try await blocking { [store, passwords] in
+            try store.signInAgain(account: account, password: password)
+            try passwords.save(password, for: account)
+        }
     }
 
-    private func servers(of account: UInt64) throws -> Servers { try store.servers(account: account) }
-
-    /// Keeps `account` in step with its server until the task is cancelled, and tells `hear` how it goes. False at
-    /// once without a password to sign in with.
-    func sync(_ account: UInt64, hear: @MainActor (SyncNews) -> Void) async throws -> Bool {
-        guard let password = try passwords.load(account) else { return false }
+    /// Keeps `account` in step with its server until the task is cancelled, and tells `hear` how it goes.
+    func sync(_ account: UInt64, hear: @MainActor (SyncNews) -> Void) async throws {
+        let password = try passwords.load(account)
         let (news, feed) = AsyncStream.makeStream(of: SyncNews.self)
         let syncing = try await blocking { [store] in
             try store.startSync(account: account, password: password, watcher: Feed(news: feed))
@@ -66,7 +65,6 @@ actor Mail {
         for await one in news { await hear(one) }
         running = nil
         try await blocking { syncing.stop() }
-        return true
     }
 
     /// Checks every folder for new mail now.
@@ -96,12 +94,10 @@ actor Mail {
         try store.openMessage(id: message, loadImages: loadingImages)
     }
 
-    /// Gets the text of an email that isn't here yet; false without a password to sign in with.
-    nonisolated func download(_ message: UInt64, of account: UInt64) async throws -> Bool {
+    /// Gets the text of an email that isn't here yet.
+    nonisolated func download(_ message: UInt64, of account: UInt64) async throws {
         try await blocking { [store, passwords] in
-            guard let password = try passwords.load(account) else { return false }
-            try store.download(message: message, password: password)
-            return true
+            try store.download(message: message, password: try passwords.load(account))
         }
     }
 

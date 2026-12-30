@@ -109,6 +109,8 @@ fun MailListContent(state: MailListUiState, link: Link, onAction: (MailListActio
                 if (state.isRead && state.lines.isEmpty() && (link == Link.InStep || folder.updated != null)) {
                     item("empty") { EmptyMailbox(folder, state.folders.any { it.role == FolderRole.ARCHIVE }) }
                 }
+                // The rows hold on to these rather than to the folder, which every refresh reads anew.
+                val (id, canArchive) = folder.id to folder.canArchive
                 items(state.lines.size, key = { state.lines[it].key }, contentType = { state.lines[it] is Line.Day }) { position ->
                     when (val line = state.lines[position]) {
                         is Line.Day -> DayHeading(line.date)
@@ -116,10 +118,10 @@ fun MailListContent(state: MailListUiState, link: Link, onAction: (MailListActio
                             val row = state.rows[line.id]
                             // Mail that comes in moves the line to another page, whose rows are then asked for.
                             LaunchedEffect(row == null, position) { if (row == null) onAction(MailListAction.Show(position)) }
-                            val archive = { onAction(MailListAction.Archive(line.id, folder.id)) }
+                            val archive = { onAction(MailListAction.Archive(line.id, id)) }
                             val place = Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)
-                            SwipeToArchive(folder.canArchive, archive, place) {
-                                ThreadRow(row, state.shapesAt(position), archive.takeIf { folder.canArchive }) { onAction(MailListAction.Open(line.id, folder.id)) }
+                            SwipeToArchive(canArchive, archive, place) {
+                                ThreadRow(row, state.shapesAt(position), archive.takeIf { canArchive }) { onAction(MailListAction.Open(line.id, id)) }
                             }
                         }
                     }

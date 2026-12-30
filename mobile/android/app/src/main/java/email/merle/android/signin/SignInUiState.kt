@@ -23,6 +23,9 @@ data class SignInUiState(
 
     val step: Step? get() = path.lastOrNull()
 
+    /** A sign-in under way is waited for; looking an address up isn't. */
+    val canGoBack: Boolean get() = !isBusy || step == Step.ADDRESS
+
     val domain: String get() = email.substringAfterLast('@')
 
     fun words(field: Field?): Words? = failure?.takeIf { it.field == field }?.words

@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.color
 import email.merle.android.design.reading
 
 /** In the place of a text that isn't on this phone: that it is coming, or how to get it. */

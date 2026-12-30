@@ -2,11 +2,11 @@ package email.merle.android
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import email.merle.core.Servers
 import java.io.IOException
 import java.net.InetAddress
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
@@ -18,7 +18,6 @@ import kotlin.concurrent.thread
  * certificate on 127.0.0.1.
  */
 class FakeMailServer(private val password: String) : AutoCloseable {
-    private val isClosed = AtomicBoolean()
     private val connected = AtomicInteger()
     private val imap = serve("* OK [CAPABILITY IMAP4rev1] ready", connected) { line ->
         val (tag, command) = line.split(" ", limit = 3)
@@ -40,8 +39,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
         }
     }
 
-    val imapPort: Int get() = imap.localPort
-    val smtpPort: Int get() = smtp.localPort
+    val servers = Servers("127.0.0.1", imap.localPort.toUShort(), "bea", "127.0.0.1", smtp.localPort.toUShort(), false, "bea")
 
     /** How many are connected over IMAP now. */
     val imapClients: Int get() = connected.get()
@@ -49,7 +47,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     private fun serve(greeting: String, clients: AtomicInteger = AtomicInteger(), answer: (String) -> String): SSLServerSocket {
         val server = tls.serverSocketFactory.createServerSocket(0, 5, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         thread(isDaemon = true) {
-            while (!isClosed.get()) {
+            while (true) {
                 val client = try { server.accept() } catch (_: IOException) { break }
                 thread(isDaemon = true) {
                     clients.incrementAndGet()
@@ -72,7 +70,6 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     }
 
     override fun close() {
-        isClosed.set(true)
         imap.close()
         smtp.close()
     }

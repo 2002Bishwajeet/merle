@@ -12,13 +12,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
-import email.merle.android.design.color
+import email.merle.android.design.linkStyles
 import email.merle.android.design.reading
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,7 +24,7 @@ import kotlinx.coroutines.withContext
 /** Text as it was written, a paragraph at a time, with its web addresses as links. */
 @Composable
 fun PlainText(plain: List<String>) = SelectionContainer {
-    val link = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    val link = linkStyles
     // Looking for addresses in a long email takes longer than a frame, so its text shows first.
     val paragraphs by produceState(plain.map(::AnnotatedString), plain, link) {
         value = withContext(Dispatchers.Default) { plain.map { linked(it, link) } }

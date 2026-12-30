@@ -16,11 +16,9 @@ class Passwords(private val directory: File, private val alias: String = "passwo
 
     fun save(account: ULong, password: String) = SealedFile(file(account), alias).write(password.encodeToByteArray())
 
-    fun remove(account: ULong) = delete(file(account))
-
-    fun removeAll() = directory.listFiles().orEmpty().filter { it.name.startsWith(PREFIX) }.forEach(::delete)
-
-    private fun delete(file: File) = check(file.delete() || !file.exists()) { "${file.name} can't be deleted." }
+    fun removeAll() = directory.listFiles().orEmpty().filter { it.name.startsWith(PREFIX) }.forEach { file ->
+        check(file.delete() || !file.exists()) { "${file.name} can't be deleted." }
+    }
 
     private fun file(account: ULong) = File(directory, "$PREFIX$account")
 }

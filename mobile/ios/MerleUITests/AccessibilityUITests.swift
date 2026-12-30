@@ -29,7 +29,7 @@ final class AccessibilityUITests: XCTestCase {
 
     func testMail() throws {
         let app = XCUIApplication.merle(samples: 200)
-        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Inès'")).firstMatch
+        let row = app.row(from: "Inès")
         XCTAssert(row.waitForExistence(timeout: 15))
         try audit(app)
         row.tap()

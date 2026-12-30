@@ -14,7 +14,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Avatar
-import email.merle.android.design.color
 import email.merle.android.design.isLargeText
 import email.merle.android.design.shortDay
 import email.merle.android.design.timeOf

@@ -1,21 +1,15 @@
 package email.merle.android
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
-import email.merle.android.list.MailListViewModel
 import email.merle.android.session.Link
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionUiState.SignInAgain
 import email.merle.android.session.SessionViewModel
 import email.merle.core.Folder
 import email.merle.core.FolderRole
-import email.merle.core.Servers
 import email.merle.core.SyncNews
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -52,17 +46,17 @@ class SessionTest {
         assertEquals(Link.GettingMail(200u, 5_040u), linkAfter(SyncNews.Inbox(200u, 5_040u)))
         assertEquals(Link.GettingMail(200u, 5_040u), linkAfter(SyncNews.Changed))
         assertEquals(Link.GettingMail(200u, 5_040u), linkAfter(SyncNews.Problem("not taken")))
-        assertEquals(Link.InStep, linkAfter(SyncNews.Inbox(5_040u, 5_040u)))
+        assertEquals(Link.InStep, linkAfter(SyncNews.InStep))
         assertEquals(Link.Waiting(Words.Said("no network")), linkAfter(SyncNews.Waiting("no network")))
-        assertEquals(Link.Refused(Words.Said("refused")), linkAfter(SyncNews.Ended("refused", true)))
-        assertEquals(Link.Ended(Words.Said("broken")), linkAfter(SyncNews.Ended("broken", false)))
+        assertEquals(Link.Refused(Words.Said("refused")), linkAfter(SyncNews.Refused("refused")))
+        assertEquals(Link.Ended(Words.Said("broken")), linkAfter(SyncNews.Ended("broken")))
     }
 
     @Test
     fun aChangeTheServerDidNotTakeIsToldOverTheList() = onMain {
         val mail = place.open(samples = 20u)
         val session = opened(mail)
-        val list = MailListViewModel(mail, mail.read { it.accounts().single() }, SavedStateHandle())
+        val list = mail.list()
         list.uiState.until { it.lines.isNotEmpty() }
         session.hear(SyncNews.Problem("not taken"))
         assertEquals(Words.Said("not taken"), list.uiState.until { it.notice != null }.notice?.words)
@@ -72,7 +66,7 @@ class SessionTest {
     fun aProblemWaitsForTheListToTellIt() = onMain {
         val mail = place.open(samples = 20u)
         opened(mail).hear(SyncNews.Problem("not taken"))
-        val list = MailListViewModel(mail, mail.read { it.accounts().single() }, SavedStateHandle())
+        val list = mail.list()
         assertEquals(Words.Said("not taken"), list.uiState.until { it.notice != null }.notice?.words)
     }
 
@@ -80,8 +74,7 @@ class SessionTest {
     fun theSyncRunsWhileTheAppIsOnScreen() = onMain {
         FakeMailServer("secret").use { server ->
             val mail = place.open()
-            val servers = Servers("127.0.0.1", server.imapPort.toUShort(), "bea", "127.0.0.1", server.smtpPort.toUShort(), false, "bea")
-            mail.signIn("bea@example.org", "secret", servers)
+            mail.signIn("bea@example.org", "secret", server.servers)
             val session = opened(mail)
             session.isOnScreen(true)
             val link = session.uiState.until { it.link != Link.Connecting && it.link !is Link.GettingMail }.link
@@ -90,9 +83,9 @@ class SessionTest {
             assertTrue(server.imapClients > 0)
 
             session.isOnScreen(false)
-            withTimeout(10_000) { while (server.imapClients > 0) delay(50) }
+            eventually { server.imapClients == 0 }
             session.isOnScreen(true)
-            withTimeout(10_000) { while (server.imapClients == 0) delay(50) }
+            eventually { server.imapClients > 0 }
             session.isOnScreen(false)
         }
     }
@@ -103,8 +96,7 @@ class SessionTest {
         assertEquals(Link.Connecting, session.uiState.value.link)
         session.isOnScreen(true)
         val link = session.uiState.until { it.link != Link.Connecting }.link
-        val reason = (link as Link.Refused).reason.text(InstrumentationRegistry.getInstrumentation().targetContext.resources)
-        assertTrue(reason, reason.contains("bea@example.org"))
+        assertEquals(Link.Refused(Words.Said("This phone no longer has the password of bea@example.org.")), link)
     }
 
     @Test
@@ -112,6 +104,6 @@ class SessionTest {
         val session = opened(place.open(samples = 20u))
         session.askToSignInAgain()
         session.signInAgain()
-        assertEquals(SignInAgain(failure = Words.Own(R.string.enter_password)), session.uiState.value.signInAgain)
+        assertEquals(SignInAgain(failure = Words.Said("Enter the app password.")), session.uiState.until { it.signInAgain?.isBusy == false }.signInAgain)
     }
 }

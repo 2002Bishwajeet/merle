@@ -1,7 +1,6 @@
 package email.merle.android
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.core.Body
 import email.merle.core.FolderRole
 import email.merle.core.Listed
@@ -13,6 +12,7 @@ import java.net.Socket
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -22,13 +22,12 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class SyncTest {
+    @get:Rule val place = TestMail()
+
     @Test
     fun theInboxOfAServerSyncsAndItsMailOpens() {
         assumeTrue("the test mail server can't be reached", serverIsUp())
-        val directory = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "sync-test")
-        directory.deleteRecursively()
-        directory.mkdirs()
-        MailStore.open(File(directory, "mail.db").path, ByteArray(32) { 1 }).use { store ->
+        MailStore.open(File(place.directory, "mail.db").path, KEY).use { store ->
             val servers = Servers(HOST, IMAP.toUShort(), ALICE, HOST, 31465.toUShort(), false, ALICE)
             val account = store.addAccount(ALICE, PASSWORD, servers)
             store.sync(account, PASSWORD)
@@ -44,7 +43,6 @@ class SyncTest {
             bodies.forEach { assertNotEquals(Body.NotDownloaded, it) }
             assertTrue(bodies.any { it is Body.Html })
         }
-        directory.deleteRecursively()
     }
 
     private fun serverIsUp() = try {

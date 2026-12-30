@@ -11,7 +11,7 @@ struct SignInTests {
     )
 
     private func signIn(
-        _ mail: Mail? = nil, finding find: @escaping @Sendable (String) async throws -> FoundServers?
+        _ mail: Mail? = nil, finding find: @escaping @Sendable (String) async throws -> FoundServers
     ) throws -> SignIn {
         let signIn = SignIn(mail: try mail ?? .forTests(), find: find) { Issue.record("signed in") }
         signIn.path = [.address]
@@ -20,7 +20,7 @@ struct SignInTests {
     }
 
     @Test func anAddressWithoutADomainIsCorrectedWhereItIsTyped() async throws {
-        let signIn = try signIn { _ in Issue.record("looked up"); return nil }
+        let signIn = try signIn { _ in throw MailError.Gone(message: "looked up") }
         signIn.typed = "bea"
         await signIn.lookUp()
         #expect(signIn.path == [.address])
@@ -30,7 +30,7 @@ struct SignInTests {
     @Test func foundServersLeadToThePassword() async throws {
         let signIn = try signIn { [servers] in
             #expect($0 == "bea@example.org")
-            return FoundServers(servers: servers, warning: nil, browser: nil)
+            return FoundServers(servers: servers, warning: nil, isGoogle: false)
         }
         await signIn.lookUp()
         #expect(signIn.path == [.address, .password])
@@ -39,14 +39,14 @@ struct SignInTests {
     }
 
     @Test func serversTheNetworkCouldHaveForgedAreShownFirst() async throws {
-        let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: "unencrypted", browser: nil) }
+        let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: "unencrypted", isGoogle: false) }
         await signIn.lookUp()
         #expect(signIn.path == [.address, .servers])
         #expect(signIn.found?.warning == "unencrypted")
     }
 
     @Test func serversNobodyKnowsAreTyped() async throws {
-        let signIn = try signIn { _ in nil }
+        let signIn = try signIn { _ in FoundServers(servers: nil, warning: "no settings", isGoogle: false) }
         await signIn.lookUp()
         #expect(signIn.path == [.address, .servers])
         #expect((signIn.form.imapPort, signIn.form.smtpPort) == ("993", "465"))
@@ -59,16 +59,16 @@ struct SignInTests {
     }
 
     @Test func microsoftIsSaidToComeLater() async throws {
-        let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: nil, browser: .microsoft) }
+        let signIn = try signIn { _ in throw MailError.NeedsBrowser(message: "later") }
         await signIn.lookUp()
         #expect(signIn.path == [.address])
-        #expect(signIn.words(for: .email)?.contains("Microsoft") == true)
+        #expect(signIn.words(for: .email) == "later")
     }
 
     @Test func goingBackDuringALookUpStaysBack() async throws {
         let signIn = try signIn { [servers] _ in
             try await Task.sleep(for: .milliseconds(100))
-            return FoundServers(servers: servers, warning: nil, browser: nil)
+            return FoundServers(servers: servers, warning: nil, isGoogle: false)
         }
         let looking = Task { await signIn.lookUp() }
         await Task.yield()
@@ -79,7 +79,7 @@ struct SignInTests {
 
     @Test func aServerThatCannotBeReachedKeepsWhatWasTypedAndNoAccount() async throws {
         let mail = try Mail.forTests()
-        let signIn = try signIn(mail) { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) }
+        let signIn = try signIn(mail) { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) }
         await signIn.lookUp()
         signIn.password = "secret"
         await signIn.signIn()
@@ -92,7 +92,7 @@ struct SignInTests {
     @Test func withoutANetworkThePasswordPageSaysSoAndStays() async throws {
         let signIn = SignIn(
             mail: try .forTests(),
-            find: { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) },
+            find: { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) },
             enter: { _, _, _ in throw MailError.Offline(message: "offline") }
         ) { Issue.record("signed in") }
         signIn.path = [.address]
@@ -110,7 +110,7 @@ struct SignInTests {
         var isSignedIn = false
         let signIn = SignIn(
             mail: try .forTests(),
-            find: { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) },
+            find: { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) },
             enter: { email, password, servers in entered = [email, password, servers.imapHost] }
         ) { isSignedIn = true }
         signIn.path = [.address]
@@ -125,7 +125,7 @@ struct SignInTests {
     }
 
     @Test func aPasswordIsNotKeptForAnotherAddress() async throws {
-        let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: nil, browser: nil) }
+        let signIn = try signIn { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) }
         await signIn.lookUp()
         signIn.password = "secret"
         signIn.path = [.address]

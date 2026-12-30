@@ -126,6 +126,10 @@ fn the_tabs_share_out_the_inbox() {
     let filed: usize = tabs.iter().map(|tab| in_tab(&tab.id)).sum();
     assert!((1..9).contains(&in_tab("primary")), "{}", in_tab("primary"));
     assert_eq!(filed, 9);
+    // The other folders have no tabs.
+    let sent = folder(&store, FolderRole::Sent).id;
+    let of_a_tab = store.conversations(sent, Some("promotions".to_owned())).unwrap();
+    assert_eq!(of_a_tab, store.conversations(sent, None).unwrap());
 }
 
 #[test]
@@ -382,4 +386,9 @@ fn an_email_whose_body_is_not_here_says_so() {
     store.add_sample_mail(12).unwrap();
     let older = newest_from(&store, FolderRole::Inbox, "Jonas", false);
     assert_eq!(older.body, Body::NotDownloaded);
+    let refused = store.download(older.id, None).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "This phone no longer has the password of bea@example.org."
+    );
 }

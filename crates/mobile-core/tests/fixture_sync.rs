@@ -70,7 +70,9 @@ fn an_account_syncs_into_an_empty_store_and_its_mail_opens() {
     for row in &rows {
         for message in store.conversation(inbox, row.id).unwrap().messages {
             if store.open_message(message.id, false).unwrap().body == Body::NotDownloaded {
-                store.download(message.id, ALICE.password).unwrap();
+                store
+                    .download(message.id, Some(ALICE.password.to_owned()))
+                    .unwrap();
             }
             match store.open_message(message.id, false).unwrap().body {
                 Body::NotDownloaded => panic!("{message:?} isn't downloaded"),
@@ -160,6 +162,12 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
     let again = store.add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT));
     assert_eq!(again.unwrap(), account);
     assert_eq!(store.accounts().unwrap().len(), 1);
+    let refused = store.sign_in_again(account, BOB.password);
+    assert!(
+        matches!(refused, Err(MailError::SignInRefused { .. })),
+        "{refused:?}"
+    );
+    store.sign_in_again(account, ALICE.password).unwrap();
     let refused = store.sync(account, BOB.password);
     assert!(
         matches!(refused, Err(MailError::SignInRefused { .. })),
@@ -183,7 +191,11 @@ fn watch(
 ) -> (std::sync::Arc<Syncing>, impl Fn() -> SyncNews + use<>) {
     let (sender, news) = std::sync::mpsc::channel();
     let syncing = store
-        .start_sync(account, password, std::sync::Arc::new(Heard(sender)))
+        .start_sync(
+            account,
+            Some(password.to_owned()),
+            std::sync::Arc::new(Heard(sender)),
+        )
         .unwrap();
     let next = move || news.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
     (syncing, next)
@@ -199,18 +211,20 @@ fn a_running_sync_counts_the_inbox_in_and_hears_of_new_mail() {
         .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
         .unwrap();
     let (syncing, next) = watch(&store, account, ALICE.password);
+    let seeded = u64::try_from(fixture::seeded("INBOX")).unwrap();
     let mut counted = Vec::new();
     loop {
         match next() {
-            SyncNews::Inbox { stored, total } => counted.push((stored, total)),
+            SyncNews::Inbox { stored, total } => {
+                assert!(stored < total && total == seeded, "{stored} of {total}");
+                counted.push(stored);
+            }
             SyncNews::InStep => break,
             SyncNews::Changed => {}
             other => panic!("{other:?}"),
         }
     }
-    let seeded = u64::try_from(fixture::seeded("INBOX")).unwrap();
     assert!(counted.is_sorted(), "{counted:?}");
-    assert_eq!(counted.last(), Some(&(seeded, seeded)));
 
     let inbox = || {
         let mut folders = store.folders().unwrap().into_iter();
@@ -243,7 +257,7 @@ fn a_sync_with_a_refused_password_ends_and_asks_to_sign_in() {
         .unwrap();
     let (syncing, next) = watch(&store, account, BOB.password);
     let news = next();
-    assert!(matches!(&news, SyncNews::Ended { sign_in: true, .. }), "{news:?}");
+    assert!(matches!(&news, SyncNews::Refused { .. }), "{news:?}");
     syncing.stop();
     store.remove_account(account).unwrap();
     assert!(store.accounts().unwrap().is_empty());
