@@ -265,7 +265,6 @@ impl Card {
         }
         if before.organisation != after.organisation {
             let at = self.position(|line| line.is("ORG"));
-            // Its departments stay.
             let had = at.map_or("", |at| self.lines[at].property().value);
             let departments = parts(had).split_off(1);
             let organisation = text_value(&after.organisation);

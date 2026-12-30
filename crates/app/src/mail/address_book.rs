@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use engine::{Account, AccountId, BookContact, ContactId};
+use engine::{Account, AccountId, BookContact, ContactId, Secret};
 use gpui_kit::{AppContext as _, Context, Task};
 use mail_service::contacts::{self, Error};
 use mail_store::{BookImport, KeptContact, Store};
@@ -162,10 +162,7 @@ impl Mail {
     }
 
     pub(crate) fn sync_contacts_of(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let Some(login) = self
-            .account(account)
-            .map(|saved| (saved.host.clone(), saved.username.clone()))
-        else {
+        let Some((username, password)) = self.contacts_login(account, cx) else {
             return;
         };
         if !self.contacts.running.insert(account) {
@@ -174,14 +171,8 @@ impl Mail {
         }
         cx.emit(MailEvent::Contacts);
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
-        let passwords = self.profile.passwords.clone();
         let syncing = cx.background_spawn(async move {
-            let (host, username) = login;
-            let password = passwords
-                .get(&host, &username)
-                .ok()
-                .flatten()
-                .ok_or(Error::SignIn)?;
+            let password = password.await?;
             contacts::sync(&mut Store::open(&database, &key)?, account, &username, &password)
         });
         cx.spawn(async move |this, cx| {
@@ -209,6 +200,21 @@ impl Mail {
         .detach();
     }
 
+    /// The username of `account`, and its password, which is read off the UI thread.
+    fn contacts_login(
+        &self,
+        account: AccountId,
+        cx: &Context<Self>,
+    ) -> Option<(String, Task<Result<Secret, Error>>)> {
+        let saved = self.account(account)?;
+        let (host, username) = (saved.host.clone(), saved.username.clone());
+        let passwords = self.profile.passwords.clone();
+        let user = username.clone();
+        let password = cx
+            .background_spawn(async move { passwords.get(&host, &user).ok().flatten().ok_or(Error::SignIn) });
+        Some((username, password))
+    }
+
     /// Finds `account`'s address book on `server` and syncs its contacts from now on.
     pub(crate) fn start_contacts_sync(
         &self,
@@ -216,17 +222,11 @@ impl Mail {
         server: String,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), Error>> {
-        let Some(saved) = self.account(account) else {
+        let Some((username, password)) = self.contacts_login(account, cx) else {
             return Task::ready(Err(Error::SignIn));
         };
-        let (host, username) = (saved.host.clone(), saved.username.clone());
-        let passwords = self.profile.passwords.clone();
         let finding = cx.background_spawn(async move {
-            let password = passwords
-                .get(&host, &username)
-                .ok()
-                .flatten()
-                .ok_or(Error::SignIn)?;
+            let password = password.await?;
             contacts::find_book(&server, &username, &password)
         });
         cx.spawn(async move |this, cx| {

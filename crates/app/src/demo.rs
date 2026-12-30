@@ -578,7 +578,7 @@ const KEPT_NEWSLETTER: &str = "From - Fri Mar 22 08:00:00 2024\nX-Mozilla-Status
     <img src=\"https://lighthouse.example/coast.jpg\" width=\"480\" height=\"240\" alt=\"The coast\">\n\n";
 
 /// Contacts another app exported, of whom `other-keys` of the driver gives the first four a key.
-pub(crate) const CONTACTS: &str = "BEGIN:VCARD\nVERSION:3.0\nUID:ines\nN:Laurent;Inès;;;\nFN:Inès Laurent\n\
+pub const CONTACTS: &str = "BEGIN:VCARD\nVERSION:3.0\nUID:ines\nN:Laurent;Inès;;;\nFN:Inès Laurent\n\
     ORG:Atelier Laurent\nEMAIL;TYPE=work:ines@example.org\nEMAIL;TYPE=home:ines.laurent@post.example\n\
     TEL;TYPE=cell:+33 6 12 34 56 78\nNOTE:Prints the etchings. Call before noon\\, never on Mondays.\nEND:VCARD\n\
     BEGIN:VCARD\nVERSION:3.0\nUID:hugo\nN:Brandt;Hugo;;;\nFN:Hugo Brandt\nORG:Brandt & Söhne\n\

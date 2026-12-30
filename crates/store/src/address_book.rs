@@ -92,17 +92,12 @@ impl Store {
                 notes: String::new(),
             };
             let name = contact.called().to_owned();
-            let BookContact {
-                emails,
-                phone,
-                organisation,
-                ..
-            } = contact;
             Ok(BookRow {
                 id: ContactId(row.get(0)?),
-                detail: emails
+                detail: contact
+                    .emails
                     .into_iter()
-                    .chain([phone, organisation])
+                    .chain([contact.phone, contact.organisation])
                     .find(|text| !text.is_empty() && *text != name)
                     .unwrap_or_default(),
                 name,
@@ -308,15 +303,7 @@ impl Store {
                 .optional()?;
             let mut mine = None;
             let id = match had {
-                None => {
-                    tx.execute(
-                        "INSERT INTO address_book
-                             (name, phone, organisation, notes, sorts, words, uid, card)
-                         VALUES ('', '', '', '', '', '', '', '')",
-                        [],
-                    )?;
-                    ContactId(u64::try_from(tx.last_insert_rowid()).unwrap_or_default())
-                }
+                None => blank(&tx, None)?,
                 Some(had) if had.waiting == DELETE => {
                     tx.execute(
                         "UPDATE address_book SET etag = ?2 WHERE id = ?1",
@@ -478,17 +465,24 @@ impl Had {
     }
 }
 
-/// A new contact with `card`, which reads as `contact`.
-fn add(tx: &Transaction, card: &str, contact: &BookContact) -> Result<ContactId> {
-    let account: Option<u64> = tx
-        .prepare_cached("SELECT min(account_id) FROM contacts_servers")?
-        .query_row([], |row| row.get(0))?;
+/// A row for [`fill`], still to be sent to the server of `account` if it has one.
+fn blank(tx: &Transaction, account: Option<u64>) -> Result<ContactId> {
     tx.execute(
         "INSERT INTO address_book (account_id, name, phone, organisation, notes, sorts, words, uid, card, waiting)
          VALUES (?1, '', '', '', '', '', '', '', '', ?2)",
         params![account, if account.is_some() { UPLOAD } else { NOTHING }],
     )?;
-    let id = ContactId(u64::try_from(tx.last_insert_rowid()).unwrap_or_default());
+    Ok(ContactId(
+        u64::try_from(tx.last_insert_rowid()).unwrap_or_default(),
+    ))
+}
+
+/// A new contact with `card`, which reads as `contact`.
+fn add(tx: &Transaction, card: &str, contact: &BookContact) -> Result<ContactId> {
+    let account: Option<u64> = tx
+        .prepare_cached("SELECT min(account_id) FROM contacts_servers")?
+        .query_row([], |row| row.get(0))?;
+    let id = blank(tx, account)?;
     fill(tx, id, card, contact)?;
     for email in &contact.emails {
         tx.prepare_cached("DELETE FROM forgotten_contacts WHERE address = ?1")?

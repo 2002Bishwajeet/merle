@@ -457,8 +457,7 @@ impl ContactsScreen {
         self.reading = false;
         self.reload(None, window, cx);
         self.list.update(cx, |list, cx| list.focus(window, cx));
-        let toast = status_toast(window, said, cx);
-        window.push_notification(toast, cx);
+        say(said, window, cx);
     }
 
     fn choose_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -481,11 +480,7 @@ impl ContactsScreen {
                 },
                 Err(error) => text!("address_book.not_imported", why = error),
             };
-            cx.update(|window, cx| {
-                let toast = status_toast(window, said, cx);
-                window.push_notification(toast, cx);
-            })
-            .ok();
+            cx.update(|window, cx| say(said, window, cx)).ok();
         })
         .detach();
     }
@@ -528,11 +523,7 @@ impl ContactsScreen {
                 Ok(name) => text!("address_book.exported", file = name),
                 Err(error) => text!("address_book.not_exported", why = error),
             };
-            cx.update(|window, cx| {
-                let toast = status_toast(window, said, cx);
-                window.push_notification(toast, cx);
-            })
-            .ok();
+            cx.update(|window, cx| say(said, window, cx)).ok();
         })
         .detach();
     }
@@ -1033,6 +1024,11 @@ impl Render for ContactsScreen {
                 )
             })
     }
+}
+
+fn say(said: SharedString, window: &mut Window, cx: &mut App) {
+    let toast = status_toast(window, said, cx);
+    window.push_notification(toast, cx);
 }
 
 /// How it stands with the key of an address, under it.
