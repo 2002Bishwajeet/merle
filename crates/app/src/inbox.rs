@@ -2137,7 +2137,7 @@ impl Inbox {
                 self.end_send_window(*draft, window, cx);
                 window.push_notification(problem.clone(), cx);
             }
-            MailEvent::Inbox(_) => {}
+            MailEvent::Inbox(_) | MailEvent::KeysLookedUp => {}
         }
     }
 
@@ -11910,12 +11910,21 @@ pub(crate) mod tests {
                 assert_eq!(left, 0);
             }),
             ("discard a draft", |demo, cx| {
+                let in_front = |cx: &mut TestAppContext| {
+                    cx.update(|cx| {
+                        let inbox = demo.inbox.read(cx);
+                        inbox.compose().map(|open| open.read(cx).draft_id())
+                    })
+                };
+                let taken_back = in_front(cx);
                 demo.run(cx, &|inbox, window, cx| {
                     inbox.new_message(&NewMessage, window, cx);
                 });
+                assert_ne!(in_front(cx), taken_back);
                 click(demo, cx, "compose-discard");
                 demo.press(cx, "enter");
-                assert!(cx.update(|cx| demo.inbox.read(cx).compose().is_none()));
+                assert!(taken_back.is_some());
+                assert_eq!(in_front(cx), taken_back, "its neighbour in the strip");
             }),
             ("unsubscribe by email", |demo, cx| {
                 let how = mail_mime::Unsubscribe::Mail {

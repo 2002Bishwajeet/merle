@@ -328,6 +328,8 @@ pub enum MailEvent {
     Queued(u64),
     /// This draft wasn't sent: a sentence saying why.
     NotSent(u64, String),
+    /// A lookup of recipients' keys online ended: there may be new ones in the store.
+    KeysLookedUp,
 }
 
 /// A message body, or why it isn't here yet.

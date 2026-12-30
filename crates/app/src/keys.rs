@@ -107,6 +107,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn no_binding_of_the_app_uses_the_other_platforms_command_key(cx: &mut TestAppContext) {
+        let ctrl_everywhere = [NEXT_DRAFT, PREVIOUS_DRAFT].map(|chord| Keystroke::parse(chord).unwrap());
         let wrong = cx.update(|cx| {
             gpui_kit::init(cx);
             let kit = cx.key_bindings().borrow().bindings().len();
@@ -119,7 +120,7 @@ mod tests {
                 .filter(|binding| {
                     binding.keystrokes().iter().any(|keystroke| {
                         let modifiers = keystroke.modifiers();
-                        if keystroke.key() == "tab" {
+                        if ctrl_everywhere.contains(keystroke.inner()) {
                             false
                         } else if MACOS {
                             modifiers.control

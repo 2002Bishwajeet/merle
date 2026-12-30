@@ -542,6 +542,11 @@ impl Compose {
             this.caret_moved(window, cx);
         }));
         subscriptions.push(cx.observe_global::<gpui_kit::component::Theme>(Self::underline_misspelt));
+        subscriptions.push(cx.subscribe(&mail, |this, _, event: &MailEvent, cx| {
+            if matches!(event, MailEvent::KeysLookedUp) {
+                this.refresh_keys(cx);
+            }
+        }));
         subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
         subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
@@ -715,7 +720,8 @@ impl Compose {
     }
 
     /// Looks up online the keys of the recipients added without one, typed in full rather than
-    /// still being typed, then checks the keys again.
+    /// still being typed, then has the keys checked again: by the editor the draft has by then, as
+    /// this one may be gone.
     fn find_keys(&mut self, cx: &mut Context<Self>) {
         let added: Vec<String> = [&self.to, &self.cc, &self.bcc]
             .into_iter()
@@ -728,9 +734,10 @@ impl Compose {
         }
         self.looked_up.extend(added.iter().cloned());
         let finding = self.mail.update(cx, |mail, cx| mail.find_keys(added, cx));
-        cx.spawn(async move |this, cx| {
+        let mail = self.mail.downgrade();
+        cx.spawn(async move |_, cx| {
             if finding.await {
-                this.update(cx, Self::refresh_keys).ok();
+                mail.update(cx, |_, cx| cx.emit(MailEvent::KeysLookedUp)).ok();
             }
         })
         .detach();
@@ -2133,6 +2140,7 @@ impl Render for Compose {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::{Arc, Mutex, mpsc};
 
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
@@ -2973,6 +2981,60 @@ mod tests {
         );
     }
 
+    /// Keys online that answer each request with `key`, once it is let go.
+    struct HeldKeys {
+        let_go: Mutex<mpsc::Receiver<()>>,
+        key: Vec<u8>,
+    }
+
+    impl mail_pgp::KeyClient for HeldKeys {
+        fn get(&self, _: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
+            self.let_go.lock().unwrap().recv().ok();
+            Ok(Some(self.key.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_found_after_its_draft_was_switched_away_from_and_back_reaches_the_new_editor(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let bob_key = mail_pgp::PublicKey::from_armored(BOB_KEY).unwrap();
+        let (let_go, held) = mpsc::channel();
+        let keys = HeldKeys {
+            let_go: Mutex::new(held),
+            key: bob_key.to_bytes().unwrap(),
+        };
+        let (_directory, mail, _account, window, before) = opened_with(
+            cx,
+            |profile| profile.keys = Arc::new(keys),
+            |mail, account, cx| {
+                mail.change_settings(|settings| settings.find_keys = true, cx)
+                    .unwrap();
+                LocalDraft {
+                    account,
+                    to: Vec::new(),
+                    ..draft()
+                }
+            },
+        )
+        .await;
+        add(cx, window, "bob@example.org, ");
+        cx.run_until_parked();
+        let after = cx
+            .update_window(window, |_, window, cx| {
+                before.update(cx, |before, cx| before.flush(cx).detach());
+                let id = before.read(cx).draft_id();
+                let kept = mail.read(cx).store().draft(id).unwrap().expect("kept");
+                cx.new(|cx| Compose::new(mail.clone(), kept, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| after.read(cx).keys.unknown.len()), 1);
+        let_go.send(()).unwrap();
+        wait_until(cx, |cx| after.read(cx).keys.unaccepted == ["bob@example.org"]);
+    }
+
     /// Looks bob@ up twice in a row with the fixture answering `routes`: whether each looked him
     /// up, and how many requests were sent in all.
     async fn bob_looked_up_twice(cx: &mut TestAppContext, routes: &[(&str, u16)]) -> (Vec<bool>, usize) {
@@ -3160,11 +3222,11 @@ mod tests {
             cx.subscribe(&compose, move |_, _: &Closed, _| closed.set(true))
                 .detach();
         });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.click("compose-close", cx);
-        })
-        .unwrap();
+        press(window, &["escape"], cx);
+        cx.run_until_parked();
+        assert!(!closed.get(), "Esc only folds it");
+        cx.update_window(window, |_, window, cx| window.click("compose-close", cx))
+            .unwrap();
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(
@@ -3802,13 +3864,16 @@ mod tests {
             assert_eq!(said == "Not saved", fails, "{said}");
             assert_eq!(said.starts_with("Saved "), !fails, "{said}");
             autosaved(cx, &compose);
+            let asked = |cx: &mut TestAppContext| {
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| window.has_active_dialog(cx))
+                    .unwrap()
+            };
+            press(window, &["escape"], cx);
+            assert_eq!((asked(cx), closed.get()), (false, false), "Esc only folds it");
             cx.update_window(window, |_, window, cx| window.click("compose-close", cx))
                 .unwrap();
-            cx.run_until_parked();
-            let asked = cx
-                .update_window(window, |_, window, cx| window.has_active_dialog(cx))
-                .unwrap();
-            assert_eq!((asked, closed.get()), (fails, !fails));
+            assert_eq!((asked(cx), closed.get()), (fails, !fails));
         }
     }
 
