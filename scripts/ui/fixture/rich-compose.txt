@@ -1,7 +1,8 @@
 # Against the local mail fixture, after alice.txt added alice's account to this profile: write
-# to bob with formatting (#56): a bold heading line, a bulleted list made with the shortcuts, a
-# link from Ctrl-K, and an image dropped into the text, then send it over the fixture's SMTP
-# server and open it in alice's Sent, where it shows as HTML. Light and dark at each step.
+# to bob with formatting, shown as it is typed (#56, #210): a bold heading line, a bulleted list
+# made with the shortcuts, a link from its dialog, and an image dropped into the text, then send
+# it over the fixture's SMTP server and open it in alice's Sent, where it shows as HTML. Ctrl-K in
+# the text opens the palette. Light and dark at each step.
 wait-idle 60000
 key ctrl-k
 type alice
@@ -18,21 +19,35 @@ type Agenda
 key ctrl-a
 key ctrl-b
 key end
+key ctrl-b
 key enter
+key ctrl-shift-8
 type Coffee at nine
 key enter
 type Lunch at noon
-key shift-up
-key ctrl-shift-8
-key end
 key enter
 key enter
 type The menu
 key shift-home
-key ctrl-k
-type https://example.org/menu
+key ctrl-shift-k
+wait 500
+expect dialog
+screenshot rich-compose-04-link-light.png
+appearance dark
+screenshot rich-compose-04-link-dark.png
+appearance light
+type example.org/menu
+key enter
+wait 500
+expect-gone dialog
 key end
 key enter
+key ctrl-k
+wait 500
+expect dialog
+key escape
+wait 500
+expect-gone dialog
 screenshot rich-compose-01-written-light.png
 drop compose-body rich-compose-01-written-light.png
 wait-idle

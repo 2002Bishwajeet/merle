@@ -111,6 +111,15 @@ Why: Merle runs without transparent huge pages (#787), and the programs it start
 
 The programs the desktop portal starts, GPUI's last resort, aren't Merle's to change.
 
+**Give the HTML that text was copied with** (#210).
+
+Why: a message being written keeps the formatting of what is pasted, and the published crate reads only plain text from other programs. When a program offers `text/html` beside its text, the string's metadata is now `text/html,` and that HTML. Merle asks macOS and Windows for it itself.
+
+- `src/linux/copied_html.rs` (new): text with its HTML, and the test.
+- `src/linux/wayland/clipboard.rs`, `src/linux/x11/clipboard.rs`: ask for it with the text.
+- `src/linux.rs`: the new module.
+- `Cargo.toml`: a test target for `copied_html.rs`.
+
 ## Moving to a new engine version
 
 A GPUI Kit upgrade that needs another version leaves a patch unused, and the gate fails (`scripts/harness/patches.sh`). The copies take the same version, and gpui-pre-linux's changes need gpui-pre-wgpu's. Then, for each `<crate>`:

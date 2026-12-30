@@ -4,6 +4,7 @@
 //! the clipboard, undo and the input method.
 
 mod a11y;
+mod copied_html;
 mod element;
 mod layout;
 
@@ -38,6 +39,7 @@ use mail_mime::{document_to_html, document_to_text, html_to_document};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use self::a11y::TextRuns;
+use self::copied_html::{HTML, copied_html};
 use self::element::EditorElement;
 use self::layout::{Layout, Look, Overlays};
 use crate::attachments::render_image;
@@ -48,8 +50,6 @@ use crate::thumbnail::thumbnail;
 const UNDO_DEPTH: usize = 100;
 /// The longest side a picture is decoded to: enough for the tallest one shown on a screen of twice the pixels.
 const PICTURE_SIDE: u32 = 960;
-/// What the HTML of copied text follows in the clipboard's metadata.
-const HTML: &str = "text/html,";
 
 /// An image of the draft, as the text shows it.
 enum Picture {
@@ -345,6 +345,8 @@ impl Editor {
                 this.update(cx, |this, cx| {
                     this.pictures.insert(id, picture);
                     this.stale = true;
+                    // The picture pushes the caret after it out of view.
+                    this.caret_moved = true;
                     cx.notify();
                 })
                 .ok();
@@ -803,8 +805,8 @@ impl Editor {
 
     /// Puts what was copied in place of what is selected: formatted when it was, which plain text leaves out.
     fn paste_item(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) {
-        let html = item.metadata().and_then(|metadata| metadata.strip_prefix(HTML));
-        let mut pasted = match html.filter(|_| !self.plain).map(html_to_document) {
+        let html = if self.plain { None } else { copied_html(item) };
+        let mut pasted = match html.as_deref().map(html_to_document) {
             Some(document) if !document.is_empty() => document,
             _ => clean(&item.text().unwrap_or_default()).into(),
         };
