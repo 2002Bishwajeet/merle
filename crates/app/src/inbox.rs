@@ -3020,7 +3020,7 @@ impl Inbox {
             senders.extend(
                 row.from
                     .iter()
-                    .map(|sender| (sender.email.to_lowercase(), labels::sender(Some(sender)))),
+                    .map(|sender| (sender.email.to_lowercase(), format::sender(Some(sender)))),
             );
         }
         if messages.is_empty() {
