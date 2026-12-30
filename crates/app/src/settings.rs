@@ -15,10 +15,13 @@ mod identities;
 mod inbox;
 mod notifications;
 mod own_keys;
+mod photo_sample;
 mod preview;
 mod rules;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Appearance, Category, Density, Settings, TextSize, UpdateChannel};
@@ -201,6 +204,8 @@ pub struct SettingsScreen {
     focus: FocusHandle,
     area: Area,
     scroll: ScrollHandle,
+    /// Whether `Pictures in mail` has come into view, once the reader led there.
+    pictures_in_view: Option<Rc<Cell<bool>>>,
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
     /// The control whose last change wasn't saved, and why.
@@ -310,6 +315,7 @@ impl SettingsScreen {
             focus,
             area: Area::default(),
             scroll: ScrollHandle::new(),
+            pictures_in_view: None,
             saved: None,
             failed: None,
             opened: None,
@@ -365,6 +371,7 @@ impl SettingsScreen {
         self.close_account(window, cx);
         self.area = area;
         self.scroll = ScrollHandle::new();
+        self.pictures_in_view = None;
         self.saved = None;
         self.failed = None;
         self.opened = None;
@@ -392,6 +399,12 @@ impl SettingsScreen {
         }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Shows Inbox with `Pictures in mail` in view.
+    pub(crate) fn show_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Area::Inbox, window, cx);
+        self.pictures_in_view = Some(Rc::default());
     }
 
     /// Applies `change` to the settings, keeps it in the store and stamps the view "Saved", or says
@@ -616,8 +629,6 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -999,6 +1010,65 @@ mod tests {
             ]
         );
         assert_eq!((before, after), (([true, false], false), ([false, true], true)));
+    }
+
+    const SENDER_PHOTOS: [&str; 3] = [
+        "sender-photos-keys_only",
+        "sender-photos-written_to",
+        "sender-photos-everyone",
+    ];
+
+    #[gpui_kit::test]
+    async fn the_choices_of_senders_photos_say_what_gravatar_learns_and_the_narrowest_is_the_first(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Inbox, cx);
+        let said = SENDER_PHOTOS.map(|id| opened.says(id, cx).expect("the choice shows"));
+        assert_eq!(
+            said,
+            [
+                "Only from their keys. Nobody is asked. This is how Merle comes.",
+                "Also ask Gravatar about people you've written to. Gravatar can tell that you know them.",
+                "Also ask Gravatar about everyone. Gravatar can tell who writes to you, and when.",
+            ]
+        );
+        let chosen = |cx: &mut TestAppContext| {
+            SENDER_PHOTOS.map(|id| opened.find(id, cx).and_then(|found| found.checked()) == Some(true))
+        };
+        assert_eq!(chosen(cx), [true, false, false]);
+        opened.click("sender-photos-everyone", cx);
+        assert_eq!(chosen(cx), [false, false, true]);
+        assert_eq!(opened.stored(cx).sender_photos, engine::SenderPhotos::Everyone);
+    }
+
+    #[gpui_kit::test]
+    async fn the_sample_rows_follow_the_choice_of_photos_and_ask_nobody(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        let gravatar = fixture::HttpServer::start(Vec::new());
+        opened.mail.update(cx, |mail, _| {
+            mail.profile.gravatar = crate::gravatar::Gravatar::via(&gravatar.base());
+            let account = mail.accounts()[0].account.id;
+            mail.set_status(account, crate::mail::Status::UpToDate);
+        });
+        opened.show(Area::Inbox, cx);
+        let faces = SENDER_PHOTOS.map(|choice| {
+            opened.click(choice, cx);
+            cx.executor().advance_clock(Duration::from_secs(60));
+            cx.run_until_parked();
+            cx.update_window(opened.window, |_, window, _| {
+                [0_usize, 1, 2].map(|at| {
+                    let row = window.within(("photo-sample", at));
+                    row.try_find("avatar-photo").is_some()
+                })
+            })
+            .unwrap()
+        });
+        assert_eq!(
+            faces,
+            [[true, false, false], [true, true, false], [true, true, true]]
+        );
+        assert_eq!(gravatar.requested(), [""; 0]);
     }
 
     #[gpui_kit::test]

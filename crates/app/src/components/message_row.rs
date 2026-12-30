@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use super::Avatar;
+use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
 
 pub use engine::Density;
@@ -25,6 +26,7 @@ const KEPT_HERE: &str = "On this computer";
 pub struct MessageRow {
     sender: SharedString,
     address: SharedString,
+    photo: Option<Photo>,
     count: usize,
     subject: SharedString,
     snippet: SharedString,
@@ -52,6 +54,7 @@ impl MessageRow {
         Self {
             sender: sender.into(),
             address: SharedString::default(),
+            photo: None,
             count: 1,
             subject: subject.into(),
             snippet: SharedString::default(),
@@ -75,6 +78,12 @@ impl MessageRow {
     /// until it is set.
     pub fn address(mut self, address: impl Into<SharedString>) -> Self {
         self.address = address.into();
+        self
+    }
+
+    /// The sender's photo, in place of their letter.
+    pub(crate) fn photo(mut self, photo: Option<Photo>) -> Self {
+        self.photo = photo;
         self
     }
 
@@ -288,12 +297,9 @@ impl MessageRow {
                 .size(theme::avatar_size())
                 .into_any_element();
         }
-        let address = if self.address.is_empty() {
-            &self.sender
-        } else {
-            &self.address
-        };
-        Avatar::new(&self.sender, address).into_any_element()
+        Avatar::of_sender(&self.sender, &self.address)
+            .photo(self.photo.clone())
+            .into_any_element()
     }
 
     /// The flag and the time at the row's right edge, hidden under the buttons of a hovered row.

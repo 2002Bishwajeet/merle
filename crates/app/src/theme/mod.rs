@@ -835,6 +835,11 @@ pub fn reader_avatar_size() -> Rems {
     rems(40. / REM_SIZE)
 }
 
+/// The button around the reader's avatar, and the margin that keeps the avatar where it is without one.
+pub fn reader_avatar_button() -> (Rems, Rems) {
+    (rems(48. / REM_SIZE), rems(-4. / REM_SIZE))
+}
+
 /// The height of the reader's one-line remote content bar.
 pub fn remote_bar_height() -> Rems {
     rems(28. / REM_SIZE)
@@ -1141,6 +1146,16 @@ pub fn sample_avatar() -> Rems {
 /// The least width of the choices beside that desktop; without it they stand over it.
 pub fn notification_choices_min_width() -> Rems {
     rems(190. / REM_SIZE)
+}
+
+/// The rows of mail that show whose photo a choice brings.
+pub fn photo_sample_width() -> Rems {
+    rems(320. / REM_SIZE)
+}
+
+/// The least width of the choices beside those rows; without it they stand over them.
+pub fn photo_choices_min_width() -> Rems {
+    rems(300. / REM_SIZE)
 }
 
 /// The track quiet hours are set on.

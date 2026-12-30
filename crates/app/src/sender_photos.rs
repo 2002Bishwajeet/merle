@@ -7,12 +7,12 @@ use std::collections::HashMap;
 use std::ops::{ControlFlow, RangeInclusive};
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::{Acceptance, MessageId};
+use engine::{Acceptance, MailboxId, MessageId};
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use mail_pgp::PublicKey;
 
 use crate::gravatar::{Gravatar, Missing, code};
-use crate::mail::{Bodies, Mail};
+use crate::mail::{AccountState, Bodies, Mail};
 use crate::photo::{Photo, SENDER_SIDE, sender_png};
 
 /// How many photos are kept decoded, at 84 KB each.
@@ -27,15 +27,47 @@ const LOOK_AGAIN: Duration = Duration::from_secs(10);
 /// less than the least of them is left for the next time, so that no request says when a message came.
 const WAIT: RangeInclusive<u64> = 5..=30;
 
+/// Photos drawn at most this long apart are on screen together.
+const A_FRAME: Duration = Duration::from_millis(100);
+
+/// A message where it is listed: in Junk it is looked up anew.
+pub(crate) type Listed = (MailboxId, MessageId);
 /// An address in lower case, and the message its avatar is drawn for.
-type Sender = (MessageId, String);
+type Sender = (Listed, String);
+
+/// Where the photo of a sender comes from, which says nothing about who wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PhotoSource {
+    /// The user's own, on mail one of their accounts sent.
+    Account,
+    Key,
+    Gravatar,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SenderPhoto {
+    pub(crate) photo: Photo,
+    pub(crate) source: PhotoSource,
+}
+
+#[derive(Clone, Copy)]
+struct LookedUp {
+    at: Instant,
+    drawn: Instant,
+    has_photo: bool,
+}
+
+struct Held {
+    address: String,
+    photo: SenderPhoto,
+    drawn: Instant,
+}
 
 #[derive(Default)]
 pub(crate) struct SenderPhotos {
-    /// The photos drawn last by address, the latest at the end.
-    photos: Vec<(String, Photo)>,
-    /// When each sender was last looked up here, and whether they have a photo.
-    looked_up: HashMap<Sender, (Instant, bool)>,
+    /// The photos drawn last, the latest at the end.
+    photos: Vec<Held>,
+    looked_up: HashMap<Sender, LookedUp>,
     to_look_up: Vec<Sender>,
     looking_up: Option<Task<()>>,
     /// Whom to ask about, and when each was queued.
@@ -45,44 +77,77 @@ pub(crate) struct SenderPhotos {
 
 impl SenderPhotos {
     /// The photo of `address` if it is still in memory, now the one drawn last.
-    fn drawn(&mut self, address: &str) -> Option<Photo> {
-        let at = self.photos.iter().position(|(of, _)| of == address)?;
+    fn drawn(&mut self, address: &str, now: Instant) -> Option<SenderPhoto> {
+        let at = self.photos.iter().position(|held| held.address == address)?;
         self.photos[at..].rotate_left(1);
-        self.photos.last().map(|(_, photo)| photo.clone())
+        let held = self.photos.last_mut()?;
+        held.drawn = now;
+        Some(held.photo.clone())
     }
 
-    /// Keeps `photo` as the one of `address`, drawn last, and returns the one let go for it.
-    fn keep(&mut self, address: &str, photo: Photo) -> Option<Photo> {
-        let before = self.photos.iter().position(|(of, _)| of == address);
-        let (kept, let_go) = match before.map(|at| self.photos.remove(at).1) {
+    /// Keeps `photo` as the one of `address`, and returns the one it takes the place of.
+    fn keep(&mut self, address: &str, photo: SenderPhoto, now: Instant) -> Option<SenderPhoto> {
+        let before = self.photos.iter().position(|held| held.address == address);
+        let (photo, replaced) = match before.map(|at| self.photos.remove(at).photo) {
             Some(shown) if shown == photo => (shown, None),
             shown => (photo, shown),
         };
-        self.photos.push((address.to_owned(), kept));
-        let first = (self.photos.len() > PHOTOS).then(|| self.photos[0].0.clone());
-        let_go.or_else(|| self.forget(&first?))
+        self.photos.push(Held {
+            address: address.to_owned(),
+            photo,
+            drawn: now,
+        });
+        replaced
     }
 
-    /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait.
+    /// Whether the photo of `address`, drawn at `drawn`, can be kept without letting go of one on screen
+    /// with it. Of more senders than fit, each would otherwise take the place of another for ever.
+    fn fits(&self, address: &str, drawn: Instant) -> bool {
+        self.photos.len() < PHOTOS
+            || self.photos.iter().any(|held| held.address == address)
+            || self
+                .photos
+                .first()
+                .is_some_and(|held| held.drawn + A_FRAME < drawn)
+    }
+
+    /// Lets go of the photo drawn longest ago when there is one too many. The next draw looks it up again.
+    fn make_room(&mut self) -> Option<SenderPhoto> {
+        if self.photos.len() <= PHOTOS {
+            return None;
+        }
+        let first = self.photos.remove(0);
+        self.looked_up.retain(|(_, address), _| *address != first.address);
+        Some(first.photo)
+    }
+
+    /// Has the next draw look again for those who had no photo, as the junk filter has judged more mail.
+    pub(crate) fn look_for_missing(&mut self) {
+        self.looked_up.retain(|_, known| known.has_photo);
+    }
+
+    /// Queues `sender` to be looked up, in place of the one drawn longest ago when too many wait or are
+    /// remembered.
     fn look_up_soon(&mut self, sender: Sender, now: Instant) {
-        if self.looked_up.len() >= LOOKED_UP {
-            self.looked_up.retain(|_, (at, _)| *at + LOOK_AGAIN > now);
+        if let Some(known) = self.looked_up.get_mut(&sender) {
+            known.at = now;
+        } else {
+            if self.looked_up.len() >= LOOKED_UP {
+                let passed = self.looked_up.iter().min_by_key(|(_, known)| known.drawn);
+                if let Some(passed) = passed.map(|(sender, _)| sender.clone()) {
+                    self.looked_up.remove(&passed);
+                }
+            }
+            let known = LookedUp {
+                at: now,
+                drawn: now,
+                has_photo: false,
+            };
+            self.looked_up.insert(sender.clone(), known);
         }
-        if self.looked_up.len() >= LOOKED_UP {
-            self.looked_up.clear();
-        }
-        let has_photo = self.looked_up.get(&sender).is_some_and(|(_, photo)| *photo);
-        self.looked_up.insert(sender.clone(), (now, has_photo));
         if let Some(passed) = queue(&mut self.to_look_up, sender) {
             self.looked_up.remove(&passed);
         }
-    }
-
-    /// Lets go of the photo of `address`, which the next draw looks up again.
-    fn forget(&mut self, address: &str) -> Option<Photo> {
-        self.looked_up.retain(|(_, of), _| of != address);
-        let at = self.photos.iter().position(|(of, _)| of == address)?;
-        Some(self.photos.remove(at).1)
     }
 }
 
@@ -95,13 +160,19 @@ fn queue<T>(waiting: &mut Vec<T>, sender: T) -> Option<T> {
 /// What there is here for a sender.
 #[derive(Default)]
 struct Found {
-    photo: Option<Photo>,
+    photo: Option<SenderPhoto>,
     may_ask: bool,
 }
 
-/// Reads the photo of `address` from their key, unless the user rejected it, or what gravatar.com had.
-/// Nothing for mail that may be junk. The store is free while a photo is decoded.
-fn look_up(bodies: &Bodies, (message, address): &Sender, now: SystemTime) -> mail_store::Result<Found> {
+/// Reads the photo of `address`: `own`, or the one in their key, unless the user rejected it, or what
+/// gravatar.com had. Nothing for mail that may be junk. The store is free while a photo is decoded.
+fn look_up(
+    bodies: &Bodies,
+    ((_, message), address): &Sender,
+    own: Option<Photo>,
+    now: SystemTime,
+) -> mail_store::Result<Found> {
+    let from = |source| move |photo| SenderPhoto { photo, source };
     let read = bodies.with_store(|store| {
         if store.may_be_junk(*message)? {
             return Ok(None);
@@ -118,10 +189,12 @@ fn look_up(bodies: &Bodies, (message, address): &Sender, now: SystemTime) -> mai
     let Some((key, kept, may_ask)) = read else {
         return Ok(Found::default());
     };
-    let in_key = key.and_then(|kept| photo_in_key(&kept.key, address, now));
+    let ours = own
+        .map(from(PhotoSource::Account))
+        .or_else(|| photo_in_key(&key?.key, address, now).map(from(PhotoSource::Key)));
     Ok(Found {
-        may_ask: may_ask && in_key.is_none(),
-        photo: in_key.or_else(|| Photo::decode(&kept?)),
+        may_ask: may_ask && ours.is_none(),
+        photo: ours.or_else(|| Photo::decode(&kept?).map(from(PhotoSource::Gravatar))),
     })
 }
 
@@ -153,7 +226,7 @@ fn ask(
 
 /// Asks about `senders` one after another, and stops at the first request without an answer.
 async fn ask_in_turn(mail: WeakEntity<Mail>, senders: Vec<Sender>, cx: &mut AsyncApp) {
-    for (message, address) in senders {
+    for ((_, message), address) in senders {
         let asking = mail.update(cx, |mail, cx| {
             let (gravatar, bodies, address) = (mail.profile.gravatar.clone(), mail.bodies(), address.clone());
             mail.any_online()
@@ -170,12 +243,7 @@ async fn ask_in_turn(mail: WeakEntity<Mail>, senders: Vec<Sender>, cx: &mut Asyn
                 return;
             }
         }
-        let shown = mail.update(cx, |mail, cx| {
-            if let Some(old) = mail.sender_photos.forget(&address) {
-                old.drop_images(cx);
-            }
-        });
-        if shown.is_err() {
+        if mail.update(cx, |mail, cx| mail.look_again(&address, cx)).is_err() {
             return;
         }
     }
@@ -183,36 +251,63 @@ async fn ask_in_turn(mail: WeakEntity<Mail>, senders: Vec<Sender>, cx: &mut Asyn
 
 impl Mail {
     /// The photo of `address`, whose avatar is drawn for `message`, if it is in memory. Otherwise it is
-    /// looked up for a later draw, and gravatar.com asked in a while if it may be.
+    /// looked up, which draws the window again once it is found, and gravatar.com asked in a while if it
+    /// may be.
     pub(crate) fn sender_photo(
         &mut self,
-        message: MessageId,
+        message: Listed,
         address: &str,
         cx: &mut Context<Self>,
-    ) -> Option<Photo> {
+    ) -> Option<SenderPhoto> {
         let sender = (message, address.trim().to_lowercase());
         if sender.1.is_empty() {
             return None;
         }
         let now = cx.background_executor().now();
-        let known = self.sender_photos.looked_up.get(&sender).copied();
+        let known = self.sender_photos.looked_up.get_mut(&sender).map(|known| {
+            known.drawn = now;
+            *known
+        });
         let photo = known
-            .filter(|(_, has_photo)| *has_photo)
-            .and_then(|_| self.sender_photos.drawn(&sender.1));
-        if known.is_none_or(|(at, _)| at + LOOK_AGAIN <= now) {
+            .filter(|known| known.has_photo)
+            .and_then(|_| self.sender_photos.drawn(&sender.1, now));
+        if known.is_none_or(|known| known.at + LOOK_AGAIN <= now) {
             self.sender_photos.look_up_soon(sender, now);
-            if self.sender_photos.looking_up.is_none() {
-                self.look_up_senders(cx);
-            }
+            self.look_up_senders_soon(cx);
         }
         photo
     }
 
+    /// Looks up the photo of `address` anew for every message it was drawn for. The one shown stays until
+    /// then.
+    pub(crate) fn look_again(&mut self, address: &str, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let address = address.trim().to_lowercase();
+        let known = self.sender_photos.looked_up.keys();
+        let drawn: Vec<Sender> = known.filter(|(_, of)| *of == address).cloned().collect();
+        for sender in drawn {
+            self.sender_photos.look_up_soon(sender, now);
+        }
+        self.look_up_senders_soon(cx);
+    }
+
     /// Lets go of every photo in memory and stops asking for more, as when the user's choice changed.
     pub(crate) fn forget_sender_photos(&mut self, cx: &mut Context<Self>) {
-        for (_, photo) in std::mem::take(&mut self.sender_photos).photos {
-            photo.drop_images(cx);
+        for held in std::mem::take(&mut self.sender_photos).photos {
+            held.photo.photo.drop_images(cx);
         }
+    }
+
+    fn look_up_senders_soon(&mut self, cx: &mut Context<Self>) {
+        if self.sender_photos.looking_up.is_none() {
+            self.look_up_senders(cx);
+        }
+    }
+
+    /// The photo of the account with this address.
+    fn own_photo(&self, address: &str) -> Option<Photo> {
+        let own = |state: &&AccountState| state.email().eq_ignore_ascii_case(address);
+        self.accounts().iter().find(own)?.photo.clone()
     }
 
     fn look_up_senders(&mut self, cx: &mut Context<Self>) {
@@ -222,11 +317,15 @@ impl Mail {
             return;
         }
         let bodies = self.bodies();
+        let senders: Vec<_> = senders
+            .into_iter()
+            .map(|sender| (self.own_photo(&sender.1), sender))
+            .collect();
         let looking = cx.background_spawn(async move {
             let now = SystemTime::now();
             senders
                 .into_iter()
-                .map(|sender| Ok((look_up(&bodies, &sender, now)?, sender)))
+                .map(|(own, sender)| Ok((look_up(&bodies, &sender, own, now)?, sender)))
                 .collect::<mail_store::Result<Vec<_>>>()
         });
         self.sender_photos.looking_up = Some(cx.spawn(async move |mail, cx| {
@@ -244,17 +343,32 @@ impl Mail {
 
     fn show_found(&mut self, found: Vec<(Found, Sender)>, cx: &mut Context<Self>) {
         let (online, now) = (self.any_online(), cx.background_executor().now());
+        let mut redraw = false;
         for (Found { photo, may_ask }, sender) in found {
             let photos = &mut self.sender_photos;
-            if let Some((_, has_photo)) = photos.looked_up.get_mut(&sender) {
-                *has_photo = photo.is_some();
+            let (mut drawn, mut changed) = (now, false);
+            if let Some(known) = photos.looked_up.get_mut(&sender) {
+                drawn = known.at;
+                changed = std::mem::replace(&mut known.has_photo, photo.is_some()) != photo.is_some();
             }
-            if let Some(let_go) = photo.and_then(|photo| photos.keep(&sender.1, photo)) {
-                let_go.drop_images(cx);
+            if let Some(photo) = photo {
+                if !photos.fits(&sender.1, drawn) {
+                    photos.looked_up.remove(&sender);
+                    continue;
+                }
+                let replaced = photos.keep(&sender.1, photo, now);
+                changed |= replaced.is_some();
+                for let_go in replaced.into_iter().chain(photos.make_room()) {
+                    let_go.photo.drop_images(cx);
+                }
             }
+            redraw |= changed;
             if may_ask && online && photos.to_ask.iter().all(|(_, (_, address))| *address != sender.1) {
                 queue(&mut photos.to_ask, (now, sender));
             }
+        }
+        if redraw {
+            cx.notify();
         }
         if !self.sender_photos.to_ask.is_empty() && self.sender_photos.asking.is_none() {
             self.ask_for_photos(cx);
@@ -319,8 +433,9 @@ mod tests {
         AccountId, Address, Envelope, JunkStore as _, MailKey, MailboxRole, SenderPhotos as Choice,
     };
     use fixture::HttpServer;
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::{ElementId, Entity, Pixels, ScrollDelta, TestAppContext, point};
     use image::{ImageFormat, Rgb, RgbImage};
     use mail_pgp::testing::TestKey;
     use mail_store::Store;
@@ -380,6 +495,7 @@ mod tests {
         let ids = store.add_messages(mailbox, &messages).unwrap();
         store.junk_wanted(ACCOUNT).unwrap();
         ids.into_iter()
+            .map(|message| (mailbox, message))
             .zip(senders.iter().map(|&sender| sender.to_owned()))
             .collect()
     }
@@ -592,34 +708,101 @@ mod tests {
                 .mail
                 .update(cx, |mail, cx| mail.sender_photo(*message, address, cx))
         };
-        let kept = |encoded: &[u8]| Photo::decode(&sender_png(encoded).unwrap());
+        let kept = |encoded: &[u8], source| {
+            let photo = Photo::decode(&sender_png(encoded).unwrap()).unwrap();
+            Some(SenderPhoto { photo, source })
+        };
         setup.draw(cx);
         pass(cx, *WAIT.end());
-        assert!(shown(cx) == kept(&picture(ImageFormat::Png)));
+        assert!(shown(cx) == kept(&picture(ImageFormat::Png), PhotoSource::Gravatar));
         let in_key = picture_in([166, 95, 31], ImageFormat::Jpeg);
         let key = TestKey::new(&[EVE]).with_photo(&in_key).public_key();
         setup.mail.update(cx, |mail, _| {
             let key = key.to_bytes().unwrap();
             mail.store_mut().import_public_key(EVE, &key).unwrap();
         });
-        assert!(shown(cx) == kept(&in_key));
+        assert!(shown(cx) == kept(&in_key, PhotoSource::Key));
     }
 
-    #[gpui_kit::test]
-    fn a_photo_let_go_for_others_is_back_when_its_sender_is_drawn_again(cx: &mut TestAppContext) {
+    /// Mail from one more sender than photos are kept, all with a photo at gravatar.com, once each was
+    /// asked about.
+    fn one_too_many(cx: &mut TestAppContext) -> Setup {
         let senders: Vec<String> = (0..=PHOTOS).map(|n| format!("sender{n}@example.com")).collect();
         let senders: Vec<&str> = senders.iter().map(String::as_str).collect();
         let png = picture(ImageFormat::Png);
         let routes = senders.iter().map(|sender| (request(sender), 200, png.clone()));
-        let mut setup = Setup::open(cx, Choice::Everyone, routes.collect(), |store| {
+        let setup = Setup::open(cx, Choice::Everyone, routes.collect(), |store| {
             mail_from(store, MailboxRole::Inbox, &senders)
         });
         setup.draw(cx);
         pass(cx, *WAIT.end());
+        setup
+    }
+
+    #[gpui_kit::test]
+    fn a_photo_let_go_for_others_is_back_when_its_sender_is_drawn_again(cx: &mut TestAppContext) {
+        let mut setup = one_too_many(cx);
+        let all = std::mem::take(&mut setup.senders);
+        let mut draw = |cx: &mut TestAppContext, senders: &[Sender]| {
+            pass(cx, 1);
+            setup.senders = senders.to_vec();
+            setup.draw(cx)
+        };
+        draw(cx, &all[..1]);
+        assert_eq!(draw(cx, &all[..1]), [true]);
+        for _ in 0..2 {
+            draw(cx, &all[1..]);
+        }
+        assert_eq!(draw(cx, &all[..1]), [false], "let go");
+        assert_eq!(draw(cx, &all[..1]), [true], "without waiting");
+    }
+
+    #[gpui_kit::test]
+    fn photos_that_do_not_fit_in_memory_do_not_redraw_the_window_for_ever(cx: &mut TestAppContext) {
+        let setup = one_too_many(cx);
+        let redraws = Rc::new(Cell::new(0));
+        let _watching = cx.update(|cx| {
+            let redraws = redraws.clone();
+            cx.observe(&setup.mail, move |_, _| redraws.set(redraws.get() + 1))
+        });
         setup.draw(cx);
-        setup.senders.truncate(1);
-        assert_eq!(setup.draw(cx), [false], "let go");
-        assert_eq!(setup.draw(cx), [true], "without waiting");
+        let settled = redraws.get();
+        for _ in 0..3 {
+            let shown = setup.draw(cx).into_iter().filter(|&shown| shown);
+            assert_eq!(shown.count(), PHOTOS);
+        }
+        assert_eq!(redraws.get(), settled);
+    }
+
+    #[gpui_kit::test]
+    fn photos_on_screen_stay_when_many_more_senders_were_drawn(cx: &mut TestAppContext) {
+        let others: Vec<String> = (0..LOOKED_UP).map(|n| format!("sender{n}@example.com")).collect();
+        let others = others.iter().map(String::as_str);
+        let senders: Vec<&str> = [BOB, EVE].into_iter().chain(others).collect();
+        let mut setup = Setup::open(cx, Choice::KeysOnly, Vec::new(), |store| {
+            keep_key_with_photo(store, BOB);
+            keep_key_with_photo(store, EVE);
+            mail_from(store, MailboxRole::Inbox, &senders)
+        });
+        let all = std::mem::take(&mut setup.senders);
+        let (on_screen, others) = all.split_at(2);
+        let (scrolled_past, new) = others.split_at(LOOKED_UP - on_screen.len());
+        let mut draw = |cx: &mut TestAppContext, senders: &[Sender]| {
+            setup.senders = senders.to_vec();
+            setup.draw(cx)
+        };
+        for senders in scrolled_past.chunks(WAITING) {
+            draw(cx, senders);
+            pass(cx, 1);
+        }
+        draw(cx, on_screen);
+        pass(cx, LOOK_AGAIN.as_secs());
+        for _ in 0..2 {
+            assert_eq!(draw(cx, on_screen), [true, true], "after a rest");
+        }
+        pass(cx, 1);
+        draw(cx, new);
+        assert_eq!(draw(cx, on_screen), [true, true], "after more senders");
     }
 
     #[gpui_kit::test]
@@ -649,7 +832,7 @@ mod tests {
         let asked_again = setup.mail.update(cx, |mail, _| {
             let mut senders = setup.senders.iter();
             senders
-                .any(|(message, address)| mail.store().may_ask_for_photo(*message, address, later).unwrap())
+                .any(|(message, address)| mail.store().may_ask_for_photo(message.1, address, later).unwrap())
         });
         assert!(!asked_again);
     }
@@ -684,18 +867,27 @@ mod tests {
     fn ten_thousand_senders_keep_under_3_mb_of_photos(cx: &mut TestAppContext) {
         let setup = Setup::open(cx, Choice::Everyone, Vec::new(), |_| Vec::new());
         let photo = Photo::decode(&sender_png(&picture(ImageFormat::Png)).unwrap()).unwrap();
-        setup.mail.update(cx, |mail, cx| {
-            for n in 0..10_000 {
-                let sender = (MessageId(n), format!("sender{n}@example.com"));
-                mail.sender_photo(sender.0, &sender.1, cx);
-                let found = Found {
-                    photo: Some(photo.clone()),
-                    may_ask: true,
-                };
-                mail.show_found(vec![(found, sender)], cx);
-            }
+        for shown in 0..10 {
+            pass(cx, 1);
+            setup.mail.update(cx, |mail, cx| {
+                for n in shown * 1_000..(shown + 1) * 1_000 {
+                    let sender = ((MailboxId(1), MessageId(n)), format!("sender{n}@example.com"));
+                    mail.sender_photo(sender.0, &sender.1, cx);
+                    let photo = photo.clone();
+                    let found = Found {
+                        photo: Some(SenderPhoto {
+                            photo,
+                            source: PhotoSource::Gravatar,
+                        }),
+                        may_ask: true,
+                    };
+                    mail.show_found(vec![(found, sender)], cx);
+                }
+            });
+        }
+        setup.mail.update(cx, |mail, _| {
             let held = &mail.sender_photos;
-            let bytes: usize = held.photos.iter().map(|(_, photo)| photo.bytes()).sum();
+            let bytes: usize = held.photos.iter().map(|held| held.photo.photo.bytes()).sum();
             assert!(
                 held.photos.len() == PHOTOS && bytes < 3_000_000,
                 "{} photos of {bytes} bytes",
@@ -767,5 +959,258 @@ mod tests {
         assert_eq!(setup.draw(cx), [true, false, false]);
         pass(cx, *WAIT.end());
         assert_eq!(setup.gravatar.requested(), [request(EVE)]);
+    }
+
+    /// Keeps a key of `address` with a photo in it.
+    fn keep_key_with_photo(store: &mut Store, address: &str) {
+        let key = TestKey::new(&[address]).with_photo(&picture(ImageFormat::Jpeg));
+        let key = key.public_key().to_bytes().unwrap();
+        store.import_public_key(address, &key).unwrap();
+    }
+
+    /// The window on mail from Bob, whose key has a photo, and Eve in the Inbox, and from Bob in Junk.
+    async fn window_on_mail_from_bob(cx: &mut TestAppContext) -> Demo {
+        Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            mail_from(store, MailboxRole::Inbox, &[BOB, EVE]);
+            mail_from(store, MailboxRole::Junk, &[BOB]);
+            keep_key_with_photo(store, BOB);
+        })
+        .await
+    }
+
+    /// What is drawn, once the photos it asks for are here.
+    fn drawn(demo: &Demo, cx: &mut TestAppContext) -> Vec<ElementSnapshot> {
+        for _ in 0..3 {
+            cx.update_window(demo.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        cx.update_window(demo.window, |_, window, _| snapshots(window))
+            .unwrap()
+    }
+
+    /// Whether `found` is drawn in an element with the id `within`, with a number after it or without.
+    fn is_in(found: &ElementSnapshot, within: &str) -> bool {
+        found.path().iter().any(|id| {
+            let id = id.to_string();
+            id.trim_end_matches(|c: char| c.is_ascii_digit())
+                .trim_end_matches('-')
+                == within
+        })
+    }
+
+    /// How many letters and photos are drawn in the elements with the id `within`.
+    fn avatars(drawn: &[ElementSnapshot], within: &str) -> (usize, usize) {
+        let count = |avatar: &str| {
+            let found = drawn.iter().filter(|found| is_in(found, within));
+            found
+                .filter(|found| found.path().last() == Some(&ElementId::from(avatar.to_owned())))
+                .count()
+        };
+        (count("avatar-letter"), count("avatar-photo"))
+    }
+
+    /// How many photos are drawn at all.
+    fn photos(drawn: &[ElementSnapshot]) -> usize {
+        let photo = ElementId::from("avatar-photo");
+        let found = drawn.iter().filter(|found| found.path().last() == Some(&photo));
+        found.count()
+    }
+
+    fn show_junk(demo: &Demo, cx: &mut TestAppContext) {
+        let junk = demo.mailbox(cx, MailboxRole::Junk);
+        demo.run(cx, &move |inbox, window, cx| {
+            inbox.select(crate::inbox::Place::Mailbox(junk), window, cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_photo_takes_the_letters_place_and_moves_nothing(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            mail_from(store, MailboxRole::Inbox, &[BOB, EVE]);
+        })
+        .await;
+        let placed = |drawn: Vec<ElementSnapshot>| {
+            let in_rows = drawn.into_iter().filter(|found| is_in(found, "message"));
+            let placed = in_rows.map(|found| {
+                let path: Vec<_> = found.path().iter().map(ToString::to_string).collect();
+                (
+                    path.join("/").replace("avatar-photo", "avatar-letter"),
+                    found.bounds(),
+                )
+            });
+            // The elements come in no order of their own.
+            let mut placed: Vec<_> = placed.collect();
+            placed.sort_by(|(one, _), (other, _)| one.cmp(other));
+            placed
+        };
+        pass(cx, LOOK_AGAIN.as_secs());
+        let letters = drawn(&demo, cx);
+        demo.mail
+            .update(cx, |mail, _| keep_key_with_photo(mail.store_mut(), BOB));
+        pass(cx, LOOK_AGAIN.as_secs());
+        cx.update_window(demo.window, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        let photos = cx
+            .update_window(demo.window, |_, window, _| snapshots(window))
+            .unwrap();
+        let (all, none) = avatars(&letters, "message");
+        assert_eq!(none, 0);
+        assert_eq!(avatars(&photos, "message"), (all - 1, 1), "Eve has none");
+        assert_eq!(placed(photos), placed(letters));
+    }
+
+    #[gpui_kit::test]
+    async fn junk_and_its_search_results_show_no_photo_of_a_sender_who_has_one_elsewhere(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = window_on_mail_from_bob(cx).await;
+        assert_eq!(avatars(&drawn(&demo, cx), "message").1, 1, "in the Inbox");
+        show_junk(&demo, cx);
+        let junk = drawn(&demo, cx);
+        assert!(avatars(&junk, "message").0 >= 2);
+        assert_eq!(photos(&junk), 0, "in Junk");
+        demo.press(cx, "/");
+        cx.update_window(demo.window, |_, window, cx| window.input("bob", cx))
+            .unwrap();
+        pass(cx, 1);
+        let found = drawn(&demo, cx);
+        assert_eq!(avatars(&found, "message"), (1, 1), "in a search");
+    }
+
+    #[gpui_kit::test]
+    async fn a_message_moved_to_junk_loses_its_photo_at_once(cx: &mut TestAppContext) {
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            mail_from(store, MailboxRole::Inbox, &[BOB]);
+            keep_key_with_photo(store, BOB);
+        })
+        .await;
+        let bob = MailKey {
+            account: ACCOUNT,
+            mailbox: demo.mailbox(cx, MailboxRole::Inbox),
+            uid: engine::Uid::new(100).unwrap(),
+        };
+        demo.run(cx, &move |inbox, window, cx| inbox.open_message(bob, window, cx));
+        let before = drawn(&demo, cx);
+        assert_eq!(
+            [avatars(&before, "message").1, avatars(&before, "reader-avatar").1],
+            [1, 1]
+        );
+        demo.press(cx, "!");
+        show_junk(&demo, cx);
+        assert_eq!(photos(&drawn(&demo, cx)), 0);
+    }
+
+    #[gpui_kit::test]
+    async fn search_results_the_checked_view_and_compact_rows_follow_the_same_rule(cx: &mut TestAppContext) {
+        let demo = window_on_mail_from_bob(cx).await;
+        demo.press(cx, "/");
+        cx.update_window(demo.window, |_, window, cx| window.input("bob", cx))
+            .unwrap();
+        pass(cx, 1);
+        demo.run(cx, &|inbox, window, cx| {
+            inbox.check_all(&crate::inbox::SelectAll, window, cx);
+        });
+        let checked = drawn(&demo, cx);
+        assert_eq!(avatars(&checked, "message"), (0, 0), "a check covers them");
+        assert_eq!(avatars(&checked, "marked"), (1, 1), "Bob's in Junk has a letter");
+        demo.mail
+            .update(cx, |mail, cx| {
+                mail.change_settings(|settings| settings.density = engine::Density::Compact, cx)
+            })
+            .unwrap();
+        demo.press(cx, "escape");
+        let compact = drawn(&demo, cx);
+        assert_eq!(
+            avatars(&compact, "message"),
+            (0, 0),
+            "a compact row has no avatar"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_users_own_photo_comes_first_but_not_in_junk(cx: &mut TestAppContext) {
+        let setup = Setup::open(cx, Choice::Everyone, Vec::new(), |store| {
+            keep_key_with_photo(store, OWN);
+            let sent = mail_from(store, MailboxRole::Sent, &[OWN]);
+            let junk = mail_from(store, MailboxRole::Junk, &[OWN]);
+            [sent, junk].concat()
+        });
+        let source = |cx: &mut TestAppContext| {
+            setup.draw(cx);
+            let (message, address) = &setup.senders[0];
+            let found = setup
+                .mail
+                .update(cx, |mail, cx| mail.sender_photo(*message, address, cx));
+            found.map(|found| found.source)
+        };
+        assert_eq!(source(cx), Some(PhotoSource::Key));
+        let mine = image::RgbaImage::from_pixel(8, 8, image::Rgba([31, 95, 166, 255]));
+        let choosing = setup
+            .mail
+            .update(cx, |mail, cx| mail.choose_photo(ACCOUNT, mine, cx));
+        cx.run_until_parked();
+        drop(choosing);
+        assert_eq!(source(cx), Some(PhotoSource::Account));
+        assert_eq!(setup.draw(cx), [true, false]);
+        setup
+            .mail
+            .update(cx, |mail, cx| mail.remove_photo(ACCOUNT, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(source(cx), Some(PhotoSource::Key));
+    }
+
+    #[gpui_kit::test]
+    async fn perf_scrolling_past_photos_takes_at_most_2_ms_more_a_frame_than_past_letters(
+        cx: &mut TestAppContext,
+    ) {
+        const PEOPLE: usize = 24;
+        const FRAMES: usize = 200;
+        let senders: Vec<String> = (0..PEOPLE).map(|n| format!("person{n}@example.org")).collect();
+        let senders: Vec<&str> = senders.iter().map(String::as_str).cycle().take(400).collect();
+        let demo = Demo::open_on(cx, |store| {
+            crate::demo::seed(store, 0).unwrap();
+            mail_from(store, MailboxRole::Inbox, &senders);
+        })
+        .await;
+        let scroll = |cx: &mut TestAppContext| {
+            let mut frames: Vec<Duration> = Vec::new();
+            for frame in 0..FRAMES {
+                let by = if frame < FRAMES / 2 { -60. } else { 60. };
+                frames.push(
+                    cx.update_window(demo.window, |_, window, cx| {
+                        let by = point(Pixels::ZERO, Pixels::from(by));
+                        window.scroll("list-column", ScrollDelta::Pixels(by), cx);
+                        let started = std::time::Instant::now();
+                        window.render_frame(cx);
+                        started.elapsed()
+                    })
+                    .unwrap(),
+                );
+                cx.run_until_parked();
+            }
+            frames.sort();
+            frames[FRAMES / 2]
+        };
+        let letters = scroll(cx);
+        demo.mail.update(cx, |mail, cx| {
+            for sender in &senders[..PEOPLE] {
+                keep_key_with_photo(mail.store_mut(), sender);
+            }
+            mail.forget_sender_photos(cx);
+        });
+        scroll(cx);
+        let photos = scroll(cx);
+        assert!(avatars(&drawn(&demo, cx), "message").1 > 0);
+        eprintln!("the median frame takes {letters:?} past letters and {photos:?} past photos");
+        assert!(
+            photos < letters + Duration::from_millis(2),
+            "{photos:?} after {letters:?}"
+        );
     }
 }
