@@ -12,16 +12,16 @@ use engine::{
 };
 use mail_store::Store;
 
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
+
 const ACCOUNT: AccountId = AccountId(1);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// 10 December 2026, 12:00 UTC.
 fn noon() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_904_000)
-}
-
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
 }
 
 fn validity() -> UidValidity {

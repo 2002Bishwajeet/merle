@@ -18,13 +18,13 @@ use mail_mime::{TransferDecoder, TransferEncoding};
 use mail_store::Store;
 use tempfile::TempDir;
 
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
+
 const ACCOUNT: AccountId = AccountId(1);
 const BUDGET: u64 = 16 * 1024 * 1024;
 const MINUTE: Duration = Duration::from_secs(60);
-
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
-}
 
 fn small(n: u32) -> Vec<u8> {
     format!(

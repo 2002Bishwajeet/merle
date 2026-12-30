@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Address, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density,
-    Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags,
+    Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -60,6 +60,7 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::compose_panel;
+use crate::format;
 use crate::import_dialog;
 use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
@@ -84,7 +85,6 @@ use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{format, labels};
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
@@ -193,16 +193,6 @@ struct FolderPrompt {
     /// The path a folder of this name goes under, up to and with the last separator.
     parent: String,
     taken: Vec<String>,
-}
-
-/// What a button calls `sender`: their first name, or the address without one.
-fn first_name(sender: &Address) -> String {
-    let name = sender
-        .name
-        .as_deref()
-        .and_then(|name| name.split_whitespace().next());
-    name.map_or(sender.email.as_str(), |name| name.trim_end_matches(','))
-        .to_owned()
 }
 
 /// A thread to act on, with the account and messages it has in its mailbox.
@@ -1371,8 +1361,8 @@ impl Inbox {
         let mut message = OpenMessage {
             key,
             message: shown.message,
-            subject: labels::subject(shown.subject.as_deref()).into(),
-            sender: labels::sender(shown.from.first()).into(),
+            subject: format::subject(shown.subject.as_deref()).into(),
+            sender: format::sender(shown.from.first()).into(),
             date: shown
                 .date
                 .map_or_default(|date| format::sent(date, SystemTime::now(), &self.zone))
@@ -1532,7 +1522,7 @@ impl Inbox {
             .iter()
             .find(|state| state.account.id == account)
             .map_or_default(crate::mail::AccountState::email);
-        labels::addressees(envelope.to.iter().chain(&envelope.cc), &own)
+        format::addressees(&envelope.to, &envelope.cc, &own)
     }
 
     fn thread_entries(&self, messages: &[StoredMessage]) -> Vec<ThreadEntry> {
@@ -1547,7 +1537,7 @@ impl Inbox {
                 ThreadEntry {
                     message: message.id,
                     mailbox: message.mailbox,
-                    sender: labels::sender(envelope.from.first()).into(),
+                    sender: format::sender(envelope.from.first()).into(),
                     address: envelope
                         .from
                         .first()
@@ -2515,6 +2505,14 @@ impl Inbox {
         rows
     }
 
+    /// The first of the marked rows, or the selected one.
+    fn first_picked_row(&mut self, cx: &mut Context<Self>) -> Option<ThreadRow> {
+        let marked = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().first_checked_row(cx));
+        marked.or_else(|| self.selected(cx))
+    }
+
     /// The rows `dragged` carries.
     fn dragged_rows(&mut self, dragged: &Dragged, cx: &mut Context<Self>) -> Vec<ThreadRow> {
         match dragged.marked {
@@ -3022,7 +3020,7 @@ impl Inbox {
             senders.extend(
                 row.from
                     .iter()
-                    .map(|sender| (sender.email.to_lowercase(), first_name(sender))),
+                    .map(|sender| (sender.email.to_lowercase(), format::sender(Some(sender)))),
             );
         }
         if messages.is_empty() {
@@ -3672,7 +3670,7 @@ impl Inbox {
         let (account, id) = (draft.account, draft.id);
         let title = format!(
             "Delete \u{201c}{}\u{201d}?",
-            labels::subject(Some(draft.subject.as_str()))
+            format::subject(Some(draft.subject.as_str()))
         );
         let scheduled = self.listing == Listing::Scheduled;
         let description = match scheduled {
@@ -4445,7 +4443,7 @@ impl Inbox {
             }
         }));
         if self.acts_on_mail(cx)
-            && let Some(row) = self.picked_rows(cx).into_iter().next()
+            && let Some(row) = self.first_picked_row(cx)
         {
             let moves = self.other_categories(&row, cx).into_iter();
             entries.extend(moves.map(|(category, name)| Entry {
@@ -4861,10 +4859,6 @@ impl Inbox {
     /// mailbox was last brought up to date.
     fn list_status(&self, cx: &App) -> String {
         let list = self.list.read(cx).delegate();
-        let messages = |count: usize, one: &str, many: &str| match count {
-            1 => format!("1 {one}"),
-            count => format!("{count} {many}"),
-        };
         match (list.checked_count(), self.current) {
             (0, _) if list.searching() => {
                 format!(
@@ -4878,8 +4872,8 @@ impl Inbox {
                     (_, unread) if unread > 0 => Some(format!("{unread} unread")),
                     _ if list.len() == 0 => None,
                     (Count::Unread(_), _) => Some("All read".to_owned()),
-                    (Count::Total(drafts), _) => Some(messages(drafts, "draft", "drafts")),
-                    (Count::None, _) => Some(messages(list.len(), "message", "messages")),
+                    (Count::Total(drafts), _) => Some(format::count(drafts, "draft")),
+                    (Count::None, _) => Some(plural!("messages", list.len()).to_string()),
                 };
                 match (count, self.synced(cx)) {
                     (Some(count), Some(at)) => format!("{count}, updated {at}"),
@@ -4888,8 +4882,8 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
-            (0, _) if self.listing == Listing::LocalDrafts => messages(list.len(), "draft", "drafts"),
-            (0, _) => messages(list.len(), "message", "messages"),
+            (0, _) if self.listing == Listing::LocalDrafts => format::count(list.len(), "draft"),
+            (0, _) => plural!("messages", list.len()).to_string(),
             (marked, _) => format!("{marked} selected, Esc clears"),
         }
     }
@@ -5320,10 +5314,7 @@ impl Inbox {
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let to = labels::recipients(
-            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            "(no recipients)",
-        );
+        let to = format::recipients(&draft.recipients());
         v_flex()
             .id(id)
             .flex_1()
@@ -5335,7 +5326,7 @@ impl Inbox {
             .child(
                 div()
                     .text_role(TextRole::Subject)
-                    .child(labels::subject(Some(draft.subject.as_str()))),
+                    .child(format::subject(Some(draft.subject.as_str()))),
             )
             .child(
                 v_flex()
@@ -6048,10 +6039,7 @@ impl Inbox {
     fn render_marked(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let marked = self.list.read(cx).delegate().checked_indices();
         let space = cx.theme().spacing_tokens();
-        let title = match marked.len() {
-            1 => "1 message selected".to_owned(),
-            count => format!("{count} messages selected"),
-        };
+        let title = format!("{} selected", plural!("messages", marked.len()));
         v_flex()
             .flex_1()
             .min_h_0()
@@ -6117,7 +6105,7 @@ impl Inbox {
                         .min_w_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(labels::subject(row.subject.as_deref())),
+                        .child(format::subject(row.subject.as_deref())),
                 )
                 .child(unmark)
                 .into_any_element(),
@@ -6128,8 +6116,9 @@ impl Inbox {
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_agent_scroll(window, cx);
-        // The drag left the window again, or a dragged row was let go.
+        // The drag left the window again, was let go or was cancelled.
         if !cx.has_active_drag() {
+            self.dragging_list = None;
             self.dragged_in = None;
             self.carried = CarriedOver::default();
         }
@@ -6532,7 +6521,7 @@ fn seen() -> Flags {
 /// The subject of the one thread `targets` holds, for a toast to name.
 fn subject_of(targets: &[Target]) -> Option<String> {
     match targets {
-        [(row, ..)] => Some(labels::subject(row.subject.as_deref())),
+        [(row, ..)] => Some(format::subject(row.subject.as_deref())),
         _ => None,
     }
 }
@@ -8663,6 +8652,22 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_palette_reads_one_page_of_rows_however_many_are_checked(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 200).await;
+        let read = cx.update_window(demo.window, |_, window, cx| {
+            demo.inbox.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, _| {
+                    list.delegate_mut().check_all();
+                    list.delegate_mut().drop_pages();
+                });
+                inbox.open_palette(&OpenPalette, window, cx);
+                inbox.list.read(cx).delegate().pages_held()
+            })
+        });
+        assert_eq!(read.unwrap(), [0]);
+    }
+
+    #[gpui_kit::test]
     async fn the_strip_is_the_same_over_one_inbox_and_over_all_of_them(cx: &mut TestAppContext) {
         let demo = sorted_demo(cx, 2).await;
         let one = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
@@ -8827,7 +8832,8 @@ pub(crate) mod tests {
         let demo = Demo::open(cx, 3).await;
         listed_in(&demo, cx, Category::Primary);
         let sender = row_at(&demo, cx, 0).from[0].clone();
-        let name = sender.name.as_deref().unwrap().split_whitespace().next().unwrap();
+        let name = sender.name.unwrap();
+        assert!(name.contains(' '), "{name}");
         drop_row(&demo, cx, 0, "category-updates");
         let one = (label_of(&demo, cx, "toast-offer"), shows(&demo, cx, "undo"));
         assert_eq!(one, (Some(format!("Always from {name}")), true));
@@ -8842,12 +8848,6 @@ pub(crate) mod tests {
             (shows(&demo, cx, "toast-offer"), shows(&demo, cx, "undo")),
             (false, true)
         );
-
-        let unnamed = Address {
-            name: None,
-            email: "noreply@example.org".into(),
-        };
-        assert_eq!(first_name(&unnamed), "noreply@example.org");
     }
 
     #[gpui_kit::test]
@@ -8919,6 +8919,62 @@ pub(crate) mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(demo.held(cx, [MailboxRole::Trash]), [trash + 1]);
+    }
+
+    #[gpui_kit::test]
+    async fn escape_while_the_list_is_resized_restores_its_width_and_a_release_saves_it(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 3).await;
+        let widths = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let saved = demo.mail.read(cx).settings().list_width;
+                (demo.inbox.read(cx).list_width(cx), saved)
+            })
+            .unwrap()
+        };
+        let drag_edge = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let from = window.find("list-edge").bounds().center();
+                let to = gpui_kit::point(from.x - theme::list_gutter() * 2., from.y);
+                window.pointer_down(from, MouseButton::Left, cx);
+                // The first move starts the drag, the next is one of it.
+                window.pointer_move(to, Some(MouseButton::Left), cx);
+                window.pointer_move(to, Some(MouseButton::Left), cx);
+                to
+            })
+            .unwrap()
+        };
+        let let_go_at = |cx: &mut TestAppContext, at| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let (before, _) = widths(cx);
+        let to = drag_edge(cx);
+        let (dragged, unsaved) = widths(cx);
+        demo.press(cx, "escape");
+        let cancelled = widths(cx);
+        let in_the_sidebar = gpui_kit::point(theme::list_gutter(), to.y);
+        let_go_at(cx, in_the_sidebar);
+        assert!(dragged < before, "{dragged} < {before}");
+        assert_eq!(
+            [(before, unsaved), cancelled, widths(cx)],
+            [(before, before); 3],
+            "Esc"
+        );
+
+        let to = drag_edge(cx);
+        let_go_at(cx, to);
+        assert_eq!(widths(cx), (dragged, dragged), "let go over the mail");
+        drag_edge(cx);
+        let (dragged, _) = widths(cx);
+        let_go_at(cx, in_the_sidebar);
+        assert_eq!(widths(cx), (dragged, dragged), "let go over the sidebar");
     }
 
     #[gpui_kit::test]

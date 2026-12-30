@@ -41,7 +41,7 @@ fn write_mbox(path: &Path, megabytes: usize) {
 }
 
 #[test]
-fn an_import_takes_no_more_memory_for_a_larger_file() {
+fn perf_an_import_takes_no_more_memory_for_a_larger_file() {
     let megabytes = std::env::var("IMPORT_MB").map_or(30, |size| size.parse().unwrap());
     let mut fixture = common::open();
     let mut import = |name: &str, megabytes: usize| {

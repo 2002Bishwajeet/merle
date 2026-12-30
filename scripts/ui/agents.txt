@@ -61,8 +61,10 @@ wait 500
 click open-settings
 wait-idle
 click settings/Agents
+expect-absent agents-waiting
 scroll agents-enabled 3000
 wait 400
+expect-label agent-call-0 Send rejected
 screenshot agents-04-activity-dark.png
 appearance light
 screenshot agents-04-activity-light.png
