@@ -39,7 +39,7 @@ use jiff::tz::TimeZone;
 
 use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
-use crate::compose_panel;
+use crate::compose_panel::{self, OpenDraft, StripEvent};
 use crate::format;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
@@ -56,8 +56,13 @@ actions!(
         Send,
         /// Asks when to send the draft, then schedules it, after the same questions as Send.
         SendLater,
-        /// Closes the compose pane, keeping the draft, or goes back to the panel from Large.
+        /// Folds the panel away, or closes the pane of an answer, keeping the draft. From Large it goes
+        /// back to the panel.
         Close,
+        /// Brings the next draft of the panel's strip to the front, or from the last one the first.
+        NextDraft,
+        /// Brings the draft before to the front, or from the first one the last.
+        PreviousDraft,
         AttachFiles,
         /// Deletes the draft, after asking.
         Discard,
@@ -123,7 +128,7 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
     })
 }
 
-/// The compose pane closed: the draft was sent, kept or discarded.
+/// The user closed the draft, or discarded it; one sent has only [`Sent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
@@ -136,7 +141,7 @@ pub struct Discarded;
 pub struct OpenKeySettings;
 
 /// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
-/// can be taken back.
+/// can be taken back. The pane is over with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub draft: u64,
@@ -409,6 +414,8 @@ pub struct Compose {
     quote_shown: bool,
     /// Changed since it was last kept in the store.
     unkept: bool,
+    /// The store has it, or had it.
+    kept: bool,
     /// Kept in the store since it was last saved to the server: the autosaves since then.
     unsaved_on_server: Option<u32>,
     /// The autosaves in a row that couldn't keep it; the second is reported.
@@ -428,9 +435,11 @@ pub struct Compose {
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
     /// The panel stands large in the middle of the window.
-    large: Option<InPanel>,
-    /// The panel was opened with the pointer, so it rises into place.
-    rises: bool,
+    large: bool,
+    /// Where the text stood before that, unless the draft was brought to the front in Large.
+    in_panel: Option<InPanel>,
+    /// The drafts in the panel's strip, this one among them.
+    tabs: Vec<OpenDraft>,
     /// What had the focus here last, for it to come back to.
     left_at: Option<FocusHandle>,
     focus_handle: FocusHandle,
@@ -442,6 +451,7 @@ impl EventEmitter<Closed> for Compose {}
 impl EventEmitter<Discarded> for Compose {}
 impl EventEmitter<Sent> for Compose {}
 impl EventEmitter<OpenKeySettings> for Compose {}
+impl EventEmitter<StripEvent> for Compose {}
 
 impl Focusable for Compose {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -567,6 +577,7 @@ impl Compose {
             formatting: false,
             quote_shown: true,
             unkept: false,
+            kept,
             unsaved_on_server: None,
             failed_keeps: 0,
             saved: None,
@@ -576,8 +587,9 @@ impl Compose {
             keys: KeyStatus::default(),
             protection_chosen,
             looked_up,
-            large: None,
-            rises: !window.last_input_was_keyboard(),
+            large: false,
+            in_panel: None,
+            tabs: Vec::new(),
             left_at: None,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
@@ -792,11 +804,16 @@ impl Compose {
     }
 
     pub(crate) fn is_large(&self) -> bool {
-        self.large.is_some()
+        self.large
     }
 
-    pub(crate) fn rises(&self) -> bool {
-        self.rises
+    /// The drafts in the panel's strip, as of its last render.
+    pub(crate) fn tabs(&self) -> &[OpenDraft] {
+        &self.tabs
+    }
+
+    pub(crate) fn show_tabs(&mut self, tabs: Vec<OpenDraft>) {
+        self.tabs = tabs;
     }
 
     /// What the panel calls the message: its subject, once it has one.
@@ -806,6 +823,16 @@ impl Compose {
             self.title().into()
         } else {
             subject
+        }
+    }
+
+    /// The message as the panel's strip knows it.
+    pub(crate) fn as_open(&self, cx: &App) -> OpenDraft {
+        OpenDraft {
+            id: self.draft.id,
+            account: self.draft.account,
+            name: self.name(cx),
+            blank: self.is_blank(),
         }
     }
 
@@ -823,45 +850,73 @@ impl Compose {
         }
     }
 
+    /// Puts the caret at the end of the text of a draft brought back to the front, `large` if the one
+    /// it takes the place of was.
+    pub(crate) fn resume(&mut self, large: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.large = large;
+        if self.is_blank() {
+            return;
+        }
+        self.body.update(cx, |body, cx| {
+            let end = body.value().len();
+            body.set_selected_range(end..end, cx);
+            body.focus(window, cx);
+        });
+    }
+
     /// Takes the panel to Large, or back. The text wraps at another width in Large, so what was in
     /// view is put back there, unless the caret has moved: then the text keeps that in view.
     pub(crate) fn toggle_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.large = !self.large;
         let body = self.body.read(cx);
         let selected = body.selected_range();
-        match self.large.take() {
-            Some(before) if before.selected == selected => self
-                .body
-                .update(cx, |body, cx| body.set_scroll_offset(before.scroll, cx)),
-            Some(_) => {}
-            None => {
-                self.large = Some(InPanel {
-                    scroll: body.scroll_offset(),
-                    selected,
-                });
-                if !self.focus_handle.contains_focused(window, cx) {
-                    self.focus_where_left(window, cx);
-                }
+        if self.large {
+            self.in_panel = Some(InPanel {
+                scroll: body.scroll_offset(),
+                selected,
+            });
+            if !self.focus_handle.contains_focused(window, cx) {
+                self.focus_where_left(window, cx);
             }
+        } else if let Some(before) = self.in_panel.take()
+            && before.selected == selected
+        {
+            self.body
+                .update(cx, |body, cx| body.set_scroll_offset(before.scroll, cx));
         }
         cx.notify();
     }
 
-    /// Esc: back to the panel from Large, else closed with the draft kept.
+    /// Esc: back to the panel from Large, else folded away, or closed with the draft of an answer kept.
     fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_large() {
             self.toggle_large(window, cx);
+        } else if self.floats() {
+            cx.emit(StripEvent::Fold);
         } else {
             self.ask_close(window, cx);
         }
     }
 
-    /// A new message nobody has written in: nothing of it is kept.
-    pub fn is_untouched_new(&self, account: AccountId, cx: &App) -> bool {
-        let store = self.mail.read(cx).store();
-        self.draft.account == account
-            && self.draft.answers.is_none()
-            && !self.unkept
-            && matches!(store.draft_state(self.draft.id), Ok(None))
+    fn step_draft(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.floats() {
+            cx.emit(StripEvent::Step { forward });
+        }
+    }
+
+    /// Nobody has written in it, so nothing of it is kept.
+    pub(crate) fn is_blank(&self) -> bool {
+        !self.kept && !self.unkept
+    }
+
+    /// The store has it as it stands.
+    pub(crate) fn is_kept(&self) -> bool {
+        self.kept && !self.unkept
+    }
+
+    /// A new message of `account` nobody has written in.
+    pub fn is_untouched_new(&self, account: AccountId) -> bool {
+        self.draft.account == account && self.floats() && self.is_blank()
     }
 
     /// Shows the quoted message under the text, or leaves it to the original in view above.
@@ -942,6 +997,7 @@ impl Compose {
         }
         self.saved = Some(format::time(SystemTime::now(), &TimeZone::system()));
         self.unkept = false;
+        self.kept = true;
         self.unsaved_on_server = Some(0);
         self.failed_keeps = 0;
         Ok(())
@@ -974,9 +1030,14 @@ impl Compose {
         }
     }
 
-    /// Keeps the draft, here and on the server, and closes the pane.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the draft, here and on the server, for its editor to go.
+    pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) {
         self.flush(cx).detach();
+    }
+
+    /// [`Self::put_away`], and closes the pane.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.put_away(cx);
         cx.emit(Closed);
     }
 
@@ -1076,7 +1137,6 @@ impl Compose {
                     window,
                     scheduled: at,
                 });
-                cx.emit(Closed);
             }
             Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
         }
@@ -1342,9 +1402,9 @@ impl Compose {
     }
 
     /// The panel's strip, or the pane's title with Close alone at its right.
-    fn render_title(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.floats() {
-            return compose_panel::strip(self.name(cx), self.is_large(), cx).into_any_element();
+            return compose_panel::strip(self, window, cx).into_any_element();
         }
         let space = cx.theme().spacing_tokens();
         h_flex()
@@ -2025,6 +2085,8 @@ impl Render for Compose {
             }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.step_back(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.step_back(window, cx)))
+            .on_action(cx.listener(|this, _: &NextDraft, _, cx| this.step_draft(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousDraft, _, cx| this.step_draft(false, cx)))
             .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
@@ -2046,7 +2108,7 @@ impl Render for Compose {
             .on_action(cx.listener(Self::ignore_word))
             .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .child(self.render_title(cx))
+            .child(self.render_title(window, cx))
             .child(content);
         let pane = on_files(pane, cx);
         if self.floats() {
@@ -3080,7 +3142,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn escape_closes_the_pane_and_keeps_the_draft_here_and_on_the_server(cx: &mut TestAppContext) {
+    async fn close_closes_the_pane_and_keeps_the_draft_here_and_on_the_server(cx: &mut TestAppContext) {
         let (_directory, mail, account, window, compose) = typed_in(cx).await;
         let closed = Rc::new(Cell::new(false));
         cx.update(|cx| {
@@ -3090,7 +3152,7 @@ mod tests {
         });
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            window.press("escape", cx);
+            window.click("compose-close", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -3730,7 +3792,8 @@ mod tests {
             assert_eq!(said == "Not saved", fails, "{said}");
             assert_eq!(said.starts_with("Saved "), !fails, "{said}");
             autosaved(cx, &compose);
-            press(window, &["escape"], cx);
+            cx.update_window(window, |_, window, cx| window.click("compose-close", cx))
+                .unwrap();
             cx.run_until_parked();
             let asked = cx
                 .update_window(window, |_, window, cx| window.has_active_dialog(cx))

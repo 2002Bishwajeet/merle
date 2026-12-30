@@ -42,6 +42,10 @@ pub(crate) const LINK: &str = command!("k");
 pub(crate) const BULLETS: &str = command!("shift-8");
 pub(crate) const NUMBERS: &str = command!("shift-7");
 
+/// Ctrl on macOS too, where tabs everywhere have these keys and Cmd-Tab is the system's.
+pub(crate) const NEXT_DRAFT: &str = "ctrl-tab";
+pub(crate) const PREVIOUS_DRAFT: &str = "ctrl-shift-tab";
+
 /// The macOS menu bar's own keys, bound on macOS only.
 pub(crate) const NEW_MESSAGE: &str = "cmd-n";
 pub(crate) const CLOSE_WINDOW: &str = "cmd-w";
@@ -115,7 +119,9 @@ mod tests {
                 .filter(|binding| {
                     binding.keystrokes().iter().any(|keystroke| {
                         let modifiers = keystroke.modifiers();
-                        if MACOS {
+                        if keystroke.key() == "tab" {
+                            false
+                        } else if MACOS {
                             modifiers.control
                         } else {
                             modifiers.platform

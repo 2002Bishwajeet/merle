@@ -88,7 +88,8 @@ impl TabLabel {
     }
 }
 
-fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixels {
+/// How wide `text` is as a tab's name.
+pub(crate) fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixels {
     let mut style = window.text_style();
     style.font_weight = weight;
     let run = style.to_run(text.len());
@@ -97,8 +98,8 @@ fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixel
     line.width.ceil()
 }
 
-/// The width of "n more" for some of `tabs` tabs.
-fn more_width(tabs: usize, space: Pixels, window: &Window) -> Pixels {
+/// The width of the button that says "n more" for some of `tabs` tabs.
+pub(crate) fn more_width(tabs: usize, space: Pixels, window: &Window) -> Pixels {
     let widest = plural!("tabs.more", tabs).replace(|c: char| c.is_ascii_digit(), "0");
     let rem_size = window.rem_size();
     let arrow = theme::tab_arrow_size().to_pixels(rem_size);
@@ -117,7 +118,7 @@ fn room(column: Pixels, rem_size: Pixels) -> Pixels {
 /// The tabs, by their place in `widths`, that fit in `room`, and those that go into "n more", which is
 /// `more` wide and there only when it holds some. The tab at `active` is always among the first, after
 /// or in place of the last one that fits.
-fn fit(widths: &[Pixels], active: usize, room: Pixels, more: Pixels) -> (Vec<usize>, Vec<usize>) {
+pub(crate) fn fit(widths: &[Pixels], active: usize, room: Pixels, more: Pixels) -> (Vec<usize>, Vec<usize>) {
     let all = 0..widths.len();
     let needed = widths.iter().fold(Pixels::ZERO, |sum, &width| sum + width);
     if needed <= room {
