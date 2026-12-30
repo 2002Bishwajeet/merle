@@ -7,7 +7,7 @@ use engine::{MailboxId, MailboxRole, ThreadId};
 use jiff::tz::TimeZone;
 use mail_store::{Store, StoredMessage};
 
-use crate::actions::{Change, Chosen, ListAction};
+use crate::actions::{Change, Chosen, ListAction, Snoozes};
 use crate::reader::copies_of;
 use crate::{MailError, MailStore, ThreadSummary, Undoable, holds_junk, is_outgoing, listed_row, role_of};
 
@@ -68,13 +68,12 @@ impl MailStore {
     pub fn unsnooze(&self, folder: u64, thread: u64) -> Result<Arc<Undoable>, MailError> {
         let (folder, thread) = (MailboxId(folder), ThreadId(thread));
         let mut store = self.lock();
-        let before = snoozed_until(&store, folder, thread)?.ok_or(MailError::Gone)?;
+        let before = away(&store, folder, thread)?;
+        if before.is_empty() {
+            return Err(MailError::Gone);
+        }
         store.unsnooze(folder, thread)?;
-        Ok(Arc::new(Undoable(vec![Change::Snoozed {
-            folder,
-            thread,
-            before: Some(before),
-        }])))
+        Ok(Arc::new(Undoable(vec![Change::Snoozed { folder, before }])))
     }
 
     /// Brings back what was snoozed until now, unread, and says when the next is due, for the app to call this
@@ -102,35 +101,15 @@ impl MailStore {
     }
 }
 
-/// When `thread` comes back to `folder`'s list; `None` while it is listed there, also for a new message.
-pub(crate) fn snoozed_until(
-    store: &Store,
-    folder: MailboxId,
-    thread: ThreadId,
-) -> Result<Option<SystemTime>, MailError> {
-    if !store.thread_rows(folder, &[thread])?.is_empty() {
-        return Ok(None);
-    }
-    let mut snoozed = store.snoozed()?.into_iter();
-    let found = snoozed.find(|(row, _)| (row.mailbox, row.thread) == (folder, thread));
-    Ok(found.map(|(_, until)| until))
+/// The snoozed emails of `thread` in `folder`, with when each comes back.
+pub(crate) fn away(store: &Store, folder: MailboxId, thread: ThreadId) -> Result<Snoozes, MailError> {
+    let mut snoozes = store.snoozes(folder, thread)?;
+    snoozes.retain(|(_, until)| until.is_some());
+    Ok(snoozes)
 }
 
 pub(crate) fn cannot(why: &str) -> MailError {
     MailError::CannotDo { why: why.to_owned() }
-}
-
-pub(crate) fn take_back_snooze(
-    store: &mut Store,
-    folder: MailboxId,
-    thread: ThreadId,
-    before: Option<SystemTime>,
-) -> Result<(), MailError> {
-    match before {
-        Some(before) => store.snooze(folder, thread, before)?,
-        None => store.unsnooze(folder, thread)?,
-    }
-    Ok(())
 }
 
 /// What can be done with an email where it is.

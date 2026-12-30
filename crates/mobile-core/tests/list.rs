@@ -113,6 +113,38 @@ impl Phone {
         }
     }
 
+    /// Has a sync store the newest email of `chosen` once more under the number `uid`, as `change` leaves it.
+    fn receive(&self, chosen: Chosen, uid: u32, change: impl FnOnce(&mut engine::Envelope)) {
+        let mut store = self.beside();
+        let folder = engine::MailboxId(chosen.folder);
+        let messages = store.thread_messages(folder, engine::ThreadId(chosen.thread));
+        let newest = messages.unwrap().pop().unwrap();
+        let mut envelope = store.message(newest.id).unwrap().unwrap().envelope;
+        change(&mut envelope);
+        let summary = engine::MessageSummary {
+            uid: engine::Uid::new(uid).unwrap(),
+            flags: engine::Flags::default(),
+            envelope,
+            modseq: None,
+        };
+        store.add_messages(folder, &[summary]).unwrap();
+    }
+
+    /// Has a sync store an answer to the newest email of `chosen`.
+    fn receive_answer(&self, chosen: Chosen, uid: u32) {
+        self.receive(chosen, uid, |envelope| {
+            envelope.in_reply_to = envelope.message_id.replace(format!("answer{uid}@example.org"));
+        });
+    }
+
+    /// How many emails of `chosen` its folder's list has, and when the others come back.
+    fn away(&self, chosen: Chosen) -> (u64, Vec<SystemTime>) {
+        let here = self.rows(&[chosen]).iter().map(|row| row.messages).sum();
+        let snoozed = self.store.snoozed().unwrap().into_iter();
+        let snoozed = snoozed.filter(|away| (away.folder, away.row.id) == (chosen.folder, chosen.thread));
+        (here, snoozed.map(|away| away.until).collect())
+    }
+
     fn tab(&self, id: &str) -> TabSettings {
         let mut tabs = self.store.tab_settings().unwrap().into_iter();
         tabs.find(|tab| tab.id == id).unwrap()
@@ -138,6 +170,12 @@ fn refused<T>(outcome: Result<T, MailError>) -> String {
         Err(other) => panic!("another error: {other:?}"),
         Ok(_) => panic!("it was done"),
     }
+}
+
+/// In whole seconds, as the store keeps it.
+fn in_an_hour() -> SystemTime {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    SystemTime::UNIX_EPOCH + Duration::from_secs(now.as_secs()) + HOUR
 }
 
 fn from(address: &str) -> MailRule {
@@ -391,6 +429,13 @@ fn a_tabs_rules_say_what_it_holds_and_undo_brings_it_back() {
     refused(phone.store.set_tab_rules("updates", rules));
     refused(phone.store.delete_tab("updates"));
 
+    // A tab above takes its mail first.
+    let above = phone.store.add_tab("Above").unwrap();
+    phone.store.set_tab_rules(&above, vec![from(&address)]).unwrap();
+    phone.store.move_tab(&above, 1).unwrap();
+    assert_eq!(phone.store.tab_would_hold(&tab, vec![from(&address)]).unwrap(), 0);
+    phone.store.delete_tab(&above).unwrap();
+
     let deleted = phone.store.delete_tab(&tab).unwrap();
     assert!(!phone.shown().contains(&"Nora".to_owned()));
     assert_eq!(
@@ -399,4 +444,89 @@ fn a_tabs_rules_say_what_it_holds_and_undo_brings_it_back() {
     );
     phone.store.undo(&deleted).unwrap();
     assert_eq!(phone.tab(&tab), kept);
+}
+
+#[test]
+fn an_email_that_came_twice_goes_back_to_its_tab() {
+    let phone = Phone::with(10);
+    let nora = phone.from("Nora");
+    phone.receive(nora, 9_000, |_| {});
+    let was = phone.store.tab_of(nora.folder, nora.thread).unwrap();
+    let tab = "social".to_owned();
+    let change = phone
+        .store
+        .act_on(vec![nora, nora], &ListAction::File { tab })
+        .unwrap();
+    phone.store.undo(&change).unwrap();
+    assert_eq!(phone.store.tab_of(nora.folder, nora.thread).unwrap(), was);
+}
+
+#[test]
+fn a_new_email_stays_listed_whatever_is_done_with_the_snoozed_ones() {
+    let phone = Phone::with(10);
+    let nora = phone.from("Nora");
+    let soon = in_an_hour();
+    phone.store.snooze(nora.folder, nora.thread, soon).unwrap();
+    phone.receive_answer(nora, 9_000);
+    let before = phone.away(nora);
+    assert_eq!(before, (1, vec![soon]));
+
+    let woken = phone.store.unsnooze(nora.folder, nora.thread).unwrap();
+    let (here, away) = phone.away(nora);
+    assert!(here > 1 && away.is_empty());
+    phone.store.undo(&woken).unwrap();
+    assert_eq!(phone.away(nora), before);
+
+    let again = phone.store.snooze(nora.folder, nora.thread, soon + HOUR).unwrap();
+    assert_eq!(phone.away(nora), (0, vec![soon + HOUR]));
+    phone.receive_answer(nora, 9_001);
+    phone.store.undo(&again).unwrap();
+    assert_eq!(phone.away(nora), (2, vec![soon]));
+}
+
+#[test]
+fn a_snoozed_conversation_that_was_moved_is_snoozed_again_by_undo() {
+    for on_the_server in [false, true] {
+        for action in [
+            ListAction::Archive,
+            ListAction::Trash,
+            ListAction::Junk,
+            ListAction::Read { read: true },
+        ] {
+            let phone = Phone::with(10);
+            let nora = phone.from("Nora");
+            let soon = in_an_hour();
+            phone.store.snooze(nora.folder, nora.thread, soon).unwrap();
+            let change = phone.store.act_on(vec![nora], &action).unwrap();
+            if on_the_server {
+                phone.waiting();
+            }
+            phone.store.undo(&change).unwrap();
+            assert_eq!(phone.away(nora), (0, vec![soon]), "{action:?} {on_the_server}");
+        }
+    }
+}
+
+#[test]
+fn what_has_no_folder_to_go_to_yet_says_it_cannot_be_undone() {
+    let phone = Phone::with(10);
+    let nora = phone.from("Nora");
+    for action in [ListAction::Archive, ListAction::Trash] {
+        let change = phone.store.act_on(vec![nora], &action).unwrap();
+        assert!(change.can_undo(), "{action:?}");
+        phone.store.undo(&change).unwrap();
+    }
+    // The other account has an Inbox and nothing else.
+    let studio = phone.add_account();
+    let change = phone
+        .store
+        .act_on(vec![studio, nora], &ListAction::Archive)
+        .unwrap();
+    assert!(!change.can_undo());
+
+    let archive = phone.folder(FolderRole::Archive);
+    let there = phone.listed(FolderRole::Archive);
+    assert_eq!(there.len(), 1);
+    let why = refused(phone.store.archive(archive, there[0].thread));
+    assert_eq!(why, "It's in Archive already.");
 }

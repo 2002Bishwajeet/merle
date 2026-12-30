@@ -20,6 +20,16 @@ pub enum Leaving {
     OnItsWay,
 }
 
+impl From<Departure> for Leaving {
+    fn from(departure: Departure) -> Self {
+        match departure {
+            Departure::At(at) => Self::At { at },
+            Departure::WhenOnline => Self::WhenOnline,
+            Departure::OnItsWay => Self::OnItsWay,
+        }
+    }
+}
+
 /// A message under Scheduled. Its `row.id` is the draft's.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScheduledMessage {
@@ -33,13 +43,9 @@ impl MailStore {
     /// still be undone isn't among them yet.
     pub fn scheduled(&self) -> Result<Vec<ScheduledMessage>, MailError> {
         let scheduled = self.lock().scheduled_drafts()?;
-        let message = |(draft, departure)| ScheduledMessage {
+        let message = |(draft, departure): (_, Departure)| ScheduledMessage {
             row: summary(draft, None),
-            leaving: match departure {
-                Departure::At(at) => Leaving::At { at },
-                Departure::WhenOnline => Leaving::WhenOnline,
-                Departure::OnItsWay => Leaving::OnItsWay,
-            },
+            leaving: departure.into(),
         };
         Ok(scheduled.into_iter().map(message).collect())
     }
@@ -52,14 +58,10 @@ impl MailStore {
         if !handed_over {
             return Err(MailError::Gone);
         }
-        if !store.unsend(draft)? {
-            return Err(MailError::BeingSent);
+        match store.reschedule(draft, at)? {
+            true => Ok(()),
+            false => Err(MailError::BeingSent),
         }
-        match at {
-            Some(at) => store.schedule(draft, at)?,
-            None => store.hand_over(draft, None)?,
-        }
-        Ok(())
     }
 
     /// Ends the time to undo of every message, as leaving the app does; how many there were. The running sync is

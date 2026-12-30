@@ -99,8 +99,10 @@ impl MailStore {
     /// How many conversations of the Inboxes `tab` would list with `rules`.
     pub fn tab_would_hold(&self, tab: &str, rules: Vec<MailRule>) -> Result<u64, MailError> {
         let store = self.lock();
-        let preview = store.preview_tab(category(tab)?, &kept(rules), &inboxes(&store)?, || true)?;
-        Ok(preview.map_or(0, |preview| count(preview.threads.len())))
+        let tab = category(tab)?;
+        let preview = store.preview_tab(tab, &kept(rules), &inboxes(&store)?, || true)?;
+        // A tab above takes some of the mail the rules are for.
+        Ok(preview.map_or(0, |preview| count(preview.threads.len() - preview.above(tab))))
     }
 
     /// Deletes `tab`, one of the user's own. Its mail goes to the tabs that take it now.

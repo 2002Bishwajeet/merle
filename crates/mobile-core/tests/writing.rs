@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use mail_store::{Key, Store};
 use mobile_core::{
     AnswerKind, Draft, DraftFields, FolderRole, KeyDecision, Leaving, Look, MailError, MailStore, Mark,
     Person, RecipientKey, RichText, Writing, typed_people,
@@ -18,6 +19,12 @@ fn samples() -> (TempDir, Arc<MailStore>) {
     let store = open(directory.path());
     store.add_sample_mail(9).unwrap();
     (directory, store)
+}
+
+/// The store itself, as a sync opens it beside the app.
+fn beside(directory: &TempDir) -> Store {
+    let path = directory.path().join("mail.db");
+    Store::open(&path, &Key::from_bytes([0x11; 32])).unwrap()
 }
 
 fn account(store: &MailStore) -> u64 {
@@ -312,6 +319,40 @@ fn a_message_begun_elsewhere_goes_on_here_and_stays_one_message() {
 }
 
 #[test]
+fn a_changed_draft_that_goes_to_trash_is_not_saved_to_drafts_after() {
+    let (directory, store) = samples();
+    let drafts = folder(&store, FolderRole::Drafts);
+    let (thread, _) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
+    let waiting = || {
+        let beside = beside(&directory);
+        let next = beside.next_action(engine::AccountId(account(&store))).unwrap();
+        next.map(|queued| queued.action)
+    };
+    for to_the_folder in [false, true] {
+        let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
+        changed(&writing, |fields| {
+            fields.subject = format!("Lease {to_the_folder}");
+        });
+        assert!(writing.put_away().unwrap());
+        assert!(matches!(waiting(), Some(engine::Action::AppendDraft { .. })));
+
+        let trash = folder(&store, FolderRole::Trash);
+        let trashed = match to_the_folder {
+            true => store.move_to(drafts, thread, trash),
+            false => store.trash(drafts, thread),
+        };
+        assert!(matches!(waiting(), Some(engine::Action::Move { .. })));
+        store.undo(&trashed.unwrap()).unwrap();
+        let back = store.clone().edit_draft(drafts, thread, None).unwrap();
+        assert_eq!(
+            back.draft().unwrap().fields.subject,
+            format!("Lease {to_the_folder}")
+        );
+        back.put_away().unwrap();
+    }
+}
+
+#[test]
 fn of_two_drafts_in_one_conversation_the_one_asked_for_opens() {
     let (_directory, store) = samples();
     let drafts = folder(&store, FolderRole::Drafts);
@@ -403,15 +444,20 @@ fn tomorrow() -> SystemTime {
 
 #[test]
 fn a_sent_message_waits_for_undo_and_leaving_the_app_ends_the_wait() {
-    let (_directory, store) = samples();
+    let (directory, store) = samples();
     assert_eq!(store.undo_seconds().unwrap(), 10);
     store.set_undo_seconds(30).unwrap();
     assert_eq!(store.undo_seconds().unwrap(), 30);
 
+    let sent_at = SystemTime::now();
     let undone = handed_over(&store, "Undone", None);
+    let leaves = beside(&directory).next_send_at(engine::AccountId(account(&store)));
+    let wait = leaves.unwrap().unwrap().duration_since(sent_at).unwrap();
+    assert!((30..=32).contains(&wait.as_secs()), "{wait:?}");
     assert_eq!(scheduled(&store), [], "it can still be undone");
     let back = store.clone().open_draft(undone).unwrap();
     assert_eq!(back.draft().unwrap().fields.subject, "Undone");
+    assert_eq!(back.taken_back(), None, "undo is what the user asked for");
     assert_eq!(store.send_undoable_now().unwrap(), 0, "it isn't being sent");
 
     let sent = handed_over(&store, "Sent", None);
@@ -441,6 +487,7 @@ fn a_scheduled_message_can_be_changed_moved_or_sent_now() {
 
     let writing = store.clone().open_draft(draft).unwrap();
     assert_eq!(scheduled(&store), [], "it is being written again");
+    assert_eq!(writing.taken_back(), Some(Leaving::At { at: later }));
     assert!(matches!(store.send_at(draft, None), Err(MailError::Gone)));
     writing.send(Some(at)).unwrap();
 

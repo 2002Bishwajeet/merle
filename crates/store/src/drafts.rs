@@ -290,16 +290,18 @@ impl Store {
 
     /// Takes `draft` back from being sent, unless the sender has it. Whether it did.
     pub fn unsend(&mut self, draft: u64) -> Result<bool> {
-        let taken_back = self.conn.execute(
-            &format!(
-                "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0
-                 WHERE id = ?1 AND sending IN ({HELD}, {WAITING})"
-            ),
-            [draft],
-        )? > 0;
+        unsend(&self.conn, draft)
+    }
+
+    /// Gives `draft`, handed over before, another time to be sent at, or none to send it as soon as the
+    /// server can be reached, unless the sender has it. Whether it did. It keeps its time if this fails.
+    pub fn reschedule(&mut self, draft: u64, at: Option<SystemTime>) -> Result<bool> {
+        let tx = self.write()?;
+        let taken_back = unsend(&tx, draft)?;
         if taken_back {
-            crate::agent_log::give_back(&self.conn, draft)?;
+            hold(&tx, draft, at, at.is_some())?;
         }
+        tx.commit()?;
         Ok(taken_back)
     }
 
@@ -490,6 +492,20 @@ pub(crate) fn hold(conn: &Connection, draft: u64, at: Option<SystemTime>, schedu
         params![draft, at, scheduled],
     )?;
     Ok(())
+}
+
+fn unsend(conn: &Connection, draft: u64) -> Result<bool> {
+    let taken_back = conn.execute(
+        &format!(
+            "UPDATE drafts SET sending = 0, send_at = NULL, scheduled = 0
+             WHERE id = ?1 AND sending IN ({HELD}, {WAITING})"
+        ),
+        [draft],
+    )? > 0;
+    if taken_back {
+        crate::agent_log::give_back(conn, draft)?;
+    }
+    Ok(taken_back)
 }
 
 /// As [`Store::put_draft`], in `tx`.
@@ -707,6 +723,25 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(store.drafts_owed().unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_scheduled_draft_whose_new_time_cannot_be_kept_goes_at_its_old_one() {
+        let dir = TempDir::new().unwrap();
+        let mut store = store(&dir);
+        store.put_draft(&draft(1, None)).unwrap();
+        let hour = |n: u64| UNIX_EPOCH + Duration::from_secs(4_000_000_000 + n * 3600);
+        store.schedule(1, hour(1)).unwrap();
+        assert!(store.reschedule(1, Some(hour(2))).unwrap());
+        store
+            .conn
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER full BEFORE UPDATE ON drafts WHEN NEW.sending = {HELD}
+                 BEGIN SELECT RAISE(ABORT, 'full'); END"
+            ))
+            .unwrap();
+        store.reschedule(1, Some(hour(3))).unwrap_err();
+        assert_eq!(store.next_send_at(AccountId(1)).unwrap(), Some(hour(2)));
     }
 
     fn kept_here(store: &Store) -> Vec<u64> {
