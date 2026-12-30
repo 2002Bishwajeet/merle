@@ -12,15 +12,18 @@ mod download;
 mod fetch;
 pub mod homebase;
 mod inbox;
+pub mod later;
+pub mod meeting;
 pub mod openpgp;
 mod outbox;
 pub mod smime;
 #[cfg(test)]
 mod tests;
 pub mod trust;
+pub mod unsubscribe;
 mod worker;
 
-pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
+pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, stream_to_file, write_kept};
 pub use fetch::{NotFetched, fetch_missing, stream_part};
 pub use inbox::run_rules_now;
 pub use outbox::{Sending, SmtpLogin, draft_save, wait_for_rounds};

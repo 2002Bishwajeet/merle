@@ -60,6 +60,7 @@ impl MailStore {
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
         let (account, login) = self.login(AccountId(account), password)?;
+        self.wake_snoozed()?;
         save_owed(&mut self.lock(), &account)?;
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();

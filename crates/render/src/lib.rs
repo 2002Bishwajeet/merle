@@ -33,7 +33,6 @@ use peniko::kurbo::Rect as KurboRect;
 
 pub use document::{Document, Found, open, open_on};
 pub use markdown::to_markdown;
-pub use net::unsubscribe_one_click;
 pub use print::{PrintedBody, Printout, Sheet, print};
 
 /// Physical pixel rows per tile. The reader holds the tiles on screen and one either side, so

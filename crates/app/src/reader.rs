@@ -38,6 +38,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Invitation, SanitizedHtml};
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
+use mail_service::meeting::ANSWERS;
 use mail_store::IMPORTED;
 
 use crate::agents::seen_whole_body;
@@ -47,7 +48,7 @@ use crate::components::{
     Avatar, BodyNotice, EmptyState, Hint, Hinted as _, ReaderHeader, Trust, loading_bar,
 };
 use crate::mail::{Download, Transfer};
-use crate::meeting::{ANSWERS, Card};
+use crate::meeting::Card;
 use crate::sender_card::SenderCard;
 use crate::sender_photos::{Listed, SenderPhoto};
 use crate::theme::{self, StyledText as _, TextRole};
