@@ -90,13 +90,13 @@ impl PublicKey {
     /// has: what the newest signatures say counts, whichever copy they came in. Refused when `copy` is
     /// of another key or the two are too large together, so that a key can't grow with every copy.
     pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
-        let (PublicKey(mut key), PublicKey(copy)) = (self, copy);
-        if key.fingerprint() != copy.fingerprint() {
-            let [key, copy] = [key.fingerprint(), copy.fingerprint()].map(|print| Fingerprint::from(print).0);
-            return Err(Error::OtherKey(copy, key));
+        let (print, other) = (self.fingerprint(), copy.fingerprint());
+        if print != other {
+            return Err(Error::OtherKey(other.0, print.0));
         }
+        let (PublicKey(mut key), PublicKey(copy)) = (self, copy);
         if key.write_len() + copy.write_len() > 2 * MAX_KEY_BYTES {
-            return Err(Error::KeyTooLarge(Fingerprint::from(key.fingerprint()).0));
+            return Err(Error::KeyTooLarge(print.0));
         }
         let (details, more) = (&mut key.details, copy.details);
         add_signatures(&mut details.revocation_signatures, more.revocation_signatures);

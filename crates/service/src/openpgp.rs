@@ -177,11 +177,13 @@ fn keep_offered(
     {
         let fingerprint = key.fingerprint();
         let is_copy = |key: &PublicKey| key.fingerprint() == fingerprint;
-        let waiting = kept
-            .pending
-            .filter(|pending| PublicKey::from_bytes(pending).as_ref().is_ok_and(is_copy));
-        if let Some(waiting) = &waiting {
-            key = key.merged(PublicKey::from_bytes(waiting)?)?;
+        let mut waiting = None;
+        if let Some(pending) = kept.pending
+            && let Ok(copy) = PublicKey::from_bytes(&pending)
+            && is_copy(&copy)
+        {
+            key = key.merged(copy)?;
+            waiting = Some(pending);
         }
         if is_copy(&offered) {
             key = key.merged(offered)?;
@@ -662,8 +664,8 @@ mod tests {
             collect(&mut store, &old, 100);
             accept(&mut store, &old, Acceptance::Verified);
             collect(&mut store, &renewed, 200);
-            assert!(kept(&store).pending.is_some());
             let before = kept(&store);
+            assert!(before.pending.is_some());
             offer(&mut store, offered, 100);
             assert_eq!(expires(&store, 25), Some(testing::day(400)));
             let after = kept(&store);
