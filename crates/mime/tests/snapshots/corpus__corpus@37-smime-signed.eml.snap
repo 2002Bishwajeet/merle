@@ -1,0 +1,24 @@
+---
+source: crates/mime/tests/corpus.rs
+expression: render(&parse(&raw))
+input_file: crates/mime/tests/corpus/37-smime-signed.eml
+---
+from: Dave Müller <dave@example.net>
+to: Alice Example <alice@rust-mail.test>
+cc: 
+reply-to: 
+subject: S/MIME: the hotel by the river
+date: 1793433600
+message-id: 85@corpus.rust-mail.test
+in-reply-to: -
+references: 
+pgp: None
+attachments:
+  - smime.p7s | application/pkcs7-signature | 1312 bytes | cid -
+--- text ---
+Alice,
+
+The hotel by the river has two rooms left. I signed this one with my work certificate,
+so you can see it's from me.
+
+Dave Müller

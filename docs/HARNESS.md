@@ -99,7 +99,7 @@ On the G14, builds next to it push Merle into swap. Run it there in the build qu
 
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 
-AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
+AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none. On a computer with two cards, the graphics driver files are those of the card the display draws on; another card's among them mean that Merle left the drivers to the Vulkan loader, which starts every one it finds. If it did so because the card's own driver failed, a Merle restarted with `RUST_LOG=info` writes the error to its log.
 
 On a Mac with Apple silicon, `scripts/rss-mac.sh <pid>` reads the same kind of thing with tools that come with macOS and needs no administrator rights: the physical footprint (what Activity Monitor shows, graphics memory included) now and at its peak, the graphics memory (IOSurface, IOAccelerator) and malloc's heap in it, and over the following minute the CPU time and the idle wake-ups. It reads the process alone, not its children, and prints nothing about the computer but the chip and the macOS version. A footprint is not a PSS, so the two are never compared as if they were.
 

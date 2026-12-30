@@ -51,6 +51,8 @@ key enter
 click seal-go
 click seal-continue
 click first-sync-continue
+expect sender-photos-question
+key escape
 expect bob@rust-mail.test/Inbox
 COMMANDS
 }

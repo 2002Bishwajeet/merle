@@ -77,7 +77,7 @@ Before a number counts:
 - Memory has to be free. A computer short of it takes program code and swapped pages away, and the readings come out too low. The script fails when a program was swapped out in any run, and its table doesn't count. It can't see program code that was taken away: a run far below the others is a sign of it, and then the table doesn't count either.
 - Nothing else may be running, and nobody may use the computer meanwhile. The whole script takes about an hour and a half.
 - Numbers from different systems, graphics cards or settings go in tables of their own.
-- Name every graphics card in the computer, not only the one Merle draws with. By default Merle holds the drivers of all of them, which made 58 MB of difference on the laptop below.
+- Name every graphics card in the computer, not only the one Merle draws with. A Merle older than #915 loads the drivers of all of them, which made 58 MB of difference on the laptop below.
 
 ### On a computer with a GPU
 
@@ -87,7 +87,7 @@ A laptop with an AMD Ryzen 5 4600HS and 16 GB, running CachyOS with Linux 7.3.9 
 
 #### Results
 
-Taken on 30 December 2026 on the desktop, with nothing else running. Merle was built from commit 5acfed0d with thin link-time optimisation. Thunderbird wasn't installed.
+Taken on 30 December 2026 on the desktop, with nothing else running. Merle was built from commit 5acfed0d with thin link-time optimisation. That is before #915, since which Merle loads only the driver of the card it draws with, and there is no reading after it yet. Thunderbird wasn't installed.
 
 The script as it comes, with five minutes of rest before each reading: the median of five runs, with the lowest and highest.
 
@@ -97,7 +97,7 @@ The script as it comes, with five minutes of rest before each reading: the media
 
 Of the 135 MB, 89 is graphics driver code, 26 the heap, 9 Merle's own binary and 11 everything else. At rest Merle used 0.006% of one core. The spec asks for under 100 MB, and this reading is over it.
 
-One more run let the same build load only the Radeon driver, with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json RUNS=1 REST=100`. It is a single run after 100 seconds of rest, so it doesn't compare with the table above, and it isn't what Merle takes on this computer with its default settings.
+One more run let the same build load only the Radeon driver, with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json RUNS=1 REST=100`. It is a single run after 100 seconds of rest, so it doesn't compare with the table above, and it isn't what that build takes on this computer with its default settings.
 
 | Client | Runs | PSS, MB | Private, MB | RSS, MB | GPU memory, MB | Software renderer |
 |---|---|---|---|---|---|---|

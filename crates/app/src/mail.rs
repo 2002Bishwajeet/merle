@@ -718,6 +718,14 @@ impl Mail {
         Ok(())
     }
 
+    /// Whether whose photos show is still to be asked. From now on it isn't.
+    pub(crate) fn take_sender_photos_question(&mut self) -> bool {
+        self.store.take_sender_photos_question().unwrap_or_else(|error| {
+            log::warn!("can't tell whether senders' photos were asked about: {error}");
+            false
+        })
+    }
+
     /// Adds `word` to the user's own dictionary.
     pub(crate) fn add_own_word(&mut self, word: &str, cx: &mut Context<Self>) {
         if let Err(error) = self.store.add_own_word(word) {

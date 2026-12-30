@@ -4884,6 +4884,7 @@ name = "gpui-pre-wgpu"
 version = "0.3.16"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "cosmic-text",
  "etagere 0.2.15",
@@ -4892,10 +4893,12 @@ dependencies = [
  "image",
  "itertools 0.14.0",
  "js-sys",
+ "libloading",
  "log",
  "parking_lot",
  "profiling",
  "raw-window-handle",
+ "serde_json",
  "smallvec",
  "swash",
  "ttf-parser",

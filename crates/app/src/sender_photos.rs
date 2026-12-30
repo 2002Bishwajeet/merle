@@ -424,7 +424,7 @@ impl Mail {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
     use std::io::Cursor;
     use std::rc::Rc;
@@ -466,7 +466,7 @@ mod tests {
         encoded.into_inner()
     }
 
-    fn mailbox(store: &Store, role: MailboxRole) -> engine::MailboxId {
+    pub(crate) fn mailbox(store: &Store, role: MailboxRole) -> engine::MailboxId {
         let mailboxes = store.mailboxes(ACCOUNT).unwrap();
         let mut found = mailboxes
             .into_iter()
@@ -475,7 +475,7 @@ mod tests {
     }
 
     /// Mail from each of `senders` in the mailbox for `role`, which the junk filter lets through.
-    fn mail_from(store: &mut Store, role: MailboxRole, senders: &[&str]) -> Vec<Sender> {
+    pub(crate) fn mail_from(store: &mut Store, role: MailboxRole, senders: &[&str]) -> Vec<Sender> {
         let mailbox = mailbox(store, role);
         let from = |(uid, sender): (u32, &&str)| {
             crate::mail::tests::summary(
@@ -562,7 +562,7 @@ mod tests {
         }
     }
 
-    fn wrote_to_bob(store: &mut Store) {
+    pub(crate) fn wrote_to_bob(store: &mut Store) {
         let bob = Address {
             name: None,
             email: BOB.into(),
