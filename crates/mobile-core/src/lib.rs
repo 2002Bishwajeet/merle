@@ -243,11 +243,10 @@ impl MailStore {
 
     /// The conversations in `folder`, newest first, or only those the Inbox lists under `tab`. A list keeps
     /// these and asks for the rows it shows with [`MailStore::threads`].
-    #[expect(clippy::needless_pass_by_value)] // UniFFI hands over an optional string only by value
     pub fn conversations(&self, folder: u64, tab: Option<String>) -> Result<Vec<Listed>, MailError> {
         let store = self.lock();
         let folder = [MailboxId(folder)];
-        let threads = match tab.as_deref().and_then(Category::from_key) {
+        let threads = match tab.and_then(|tab| Category::from_key(&tab)) {
             Some(category) => {
                 store.threads_filed(&folder, &store.settings()?.categories.listed_in(category))?
             }

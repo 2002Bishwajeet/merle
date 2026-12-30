@@ -540,7 +540,7 @@ pub(crate) mod tests {
     use engine::Query;
     use mail_mime::Draft;
     use mail_service::openpgp::recipient_key;
-    use mail_service::trust::Signature;
+    use mail_service::trust::{Signature, Trust};
     use mail_smime::testing::{Ca, pkcs12};
     use mail_store::{Key, Order};
     use tempfile::TempDir;
