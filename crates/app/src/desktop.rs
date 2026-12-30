@@ -34,7 +34,7 @@ use jiff::tz::TimeZone;
 use mail_render::{Bytes, Sheet};
 
 use crate::mail::AccountState;
-use crate::{Mail, format, labels};
+use crate::{Mail, format};
 
 /// More notifications than this on screen close the oldest: on Linux each one holds a D-Bus
 /// connection.
@@ -238,7 +238,10 @@ pub fn start(cx: &mut App) {
     })
     .detach();
     #[cfg(target_os = "linux")]
-    linux::spawn_tray(requests, cx);
+    {
+        linux::spawn_tray(requests, cx);
+        linux::heed_memory_warnings(cx);
+    }
     #[cfg(windows)]
     windows::start(requests, cx);
 }
@@ -655,7 +658,7 @@ struct TrayState {
 /// set. As GPUI Kit's `TitleBar` does: a press a control took (it prevents the default) never
 /// moves the window. Elsewhere the system title bar moves it, and `bar` is left as it is.
 pub(crate) fn drag_area(bar: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    if !cfg!(target_os = "macos") {
+    if !crate::MACOS {
         return bar;
     }
     let pressed = window.use_state(cx, |_, _| false);
@@ -1029,9 +1032,9 @@ fn notice(alert: Alert, cx: &App) -> Notice {
             } else if encrypted {
                 "Encrypted message".into()
             } else {
-                labels::subject(subject.as_deref())
+                format::subject(subject.as_deref())
             };
-            (labels::sender(from.as_ref()), body, Request::Open(Some(key)))
+            (format::sender(from.as_ref()), body, Request::Open(Some(key)))
         }
         AlertKind::Summary { mail } => {
             let senders = kept
@@ -1068,7 +1071,7 @@ fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
         let Some(from) = message.and_then(|message| message.envelope.from.into_iter().next()) else {
             continue;
         };
-        let sender = labels::sender(Some(&from));
+        let sender = format::sender(Some(&from));
         if !senders.contains(&sender) {
             senders.push(sender);
         }

@@ -562,7 +562,7 @@ pub struct Mail {
     pub(crate) code_unused: bool,
     /// When a window was last used.
     used_at: Instant,
-    /// Gives the program's code back once the open window has rested.
+    /// Gives memory and the program's code back once the open window has rested.
     resting: Option<Task<()>>,
     /// Held by each key import while it runs.
     importing: Arc<()>,
@@ -716,6 +716,14 @@ impl Mail {
         crate::settings::publish(&self.settings, cx);
         cx.notify();
         Ok(())
+    }
+
+    /// Whether whose photos show is still to be asked. From now on it isn't.
+    pub(crate) fn take_sender_photos_question(&mut self) -> bool {
+        self.store.take_sender_photos_question().unwrap_or_else(|error| {
+            log::warn!("can't tell whether senders' photos were asked about: {error}");
+            false
+        })
     }
 
     /// Adds `word` to the user's own dictionary.
@@ -1660,41 +1668,43 @@ impl Mail {
         });
     }
 
-    /// Gives the pages the stores cache and the memory freed so far back to the system once nothing
-    /// was reported or asked for here for [`memory::QUIET`].
+    /// Gives memory back as [`Mail::give_memory_back`] does, once nothing was reported or asked for
+    /// here for [`memory::QUIET`].
     pub(crate) fn give_memory_back_soon(&mut self, cx: &mut Context<Self>) {
         self.giving_back = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(memory::QUIET).await;
             this.update(cx, |mail, cx| {
-                release_page_cache(&mail.store);
-                let bodies = mail.bodies();
                 if cx.windows().is_empty() {
                     mail.forget_sender_photos(cx);
                 }
                 let code_unused = std::mem::take(&mut mail.code_unused)
                     && cx.windows().is_empty()
                     && !matches!(cx.try_global(), Some(crate::MainWindow::Opening(_)));
-                cx.background_spawn(async move {
-                    bodies.release_page_cache();
-                    memory::give_back();
-                    if code_unused {
-                        memory::give_code_back();
-                    }
-                })
-                .detach();
+                mail.give_memory_back(code_unused, cx);
                 mail.giving_back = None;
             })
             .ok();
         }));
     }
 
+    /// Gives the pages the stores cache and the memory freed so far back to the system, and the
+    /// program's code when it is unused.
+    pub(crate) fn give_memory_back(&self, code_unused: bool, cx: &Context<Self>) {
+        release_page_cache(&self.store);
+        let bodies = self.bodies();
+        cx.background_spawn(async move {
+            bodies.release_page_cache();
+            memory::give_back();
+            if code_unused {
+                memory::give_code_back();
+            }
+        })
+        .detach();
+    }
+
     /// Someone used the window, or it opened: once nobody has for [`memory::REST`] and the mail is
-    /// quiet, the program's code is given back, once until the window is used again.
+    /// quiet, memory and the program's code are given back, once until the window is used again.
     pub(crate) fn window_used(&mut self, cx: &mut Context<Self>) {
-        // Only Linux has code to give back; elsewhere nothing needs to wake for it.
-        if !cfg!(any(all(target_os = "linux", target_env = "gnu"), test)) {
-            return;
-        }
         self.used_at = cx.background_executor().now();
         if self.resting.is_some() {
             return;
@@ -1711,7 +1721,8 @@ impl Mail {
         }));
     }
 
-    /// Gives the code back if the window has rested and the mail is quiet, or else says when to ask again.
+    /// Gives memory and the code back if the window has rested and the mail is quiet, or else says when
+    /// to ask again.
     fn rest(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
         let unused = cx
             .background_executor()
@@ -1724,12 +1735,9 @@ impl Mail {
             return Some(memory::QUIET);
         }
         self.resting = None;
-        // With no window left, closing it gave the code back.
+        // With no window left, closing it gave them back.
         if !cx.windows().is_empty() {
-            cx.background_spawn(async {
-                memory::give_code_back();
-            })
-            .detach();
+            self.give_memory_back(true, cx);
         }
         None
     }
@@ -2913,7 +2921,7 @@ impl Mail {
                         SyncEvent::TooLarge { uidl, size } => {
                             if self.announced_failures.insert((account, uidl)) {
                                 let email = self.email(account).unwrap_or_default();
-                                let size = format::size(size);
+                                let size = format::format_size(size);
                                 let problem = text!("sync.too_large", size = size, email = email);
                                 cx.emit(MailEvent::Problem(problem.into()));
                             }

@@ -644,7 +644,7 @@ pub fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str,
     let own = own_keys(store)
         .inspect_err(|error| log::warn!("the secret keys can't be read: {error}"))
         .unwrap_or_default();
-    let recipients = draft.to.iter().chain(&draft.cc);
+    let recipients = [&draft.to, &draft.cc].into_iter().flatten();
     let usable = usable_keys(store, &own, &draft.from.email, recipients);
     let mut lines = Vec::new();
     if draft.sign {

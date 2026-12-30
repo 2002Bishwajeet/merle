@@ -142,3 +142,58 @@ pub fn median_under<T>(label: &str, budget: Duration, f: impl FnMut() -> T) -> D
     assert!(typical < budget, "median {label}: {typical:?}, budget {budget:?}");
     typical
 }
+
+/// The searches that cost the most, each with its name in `benches/search.rs`: a word in every message,
+/// filters alone, and the second search when no message has every word.
+pub const COSTLY_QUERIES: [(&str, &str); 5] = [
+    ("word_in_every_message", "example"),
+    ("filter_alone", "is:unread"),
+    ("negated_word", "-w1ord"),
+    ("sender_and_either_word", "from:sender42 (w2a OR w3) -is:starred"),
+    ("three_words", "w10ord w20ord w30ord"),
+];
+
+/// Deterministic xorshift so the corpus is the same on every run.
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+fn words(state: &mut u64, vocabulary: &[String], count: usize) -> String {
+    let picked: Vec<&str> = (0..count)
+        .map(|_| vocabulary[next(state) as usize % vocabulary.len()].as_str())
+        .collect();
+    picked.join(" ")
+}
+
+/// Adds `count` messages of random words out of 5,000 (`w0ord`, `w1ord`, …) from 300 senders, with
+/// their bodies in the search index.
+pub fn fill_with_words(fixture: &mut Fixture, count: u32) {
+    let vocabulary: Vec<String> = (0..5000).map(|i| format!("w{i:x}ord")).collect();
+    let mut state = 0x2545_f491_4f6c_dd1d;
+    let messages: Vec<MessageSummary> = (1..=count)
+        .map(|uid| {
+            let mut m = message(uid, &words(&mut state, &vocabulary, 6));
+            m.envelope.from[0].email = format!("sender{}@example.com", uid % 300);
+            m
+        })
+        .collect();
+    let ids = fixture.store.add_messages(fixture.inbox, &messages).unwrap();
+    let mut database = database(fixture);
+    let filling = database.transaction().unwrap();
+    for (id, message) in ids.iter().zip(&messages) {
+        let body = words(&mut state, &vocabulary, 50);
+        let sender = &message.envelope.from[0].email;
+        filling
+            .prepare_cached(
+                "INSERT OR REPLACE INTO search (rowid, sender, recipients, subject, body)
+                 VALUES (?1, ?2, 'alice1@example.com', ?3, ?4)",
+            )
+            .unwrap()
+            .execute((id.0, sender, &message.envelope.subject, body))
+            .unwrap();
+    }
+    filling.commit().unwrap();
+}

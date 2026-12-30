@@ -8,7 +8,7 @@ use engine::{
     AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole,
     PartBytes, Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
-use fixture::Account;
+use fixture::{Account, message};
 use imap::Session;
 
 #[path = "../../fixture/tests/shared/load_message.rs"]

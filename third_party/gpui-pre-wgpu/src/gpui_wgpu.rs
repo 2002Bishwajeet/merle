@@ -1,5 +1,8 @@
-// Modified by Merle (see third_party/README.md): the adapter_choice and shared_context modules.
+// Modified by Merle (see third_party/README.md): the adapter_choice, card_driver and
+// shared_context modules.
 mod adapter_choice;
+#[cfg(not(target_family = "wasm"))]
+mod card_driver;
 mod cosmic_text_system;
 mod shared_context;
 mod wgpu_atlas;

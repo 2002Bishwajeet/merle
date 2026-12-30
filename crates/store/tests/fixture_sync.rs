@@ -12,7 +12,7 @@ use engine::{
     MessageSummary, Messages, Pacing, Query, Result, ServerSearch, StoreMode, SyncEvent, Uid, UidRange,
     UidValidity, Wake, fetch_bodies, fetch_source, replay, sync_account, watch_inbox,
 };
-use fixture::{ALICE, Account, BOB};
+use fixture::{ALICE, Account, BOB, message, multiappend};
 use imap::Session;
 use mail_store::{Order, Store, StoredMessage};
 use tokio::sync::Mutex;
@@ -601,34 +601,6 @@ fn proc_status_kib(field: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find(|l| l.starts_with(field)).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
-}
-
-fn reply(conn: &mut fixture::Connection, tag: &str) -> String {
-    loop {
-        let line = conn.line().unwrap();
-        if let Some(status) = line.strip_prefix(tag) {
-            return status.trim().to_owned();
-        }
-    }
-}
-
-/// Appends `messages` to the INBOX of `account` in one MULTIAPPEND (RFC 3502) with LITERAL+
-/// (RFC 7888) literals: the fixture refuses thousands of separate APPENDs a minute.
-fn multiappend(account: &Account, messages: impl Iterator<Item = Vec<u8>>) {
-    let mut conn = fixture::Connection::open(fixture::IMAPS_PORT).unwrap();
-    conn.line().unwrap();
-    conn.send(&format!("a LOGIN \"{}\" \"{}\"", account.email, account.password))
-        .unwrap();
-    assert!(reply(&mut conn, "a ").starts_with("OK"));
-    let mut command = b"b APPEND INBOX".to_vec();
-    for message in messages {
-        command.extend(format!(" {{{}+}}\r\n", message.len()).as_bytes());
-        command.extend(message);
-    }
-    command.extend(b"\r\n");
-    conn.write(&command).unwrap();
-    let status = reply(&mut conn, "b ");
-    assert!(status.starts_with("OK"), "{status}");
 }
 
 #[tokio::test]

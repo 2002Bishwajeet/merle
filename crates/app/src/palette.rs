@@ -12,7 +12,8 @@ use gpui_kit::{
     Window,
 };
 
-use crate::inbox::{Inbox, Place, WINDOW_KEY_CONTEXT};
+use crate::commands::WINDOW_KEY_CONTEXT;
+use crate::inbox::{Inbox, Place};
 
 pub(crate) enum Run {
     /// Dispatched to the message list, or Settings while they are open, as if its key were
@@ -32,15 +33,6 @@ pub(crate) enum Run {
 pub(crate) struct Entry {
     pub(crate) label: SharedString,
     pub(crate) run: Run,
-}
-
-impl Entry {
-    pub(crate) fn action(label: impl Into<SharedString>, action: impl Action) -> Entry {
-        Entry {
-            label: label.into(),
-            run: Run::Action(Box::new(action)),
-        }
-    }
 }
 
 /// Opens the palette over the window. A chosen action goes to `target`, the focus of what is
