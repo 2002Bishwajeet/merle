@@ -18,11 +18,8 @@ use mail_store::{Order, Store, StoredMessage};
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-#[path = "../../fixture/tests/shared/load_message.rs"]
-mod load_message;
 #[path = "../../engine/tests/shared/uid.rs"]
 mod shared_uid;
-use load_message::message;
 use shared_uid::uid;
 
 const ACCOUNT: AccountId = AccountId(1);

@@ -11,11 +11,8 @@ use engine::{
 use fixture::{Account, message};
 use imap::Session;
 
-#[path = "../../fixture/tests/shared/load_message.rs"]
-mod load_message;
 #[path = "../../engine/tests/shared/uid.rs"]
 mod shared_uid;
-use load_message::message;
 use shared_uid::uid;
 
 fn range(first: u32, last: u32) -> UidRange {
