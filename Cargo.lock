@@ -7079,6 +7079,7 @@ dependencies = [
  "engine",
  "fixture",
  "imap",
+ "jiff 1.1.1",
  "mail-mime",
  "mail-pgp",
  "mail-service",

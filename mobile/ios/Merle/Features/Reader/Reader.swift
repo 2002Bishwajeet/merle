@@ -6,6 +6,8 @@ import Observation
 final class Reader {
     let thread: UInt64
     let folder: Folder
+    /// The email it was opened at, which opens besides those the conversation opens with.
+    let message: UInt64?
     private(set) var conversation: Conversation?
     private(set) var opened: [UInt64: OpenedMessage] = [:]
     /// Those whose text is on its way.
@@ -30,9 +32,10 @@ final class Reader {
         }
     }
 
-    init(thread: UInt64, folder: Folder, mail: Mail) {
+    init(thread: UInt64, folder: Folder, at message: UInt64? = nil, mail: Mail) {
         self.thread = thread
         self.folder = folder
+        self.message = message
         self.mail = mail
     }
 
@@ -53,7 +56,7 @@ final class Reader {
         guard conversation == nil else { return }
         await attempt {
             let conversation = try await mail.conversation(thread, in: folder)
-            let messages = conversation.messages.filter { conversation.opens.contains($0.id) }
+            let messages = conversation.messages.filter { conversation.opens.contains($0.id) || $0.id == message }
             for message in messages { try await show(message) }
             self.conversation = conversation
             for message in messages { try await fetch(message) }

@@ -3,15 +3,22 @@
 //! thread.
 
 mod actions;
+mod attachments;
 mod compose;
+mod filing;
+mod invitation;
 mod protection;
 mod reader;
 mod rich;
 #[cfg(feature = "sample")]
 mod sample;
+mod search;
 mod servers;
 mod session;
 mod sync;
+#[cfg(all(test, feature = "sample"))]
+mod testing;
+mod unsubscribe;
 
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -23,20 +30,23 @@ use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
 
 pub use actions::Undoable;
+pub use attachments::{AttachedFile, FileDownload, FileKind};
 pub use compose::{
     AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
     Writing, typed_people,
 };
+pub use filing::{SnoozeTime, snooze_times};
+pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
-pub use reader::{
-    AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
-};
+pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
+pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
 pub use session::{SyncNews, SyncWatcher, Syncing};
 pub use sync::Servers;
+pub use unsubscribe::{UnsubscribeOffer, UnsubscribeWay};
 
 uniffi::setup_scaffolding!("merle");
 
@@ -90,6 +100,11 @@ pub enum MailError {
     FileUnreadable { name: String },
     #[error("A message can't carry more than {megabytes} MB of files. Send a link to this one instead.")]
     FilesTooLarge { megabytes: u64 },
+    #[error("The file couldn't be saved: {why}.")]
+    FileNotSaved { why: String },
+    /// What was asked for doesn't apply, or didn't work: a sentence saying why.
+    #[error("{why}")]
+    CannotDo { why: String },
 }
 
 impl From<mail_store::Error> for MailError {
@@ -364,6 +379,13 @@ fn place_of(store: &Store, mailbox: MailboxId) -> Result<Option<(AccountId, Mail
         }
     }
     Ok(None)
+}
+
+/// The account whose folder `mailbox` is.
+fn account_of(store: &Store, mailbox: MailboxId) -> Result<Account, MailError> {
+    let (id, _) = place_of(store, mailbox)?.ok_or(MailError::Gone)?;
+    let mut accounts = store.accounts()?.into_iter();
+    accounts.find(|account| account.id == id).ok_or(MailError::Gone)
 }
 
 /// Whether `mailbox` is where junk goes, also on a server that doesn't say so.

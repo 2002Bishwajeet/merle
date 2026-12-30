@@ -221,10 +221,18 @@ pub async fn next_page<S: ImapSession>(
 ) -> (ServerSearch, engine::Result<Vec<ServerHit>>) {
     let page = async {
         let mut imap = connecting.await?;
-        answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(&mut imap)).await
+        next_page_on(&mut search, &mut imap).await
     }
     .await;
     (search, page)
+}
+
+/// The next page of `search` on a session signed in already.
+pub async fn next_page_on(
+    search: &mut ServerSearch,
+    imap: &mut impl ImapSession,
+) -> engine::Result<Vec<ServerHit>> {
+    answer_within(SERVER_SEARCH_TIMEOUT, search.next_page(imap)).await
 }
 
 /// What a sync is asked to do while it is busy or waits, kept until it gets to it.

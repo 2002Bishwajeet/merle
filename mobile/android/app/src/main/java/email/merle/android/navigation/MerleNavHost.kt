@@ -42,10 +42,14 @@ import email.merle.android.list.MailListScreen
 import email.merle.android.list.MailListViewModel
 import email.merle.android.reader.ReaderScreen
 import email.merle.android.reader.ReaderViewModel
+import email.merle.android.search.SearchScreen
+import email.merle.android.search.SearchViewModel
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.core.AnswerKind
 import email.merle.core.FolderRole
+import email.merle.core.FoundEmail
+import email.merle.core.FoundPlace
 import email.merle.core.MailAccount
 
 /** The app's screens, and the notice over them. */
@@ -82,23 +86,29 @@ fun MerleNavHost(
                 MailListScreen(list, session) { action ->
                     val route: Any = when (action) {
                         is MailListAction.OpenDraft -> DraftRoute(action.draft.toLong())
-                        is MailListAction.Open -> {
-                            val isDraft = list.uiState.value.folder?.role == FolderRole.DRAFTS
-                            val (folder, thread) = action.folder.toLong() to action.thread.toLong()
-                            if (isDraft) SavedDraftRoute(folder, thread) else ReaderRoute(folder, thread)
-                        }
+                        is MailListAction.Open -> conversationRoute(list.uiState.value.folder?.role, action.folder, action.thread)
                         MailListAction.Compose -> WriteRoute
+                        MailListAction.Search -> SearchRoute(list.uiState.value.folder?.id?.toLong())
                     }
                     nav.navigate(route) { launchSingleTop = true }
                 }
             }
+            composable<SearchRoute> { entry ->
+                val folder = entry.toRoute<SearchRoute>().folder?.toULong()
+                val search = viewModel { SearchViewModel(mail, folder, createSavedStateHandle()) }
+                val open = { email: FoundEmail, place: FoundPlace ->
+                    val role = list.uiState.value.folders.firstOrNull { it.id == email.folder }?.role
+                    nav.navigate(conversationRoute(role, email.folder, place.thread, place.message)) { launchSingleTop = true }
+                }
+                SearchScreen(search, open) { nav.popBackStack<SearchRoute>(inclusive = true) }
+            }
             composable<ReaderRoute> { entry ->
                 // Not while an answer is written over it.
-                val isLeft = current?.destination?.hasRoute<MailListRoute>() == true
+                val isLeft = current?.destination?.run { hasRoute<MailListRoute>() || hasRoute<SearchRoute>() } == true
                 val route = entry.toRoute<ReaderRoute>()
-                val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong()) }
+                val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong(), route.message?.toULong()) }
                 val answer = { message: ULong, kind: AnswerKind -> nav.navigate(AnswerRoute(message.toLong(), kind)) { launchSingleTop = true } }
-                ReaderScreen(reader, list, isLeft, answer) { nav.popBackStack<MailListRoute>(inclusive = false) }
+                ReaderScreen(reader, list, isLeft, answer) { nav.popBackStack<ReaderRoute>(inclusive = true) }
             }
             composable<WriteRoute> {
                 ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account.id) } } }, ended)
@@ -109,11 +119,11 @@ fun MerleNavHost(
             }
             composable<SavedDraftRoute> { entry ->
                 val route = entry.toRoute<SavedDraftRoute>()
-                val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong()) } } }
+                val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong(), route.message?.toULong()) } } }
                 ComposeScreen(draft) { ending ->
                     ended(ending)
                     // One that can't be edited here can still be read.
-                    if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread))
+                    if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread, route.message))
                 }
             }
             composable<AnswerRoute> { entry ->
@@ -127,6 +137,10 @@ fun MerleNavHost(
         Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = if (isWriting && !isLargeText) 56.dp else 88.dp))
     }
 }
+
+/** Opens a conversation of the folder with this [role]: one of Drafts to go on with it, any other to read it. */
+private fun conversationRoute(role: FolderRole?, folder: ULong, thread: ULong, message: ULong? = null): Any =
+    if (role == FolderRole.DRAFTS) SavedDraftRoute(folder.toLong(), thread.toLong(), message?.toLong()) else ReaderRoute(folder.toLong(), thread.toLong(), message?.toLong())
 
 /** What was just done, with a way back where there is one. */
 @Composable

@@ -4,12 +4,13 @@ import Foundation
 
 extension Mail {
     /// An empty store of its own, whose passwords are no other test's.
-    static func forTests(key: Data = Data(repeating: 0x11, count: 32)) throws -> Mail {
-        let name = UUID().uuidString
+    static func forTests(key: Data = Data(repeating: 0x11, count: 32), name: String = UUID().uuidString) throws -> Mail {
         return try Mail(
             directory: .temporaryDirectory.appending(path: name, directoryHint: .isDirectory),
             key: key,
-            passwords: Passwords(service: "email.merle.tests.\(name)")
+            passwords: passwords(of: name)
         )
     }
+
+    static func passwords(of name: String) -> Passwords { Passwords(service: "email.merle.tests.\(name)") }
 }

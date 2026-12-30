@@ -11,7 +11,9 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -55,6 +57,20 @@ fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Ma
 suspend fun MailRepository.list(saved: SavedStateHandle = SavedStateHandle()) = MailListViewModel(this, read { it.accounts().single() }, saved)
 
 suspend fun MailRepository.inbox(): ULong = read { store -> store.folders().first { it.role == FolderRole.INBOX }.id }
+
+/** Signs in to [server], and syncs until all it has is on this phone. */
+suspend fun MailRepository.signedIn(server: FakeMailServer) {
+    signIn("bea@example.org", "secret", server.servers)
+    syncUntil(this) { read { store -> store.folders().firstOrNull { it.role == FolderRole.INBOX }?.let { store.conversations(it.id, null).size } } == server.inbox.size }
+}
+
+/** Syncs until that [holds], and no longer. */
+suspend fun syncUntil(mail: MailRepository, holds: suspend () -> Boolean) = coroutineScope {
+    val account = mail.read { it.accounts().single().id }
+    val sync = launch { mail.sync(account) {} }
+    eventually(holds)
+    sync.cancelAndJoin()
+}
 
 suspend fun eventually(holds: suspend () -> Boolean) = withTimeout(10_000) { while (!holds()) delay(50) }
 
