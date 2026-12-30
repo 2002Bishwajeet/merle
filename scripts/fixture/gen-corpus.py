@@ -267,17 +267,81 @@ aHFZZzJkSEVMQTNuQ2FQZmRZalE4PQo9dHhDSgotLS0tLUVORCBQR1AgU0lHTkFUVVJFLS0tLS0K
 """
 
 
+def save_signed(kind, msg, signed):
+    """`signed`, the last headers and the body, below the headers of `msg`, byte for byte."""
+    head = msg.as_bytes().split(b"\r\n\r\n")[0]
+    written["INBOX"] = written.get("INBOX", 0) + 1
+    path = OUT / "INBOX" / f"{written['INBOX']:02}-{kind}.eml"
+    path.write_bytes(head + b"\r\n" + signed.replace("\n", "\r\n").encode())
+
+
 def autocrypt_signed():
     """Carol's signed message whose Autocrypt header offers her key, so reading it keeps the key;
     her signature checks out with that key but reads as not verified, since anyone can offer a key
     that way (#52). Dated after the conversation and before the other
     scripts, clear of the rows the UI flows act on."""
     msg = message(84, CAROL, ALICE, "Signed: train times for Lisbon", at=-6)
-    head = msg.as_bytes().split(b"\r\n\r\n")[0].decode().replace("\r\n", "\n")
-    raw = f"{head}\nAutocrypt: {CAROL_AUTOCRYPT}\nMIME-Version: 1.0\n{CAROL_SIGNED}"
-    written["INBOX"] = written.get("INBOX", 0) + 1
-    path = OUT / "INBOX" / f"{written['INBOX']:02}-signed.eml"
-    path.write_bytes(raw.replace("\n", "\r\n").encode())
+    save_signed("signed", msg, f"Autocrypt: {CAROL_AUTOCRYPT}\nMIME-Version: 1.0\n{CAROL_SIGNED}")
+
+
+# Made once with the smime crate from a throwaway certificate for dave@example.net, issued by a test
+# authority nobody trusts (#313): an S/MIME signed message (RFC 8551 §3.5.3) from its Content-Type on.
+DAVE_SIGNED = """Content-Type: multipart/signed; protocol="application/pkcs7-signature";
+ micalg="sha-256";
+ boundary="18f5ef518b3cafe8_460a8d771be0beae_378c9b33f0a92a73"
+
+--18f5ef518b3cafe8_460a8d771be0beae_378c9b33f0a92a73
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Alice,
+
+The hotel by the river has two rooms left. I signed this one with my work c=
+ertificate,
+so you can see it's from me.
+
+Dave M=C3=BCller
+
+--18f5ef518b3cafe8_460a8d771be0beae_378c9b33f0a92a73
+Content-Type: application/pkcs7-signature; name="smime.p7s"
+Content-Disposition: attachment; filename="smime.p7s"
+Content-Transfer-Encoding: base64
+
+MIIFHAYJKoZIhvcNAQcCoIIFDTCCBQkCAQExDTALBglghkgBZQMEAgEwCwYJKoZIhvcNAQcBoIID
+KjCCAyYwggIOoAMCAQICCBsSP1FK0dl5MA0GCSqGSIb3DQEBCwUAMBgxFjAUBgNVBAMMDU1lcmxl
+IFRlc3QgQ0EwHhcNMjUxMjMwMDQ1OTE5WhcNMjcxMjMwMDQ1OTE5WjAPMQ0wCwYDVQQDDARkYXZl
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs/UeZP9/sObto+dOu9vEZLolzITVpJr3
+HAlCd6qKqe+ompUSmFCYPaVLL/e9OhkhInA/Q4BW88I16Qn4J5xMpigHMLCwyPtqdCIEdrsoE8Gv
+fQPQpOYm9GCMJ/c/hdNOPPjSQ8ne3aW4HJhQTpjk/UvovmQ2RUIKN7TDHBv8En+0vbYQX66RTQnj
+WVqkw+LoRlzhU1VOmuCyoMusuFFSaxHnbvIyRvAoMlF+X0J1Rrud/nC5Mf5B0wkJG6j/wi0km0rk
+djF2HMgIy60Xsy4CFg/7pCm0VzNNo29lO2p3dOKY9l5nDubAhKZT/WCIE8ljaA4zxxTR/cb6+J0r
+iKIFmwIDAQABo30wezAdBgNVHQ4EFgQUqfuSfIbMscX3fcWsYiQeOGBzrDUwHwYDVR0jBBgwFoAU
+eiGBNJhajlgY3TazMTADVgedQMIwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCBeAwGwYDVR0R
+BBQwEoEQZGF2ZUBleGFtcGxlLm5ldDANBgkqhkiG9w0BAQsFAAOCAQEAuRgXBo/BC26sH2vhHN7q
+Iv3v5A2INUO9XKxYXeZhSk1U582Qxz+HAwX30NXQ6RsDfrNdaowYSYSJNARpwCzY32JkPuBLALgj
+7RNa8IFsmWdxDAbsuv5+nd8cs4LqdLc4eWo2EgN1vCcqhEq0fFb6CHqSwxSo7oAc63aExji8oRVH
+azCa8tWyKsa6qqoFkMA3+f/vUy/ANoZX/0DkoiO0+3/2jGTrDf+Qc8YGRu/F0v2t1fetoONSExfx
+Fp1i5lvFMyE5uHaPoSKVBbC3Q9Z/rrLyJJTcT/Wwpq9ahCu3BanwloDWHKQUQEsK4dh72cQ99M3s
+AMnm9h5tScfVY4jpizGCAbgwggG0AgEBMCQwGDEWMBQGA1UEAwwNTWVybGUgVGVzdCBDQQIIGxI/
+UUrR2XkwCwYJYIZIAWUDBAIBoGkwGAYJKoZIhvcNAQkDMQsGCSqGSIb3DQEHATAcBgkqhkiG9w0B
+CQUxDxcNMjYxMjMwMDQ1OTE5WjAvBgkqhkiG9w0BCQQxIgQgpBW0icKIwjx7vkpnZDp6o0YRa2o3
+toosiW2HHdarOF4wDQYJKoZIhvcNAQELBQAEggEAaMr/LeLmapHOPkKeGnpVUjUl2zcq6S6QdCLK
+tEe89AUKkTwHKLSt9Nupa1HHrA+HNazSc/SGsh7rQl44owbAG3Xg7ABXHcUR5SezLPsD9UBI1NAc
+gJLAPkAryGfb9FOosA3hZE4sKgX/ugiZBnekkyZx6XbMHMPNBXid7kBz0AGp8E5qL+2F9tEtPsLl
+JgqIjNGZdyKlYI/vaMPi3BtrCT5gWFlbUYw4GS7RfduDcHila62OyC7DnSrSkTwfQn4So8L1vnK+
+Gwa6YXJgB428n5UV/85nBJykykq0pHDFJisWC9fafyYU7EciIaagccamSiE+IWeaEDG2p2N7T7AY
+WQ==
+
+--18f5ef518b3cafe8_460a8d771be0beae_378c9b33f0a92a73--
+"""
+
+
+def smime_signed():
+    """Dave's signed message: the signature matches, its certificate leads to no trusted root. Dated
+    between the conversation and Carol's signed message, clear of the rows the UI flows act on.
+    `crates/mime/tests/corpus/37-smime-signed.eml` is a copy of it."""
+    msg = message(85, DAVE, ALICE, "S/MIME: the hotel by the river", at=-7)
+    save_signed("smime-signed", msg, f"MIME-Version: 1.0\n{DAVE_SIGNED}")
 
 
 if __name__ == "__main__":
@@ -289,4 +353,5 @@ if __name__ == "__main__":
     scripts()
     conversation()
     autocrypt_signed()
+    smime_signed()
     print(", ".join(f"{box}: {count}" for box, count in sorted(written.items())))

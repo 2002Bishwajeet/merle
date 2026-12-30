@@ -8,7 +8,7 @@ use gpui_kit::{App, Window};
 /// closed their store connections, so the pages those cached go too.
 pub(crate) const QUIET: Duration = mail_service::IDLE_STORE.saturating_add(Duration::from_secs(2));
 
-/// How long an open window goes unused before the program's code is given back.
+/// How long an open window goes unused before memory and the program's code are given back.
 pub(crate) const REST: Duration = Duration::from_secs(60);
 
 /// How long a window is minimised before what it draws with is given back.
@@ -85,6 +85,24 @@ pub fn give_back_soon(cx: &mut App) {
             mail.code_unused |= closed;
             mail.give_memory_back_soon(cx);
         });
+    }
+}
+
+/// Has the kept mail give memory back at once for each of the system's `warnings` that memory runs
+/// short, and once only for those that come within [`QUIET`].
+#[cfg(target_os = "linux")]
+pub(crate) async fn heed<T>(warnings: impl futures_util::Stream<Item = T>, cx: &gpui_kit::AsyncApp) {
+    use futures_util::{FutureExt as _, StreamExt as _};
+
+    let mut warnings = std::pin::pin!(warnings);
+    while warnings.next().await.is_some() {
+        cx.update(|cx| {
+            if let Some(mail) = crate::kept_mail(cx).cloned() {
+                mail.update(cx, |mail, cx| mail.give_memory_back(false, cx));
+            }
+        });
+        cx.background_executor().timer(QUIET).await;
+        while warnings.next().now_or_never().flatten().is_some() {}
     }
 }
 
@@ -288,6 +306,14 @@ mod tests {
         given_back()
     }
 
+    /// Reads every page of the store, and says how many bytes of them it then caches.
+    fn read_every_page(cx: &mut TestAppContext, mail: &Entity<Mail>) -> i32 {
+        mail.update(cx, |mail, _| {
+            assert_eq!(mail.store().damage().unwrap(), [""; 0]);
+            mail.store().page_cache_bytes()
+        })
+    }
+
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn a_threads_heap_gives_back_what_is_freed_after_a_large_buffer_was() {
@@ -382,10 +408,7 @@ mod tests {
         let (_directory, mail, account) = open(cx);
         mail.update(cx, |mail, cx| mail.report_sync(account, SyncEvent::Watching, cx));
         let halfway = given_back_after(cx, QUIET / 2);
-        let read = mail.update(cx, |mail, _| {
-            assert_eq!(mail.store().damage().unwrap(), [""; 0], "reads every page");
-            mail.store().page_cache_bytes()
-        });
+        let read = read_every_page(cx, &mail);
         let quiet = given_back_after(cx, QUIET / 2);
         let kept = mail.update(cx, |mail, _| mail.store().page_cache_bytes());
         assert_eq!([halfway, quiet], [0, 1]);
@@ -415,6 +438,24 @@ mod tests {
             [halfway, busy, quiet, given_back_after(cx, 10 * QUIET)],
             [0, 0, 1, 1]
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[gpui_kit::test]
+    fn a_shortage_of_memory_gives_it_back_at_once_and_once_for_repeated_warnings(cx: &mut TestAppContext) {
+        let (_directory, mail, _account) = in_tray(cx);
+        let read = read_every_page(cx, &mail);
+        let (system, warnings) = async_channel::unbounded();
+        cx.update(|cx| cx.spawn(async move |cx| heed(warnings, cx).await).detach());
+        let mut warned_after = |time| {
+            let given = given_back_after(cx, time);
+            system.send_blocking(()).unwrap();
+            [given, given_back_after(cx, Duration::ZERO)]
+        };
+        let given = [Duration::ZERO, QUIET / 2, QUIET].map(&mut warned_after);
+        let kept = mail.update(cx, |mail, _| mail.store().page_cache_bytes());
+        assert_eq!(given, [[0, 1], [1, 1], [1, 2]]);
+        assert!(kept < read / 2, "{read} bytes of pages, then {kept}");
     }
 
     fn code_given_back() -> usize {
@@ -518,6 +559,22 @@ mod tests {
             let at_rest = after(cx, second);
             assert_eq!([halfway, not_yet, at_rest], [given, given, given + 1]);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_rested_window_gives_memory_and_the_page_cache_back(cx: &mut TestAppContext) {
+        let (_directory, mail, _account) = in_tray(cx);
+        open_window(cx);
+        let read = read_every_page(cx, &mail);
+        let second = Duration::from_secs(1);
+        let given = [
+            given_back_after(cx, REST - second),
+            given_back_after(cx, second),
+            given_back_after(cx, 10 * REST),
+        ];
+        let kept = mail.update(cx, |mail, _| mail.store().page_cache_bytes());
+        assert_eq!(given, [0, 1, 1]);
+        assert!(kept < read / 2, "{read} bytes of pages, then {kept}");
     }
 
     #[gpui_kit::test]

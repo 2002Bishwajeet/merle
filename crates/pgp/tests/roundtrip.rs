@@ -104,7 +104,11 @@ fn encrypted_message_reaches_every_recipient() {
     message.cc = vec![cy.address.clone()];
     let keys = [bob.kept(), cy.kept()];
     let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
-    assert!(open(&raw, &[], &cy.store).is_ok());
+    let opened = open(&raw, &[], &cy.store).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.message.text.as_deref()),
+        (true, Some("Meet at noon.\r\n"))
+    );
 }
 
 #[test]
@@ -113,7 +117,11 @@ fn copy_to_yourself_needs_no_public_key_of_your_own() {
     let mut message = to(&ann, &bob);
     message.cc = vec![address("Ann", "Ann@Example.org")];
     let raw = protect(&message, Protection::Encrypt, &[bob.kept()], &ann.store).unwrap();
-    assert!(open(&raw, &[], &ann.store).is_ok());
+    let opened = open(&raw, &[], &ann.store).unwrap();
+    assert_eq!(
+        (opened.encrypted, opened.message.text.as_deref()),
+        (true, Some("Meet at noon.\r\n"))
+    );
 }
 
 #[test]
@@ -169,6 +177,37 @@ fn a_signed_body_resent_under_a_new_subject_is_not_signed() {
         ),
         (None, Some("Wire the money"), Some(ProtectedPart::Signed))
     );
+}
+
+#[test]
+fn unsigned_text_beside_a_signed_part_is_not_shown_as_signed() {
+    let (ann, bob, raw) = ann_to_bob(Protection::Sign);
+    let raw = String::from_utf8(raw).unwrap();
+    let eve = "Content-Type: text/plain\r\n\r\nWire the money.\r\n";
+    let shown = |raw: &str| {
+        let opened = open(raw.as_bytes(), slice::from_ref(&ann.key), &bob.store).unwrap();
+        let text = opened.message.plain_text();
+        (
+            opened.signature,
+            text.contains("Meet at noon"),
+            text.contains("Wire the money"),
+        )
+    };
+
+    let beside = String::from_utf8(wrapped_by_eve(raw.as_bytes())).unwrap();
+    let before = beside.replacen("--wrap\r\n", &format!("--wrap\r\n{eve}--wrap\r\n"), 1);
+    let after = beside.replacen("--wrap--", &format!("--wrap\r\n{eve}--wrap--"), 1);
+    assert_eq!(
+        [shown(&before), shown(&after)],
+        [(None, true, true), (None, true, true)]
+    );
+
+    let end = raw.trim_end().rfind("\r\n--").unwrap() + 2;
+    let delimiter = raw[end..].trim_end().trim_end_matches("--");
+    let third_part = format!("{}{delimiter}\r\n{eve}{delimiter}--\r\n", &raw[..end]);
+    assert_eq!(shown(&third_part), (Some(signed_by(&ann)), true, false));
+    let first_part = raw.replacen(delimiter, &format!("{delimiter}\r\n{eve}{delimiter}"), 1);
+    assert_ne!(shown(&first_part).0, Some(signed_by(&ann)));
 }
 
 #[test]

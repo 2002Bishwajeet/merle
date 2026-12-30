@@ -8,7 +8,7 @@ use engine::{
     AccountId, BodyPart, Credential, Error, Flags, Identities, Identity, IdleEvent, ImapSession, MailboxRole,
     PartBytes, Section, SmtpServer, StoreMode, SyncState, TlsMode, Uid, UidRange,
 };
-use fixture::Account;
+use fixture::{Account, message};
 use imap::Session;
 
 fn uid(n: u32) -> Uid {
@@ -62,14 +62,6 @@ async fn inbox(account: Account) -> (Session, SyncState) {
 
 fn corpus(path: &str) -> Vec<u8> {
     std::fs::read(fixture::scripts().join("corpus").join(path)).unwrap()
-}
-
-fn message(n: usize) -> Vec<u8> {
-    format!(
-        "From: Load <load@rust-mail.test>\r\nTo: Bob <bob@rust-mail.test>\r\n\
-         Subject: Load {n}\r\nMessage-ID: <load-{n}@rust-mail.test>\r\n\r\nBody {n}\r\n"
-    )
-    .into_bytes()
 }
 
 /// `VmHWM` or `VmRSS` from /proc/self/status, in KiB.

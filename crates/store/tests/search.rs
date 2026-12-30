@@ -2,7 +2,9 @@ mod common;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::{Fixture, address, database, key, mailbox, median_under, message, open, search};
+use common::{
+    COSTLY_QUERIES, Fixture, address, fill_with_words, key, mailbox, median_under, message, open, search,
+};
 use engine::{
     AccountId, Day, Flags, MessageId, MessageSummary, Query, ServerHit, SyncState, Uid, UidValidity,
 };
@@ -386,59 +388,13 @@ fn message_in_two_mailboxes_is_one_hit_until_it_is_removed() {
     assert_eq!(found(&fixture, "invoice"), []);
 }
 
-/// Deterministic xorshift so the corpus is the same on every run.
-fn next(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
-
-fn words(state: &mut u64, vocabulary: &[String], count: usize) -> String {
-    let picked: Vec<&str> = (0..count)
-        .map(|_| vocabulary[next(state) as usize % vocabulary.len()].as_str())
-        .collect();
-    picked.join(" ")
-}
-
-/// The plans pinned in `src/search.rs` are what keeps other queries fast. These cost the most: a word in
-/// every message, filters alone, and the second search when no message has every word.
+/// The plans pinned in `src/search.rs` are what keeps other queries fast.
 #[test]
 fn perf_searches_ten_thousand_messages_in_under_50_ms() {
     let mut fixture = open();
     fixture.store = Store::open_with_large_cache(&fixture.path, &key()).unwrap();
-    let vocabulary: Vec<String> = (0..5000).map(|i| format!("w{i:x}ord")).collect();
-    let mut state = 0x2545_f491_4f6c_dd1d;
-    let messages: Vec<MessageSummary> = (1..=10_000)
-        .map(|uid| {
-            let mut m = message(uid, &words(&mut state, &vocabulary, 6));
-            m.envelope.from[0].email = format!("sender{}@example.com", uid % 300);
-            m
-        })
-        .collect();
-    let ids = add(&mut fixture, &messages);
-    let mut database = database(&fixture);
-    let filling = database.transaction().unwrap();
-    for (id, message) in ids.iter().zip(&messages) {
-        let body = words(&mut state, &vocabulary, 50);
-        let sender = &message.envelope.from[0].email;
-        filling
-            .prepare_cached(
-                "INSERT OR REPLACE INTO search (rowid, sender, recipients, subject, body)
-                 VALUES (?1, ?2, 'alice1@example.com', ?3, ?4)",
-            )
-            .unwrap()
-            .execute((id.0, sender, &message.envelope.subject, body))
-            .unwrap();
-    }
-    filling.commit().unwrap();
-    for query in [
-        "example",
-        "is:unread",
-        "-w1ord",
-        "from:sender42 (w2a OR w3) -is:starred",
-        "w10ord w20ord w30ord",
-    ] {
+    fill_with_words(&mut fixture, 10_000);
+    for (_, query) in COSTLY_QUERIES {
         assert!(!search(&fixture.store, query, 50).is_empty(), "{query}");
         let typical = median_under(query, Duration::from_millis(50), || {
             search(&fixture.store, query, 50)

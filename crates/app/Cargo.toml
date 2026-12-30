@@ -80,6 +80,8 @@ unicode-segmentation = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Reads D-Bus signals as they come (src/desktop/linux.rs).
+futures-util = { version = "0.3", default-features = false }
 # The desktop portal's print dialog, with the features GPUI already builds it with and the dialog's own.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "raw_handle", "wayland"] }
 # Hunspell dictionaries for spell checking (src/spelling/linux.rs), and the encodings they are in.
@@ -141,6 +143,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 
 [dev-dependencies]
+criterion.workspace = true
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
@@ -166,6 +169,13 @@ tokio = { version = "1", features = ["io-util", "rt"] }
 # Empty off their system. Cargo can test our copies in third_party/ on Linux only when something here depends on them.
 gpui-pre-apple = "0.3"
 gpui-pre-d3d11 = "0.3"
+# Stands in for the desktop portal without a message bus.
+futures-util = { version = "0.3", default-features = false, features = ["async-await-macro"] }
+zbus = { version = "6", default-features = false, features = ["p2p"] }
+
+[[bench]]
+name = "scroll"
+harness = false
 
 [lints]
 workspace = true

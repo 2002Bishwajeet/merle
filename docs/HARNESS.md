@@ -55,6 +55,8 @@ UI changes are verified headlessly:
 
 On Linux, a Merle that closed to the tray tells the kernel it doesn't need the pages of its own program file (#739), and so does one whose window is open but has had no key, pointer or scroll for a minute while its mail is quiet, once per rest (#834). Its PSS then is lower by code that is read again from disk when used, and which the kernel would have taken back by itself when short of memory. Read private dirty memory (the "written" column of `scripts/rss.sh`) next to that number: the call doesn't touch it, so growth in the app's own memory can't hide behind the drop.
 
+At the same two moments Merle also releases SQLite's page caches and what the allocator kept of freed memory. It also does so once a sync went quiet, and when the desktop portal on Linux warns of low memory, but neither of those gives program code back (#28). Unlike the kernel call, this release lowers private dirty memory, by what Merle had freed or can read from disk again; what it still uses stays in the number. So compare the "written" column of two builds only when both were read after the same kind of rest.
+
 On every system, a window that was minimised for 10 seconds gives back its drawing buffers, the images on the GPU, the painted message and the list rows it read, as soon as no sync, send or import runs (#843). The first frame after it is back makes them again. No check in CI reads the memory of a minimised window: the numbers are in that PR.
 
 ### Memory
@@ -86,9 +88,18 @@ Open every screenshot you produce. Blank, clipped or overlapping output is a fai
 4. Run the script. Run it again from step 3 until there are five runs.
 5. Give the median and the range of the five: PSS, private memory and GPU memory.
 
+`scripts/bench/rss.sh` does steps 2 to 5 with a build of its own, and the same for Thunderbird: `docs/BENCHMARKS.md`.
+
+On the G14, builds next to it push Merle into swap. Run it there in the build queue, on a build made before: `HEAVY_EXCLUSIVE=1 HEAVY_ALONE=1 HEAVY_TIMEOUT=2h MERLE=<path> scripts/harness/serial.sh scripts/bench/rss.sh`.
+
+- Make that build with `HEAVY_EXCLUSIVE=1 CARGO_PROFILE_RELEASE_LTO=thin scripts/harness/serial.sh cargo build --release -p app --features driver --locked`. Without `HEAVY_EXCLUSIVE` the queue may cap it at 3 GB, which kills it.
+- `HEAVY_ALONE` keeps nearly all free memory for the job, so another one starts next to it only when more memory comes free. Jobs that started earlier still run on, so the script can fail for swap all the same. Run it again then.
+- Without `HEAVY_TIMEOUT` the queue stops a job after 45 minutes. Both clients take about an hour and a half, and the table comes only at the end. Merle alone (`scripts/bench/rss.sh merle`) takes about 35 minutes.
+- Run it outside a harness lane: a lane stops every job after 45 minutes, whatever `HEAVY_TIMEOUT` says.
+
 A run that warns about swap doesn't count, nor does one with the window open that says the software renderer is in use. With the window closed Merle may hold no GPU, and the line then says so.
 
-AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none.
+AMD, Intel and NVIDIA graphics each get numbers of their own, as the driver alone makes a difference of more than 20 MB. GPU memory is what the driver reports in `/proc/<pid>/fdinfo`: Intel's drivers report only what is resident, and NVIDIA's own driver reports none. On a computer with two cards, the graphics driver files are those of the card the display draws on; another card's among them mean that Merle left the drivers to the Vulkan loader, which starts every one it finds. If it did so because the card's own driver failed, a Merle restarted with `RUST_LOG=info` writes the error to its log.
 
 On a Mac with Apple silicon, `scripts/rss-mac.sh <pid>` reads the same kind of thing with tools that come with macOS and needs no administrator rights: the physical footprint (what Activity Monitor shows, graphics memory included) now and at its peak, the graphics memory (IOSurface, IOAccelerator) and malloc's heap in it, and over the following minute the CPU time and the idle wake-ups. It reads the process alone, not its children, and prints nothing about the computer but the chip and the macOS version. A footprint is not a PSS, so the two are never compared as if they were.
 

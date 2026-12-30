@@ -1325,3 +1325,16 @@ fn the_users_own_words_are_kept_once_each() {
     let store = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(store.own_words().unwrap(), ["Merle", "Zürcher"]);
 }
+
+#[test]
+fn the_sender_photos_question_is_taken_once() {
+    let mut fixture = open();
+    let first = fixture.store.take_sender_photos_question().unwrap();
+    fixture
+        .store
+        .change_settings(|settings| settings.show_keys = true)
+        .unwrap();
+    let mut reopened = Store::open(&fixture.path, &common::key()).unwrap();
+    let again = reopened.take_sender_photos_question().unwrap();
+    assert_eq!((first, again), (true, false));
+}
