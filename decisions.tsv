@@ -1,0 +1,2 @@
+ts	phase	decision	why	evidence	result
+2026-12-31T01:20:34+05:30	start	new branch from origin/main	no earlier branch on origin	git ls-remote	ok
