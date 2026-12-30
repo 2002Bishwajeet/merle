@@ -97,6 +97,25 @@ pub(crate) fn more_width(tabs: usize, space: Pixels, window: &Window) -> Pixels 
     label_width(widest.into(), FontWeight::MEDIUM, window) + space + arrow + padding * 2.
 }
 
+/// The button that says "n more" for `tabs` tabs without room, [`more_width`] wide, over the menu its
+/// caller gives it.
+pub(crate) fn more_button(id: &'static str, tabs: usize, spoken: SharedString, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .ghost()
+        .h(theme::tab_button_size())
+        .px(theme::tab_padding())
+        .text_color(theme.muted_foreground)
+        .accessibility_label(spoken)
+        .child(
+            h_flex()
+                .gap(theme.spacing_tokens().xs)
+                .text_role(TextRole::Label)
+                .child(plural!("tabs.more", tabs))
+                .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size())),
+        )
+}
+
 /// The room for tabs and "n more" in a list column `column` wide, before the button that adds a tab.
 fn room(column: Pixels, rem_size: Pixels) -> Pixels {
     column + theme::tab_padding().to_pixels(rem_size)
@@ -412,33 +431,19 @@ impl Inbox {
             .carried
             .more_open
             .then(|| self.render_drop_list(&tabs, place, cx));
-        let theme = cx.theme();
         let inbox = cx.weak_entity();
-        let label = plural!("tabs.more", tabs.len());
-        let button = Button::new("more-tabs")
-            .ghost()
-            .h(theme::tab_button_size())
-            .px(theme::tab_padding())
-            .text_color(theme.muted_foreground)
-            .accessibility_label(plural!("tabs.without_room", tabs.len()))
-            .child(
-                h_flex()
-                    .gap(theme.spacing_tokens().xs)
-                    .text_role(TextRole::Label)
-                    .child(label)
-                    .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size())),
-            )
-            .dropdown_menu(move |menu, _, cx| {
-                tabs.iter()
-                    .fold(menu.scrollable(true), |menu, tab| {
-                        let unread = inbox
-                            .upgrade()
-                            .map_or(0, |inbox| inbox.read(cx).unread_under(place, tab.category, cx));
-                        menu.item(more_item(tab, unread, inbox.clone()))
-                    })
-                    .separator()
-                    .item(PopupMenuItem::new(text!("tabs.edit")).action(Box::new(EditTabs)))
-            });
+        let spoken = plural!("tabs.without_room", tabs.len());
+        let button = more_button("more-tabs", tabs.len(), spoken, cx).dropdown_menu(move |menu, _, cx| {
+            tabs.iter()
+                .fold(menu.scrollable(true), |menu, tab| {
+                    let unread = inbox
+                        .upgrade()
+                        .map_or(0, |inbox| inbox.read(cx).unread_under(place, tab.category, cx));
+                    menu.item(more_item(tab, unread, inbox.clone()))
+                })
+                .separator()
+                .item(PopupMenuItem::new(text!("tabs.edit")).action(Box::new(EditTabs)))
+        });
         h_flex()
             .id("more-hold")
             .relative()

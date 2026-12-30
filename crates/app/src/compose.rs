@@ -10,6 +10,7 @@ mod spelling;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -38,6 +39,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_service::compose::{Check, encrypt_offered, protected_by_default};
 pub use mail_service::compose::{answer, editable, local_draft};
+use mail_store::Store;
 
 use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
@@ -217,6 +219,57 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (SharedString, bo
     (paragraph(&[attached, refused]).into(), true)
 }
 
+/// Files for a draft, as the user brought them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewFiles {
+    /// Picked with Attach.
+    Attached(Vec<PathBuf>),
+    /// Images dropped or pasted into the text.
+    InText(Vec<PathBuf>),
+}
+
+/// The order in which one draft is written to the store: a write off the UI thread that comes after a later
+/// one, or after the draft was sent or discarded, is given up.
+#[derive(Default)]
+struct Writes {
+    asked: u64,
+    /// Up to here they are given up, and what became of them no longer counts.
+    given_up: u64,
+    /// The latest that had its turn, held while one is made.
+    done: Arc<Mutex<u64>>,
+}
+
+impl Writes {
+    /// The turn of the next write, and the write, for off the UI thread: whether it still had its turn.
+    fn later(
+        &mut self,
+        draft: LocalDraft,
+    ) -> (
+        u64,
+        impl FnOnce(&mut Store) -> mail_store::Result<bool> + std::marker::Send + 'static,
+    ) {
+        self.asked += 1;
+        let (turn, done) = (self.asked, self.done.clone());
+        let write = move |store: &mut Store| {
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            if *done > turn {
+                return Ok(false);
+            }
+            store.put_draft(&draft)?;
+            *done = turn;
+            Ok(true)
+        };
+        (turn, write)
+    }
+
+    /// Gives up the writes asked for so far, once the one being made is over.
+    fn give_up(&mut self) {
+        self.asked += 1;
+        self.given_up = self.asked;
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = self.asked;
+    }
+}
+
 /// Where the text stood in the panel when the message went to Large.
 struct InPanel {
     scroll: Point<Pixels>,
@@ -247,6 +300,9 @@ pub struct Compose {
     quote_shown: bool,
     /// Changed since it was last kept in the store.
     unkept: bool,
+    /// How often it changed, for a write to tell whether it did since.
+    changes: u64,
+    writes: Writes,
     /// The store has it, or had it.
     kept: bool,
     /// Kept in the store since it was last saved to the server: the autosaves since then.
@@ -382,19 +438,24 @@ impl Compose {
             this.caret_moved(window, cx);
         }));
         subscriptions.push(cx.observe_global::<gpui_kit::component::Theme>(Self::underline_misspelt));
-        subscriptions.push(cx.subscribe(&mail, |this, _, event: &MailEvent, cx| {
-            if matches!(event, MailEvent::KeysLookedUp) {
-                this.refresh_keys(cx);
-            }
-        }));
+        subscriptions.push(cx.subscribe_in(
+            &mail,
+            window,
+            |this, _, event: &MailEvent, window, cx| match event {
+                MailEvent::KeysLookedUp => this.refresh_keys(cx),
+                MailEvent::FilesWaiting(draft) if *draft == this.draft.id => this.take_files(window, cx),
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
         subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
-                if this.update(cx, Compose::autosave).is_err() {
+                let Ok(saving) = this.update(cx, Compose::autosave) else {
                     break;
-                }
+                };
+                saving.await;
             }
         });
         let answering =
@@ -422,6 +483,8 @@ impl Compose {
             formatting: false,
             quote_shown: true,
             unkept: false,
+            changes: 0,
+            writes: Writes::default(),
             kept,
             unsaved_on_server: None,
             failed_keeps: 0,
@@ -450,6 +513,7 @@ impl Compose {
         } else {
             compose.to.update(cx, |to, cx| to.focus(window, cx));
         }
+        compose.take_files(window, cx);
         compose
     }
 
@@ -532,6 +596,7 @@ impl Compose {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.unkept = true;
+        self.changes += 1;
         self.check_spelling(cx);
         self.underline_misspelt(cx);
         cx.notify();
@@ -771,6 +836,11 @@ impl Compose {
         self.kept && !self.unkept
     }
 
+    /// There is typing in it that the store doesn't have.
+    pub(crate) fn is_unkept(&self) -> bool {
+        self.unkept
+    }
+
     /// A new message of `account` nobody has written in.
     pub fn is_untouched_new(&self, account: AccountId) -> bool {
         self.draft.account == account && self.floats() && self.is_blank()
@@ -830,34 +900,76 @@ impl Compose {
         self.changed(cx);
     }
 
-    fn autosave(&mut self, cx: &mut Context<Self>) {
+    /// The task is done once the draft is kept, or couldn't be.
+    fn autosave(&mut self, cx: &mut Context<Self>) -> Task<()> {
         if self.unkept {
-            if let Err(problem) = self.keep(cx)
-                && self.failed_keeps == 2
-            {
-                self.report(&problem, cx);
-            }
-            cx.notify();
-        } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
+            let keeping = self.keep(cx);
+            return cx.spawn(async move |this, cx| {
+                if let Err(problem) = keeping.await {
+                    this.update(cx, |this, cx| {
+                        if this.failed_keeps == 2 {
+                            this.report(&problem, cx);
+                        }
+                    })
+                    .ok();
+                }
+            });
+        }
+        if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
                 self.save_to_server(cx).detach();
             }
         }
+        Task::ready(())
     }
 
-    fn keep(&mut self, cx: &mut App) -> Result<(), String> {
+    /// Keeps the draft in the store as it stands now, off the UI thread. What is typed meanwhile is still
+    /// to be kept.
+    pub(crate) fn keep(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let changes = self.changes;
+        let (turn, write) = self.writes.later(self.draft(cx));
+        let writing = self.mail.read(cx).on_own_store(cx, write);
+        cx.spawn(async move |this, cx| {
+            let written = writing.await;
+            this.update(cx, |this, cx| {
+                if turn <= this.writes.given_up {
+                    return Ok(());
+                }
+                cx.notify();
+                match written {
+                    Ok(true) => this.kept_as_of(changes),
+                    Ok(false) => {}
+                    Err(problem) => {
+                        this.failed_keeps += 1;
+                        return Err(problem);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_or(Ok(()))
+        })
+    }
+
+    /// [`Self::keep`] at once, for when the editor goes and nothing can wait for it.
+    fn keep_now(&mut self, cx: &mut App) -> Result<(), String> {
+        self.writes.give_up();
         let draft = self.draft(cx);
         if let Err(problem) = self.mail.update(cx, |mail, _| mail.keep_draft(&draft)) {
             self.failed_keeps += 1;
             return Err(problem);
         }
+        self.kept_as_of(self.changes);
+        Ok(())
+    }
+
+    /// The store has the draft as it was after `changes` changes.
+    fn kept_as_of(&mut self, changes: u64) {
         self.saved = Some(format::time(SystemTime::now(), &TimeZone::system()));
-        self.unkept = false;
+        self.unkept &= self.changes != changes;
         self.kept = true;
         self.unsaved_on_server = Some(0);
         self.failed_keeps = 0;
-        Ok(())
     }
 
     fn report(&self, problem: &str, cx: &mut App) {
@@ -877,7 +989,7 @@ impl Compose {
     /// task is done once the save is queued. Whatever doesn't get queued, the next start saves.
     fn flush(&mut self, cx: &mut App) -> Task<()> {
         if self.unkept
-            && let Err(problem) = self.keep(cx)
+            && let Err(problem) = self.keep_now(cx)
         {
             self.report(&problem, cx);
         }
@@ -899,21 +1011,27 @@ impl Compose {
         cx.emit(Closed);
     }
 
-    /// [`Self::close`] as the user asks for it: a draft that can't be saved is closed only once
-    /// they say so.
+    /// [`Self::close`] as the user asks for it, once the draft is kept off the UI thread: one that can't be
+    /// saved is closed only once they say so.
     pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kept_or_asks(window, cx) {
+        if !self.unkept {
             self.close(cx);
+            return;
         }
+        let keeping = self.keep(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = keeping.await;
+            this.update_in(cx, |this, window, cx| match kept {
+                Ok(()) => this.ask_close(window, cx),
+                Err(_) => this.ask_unsaved(window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    /// Whether the draft is kept, or can be now. One that can't be saved asks whether to close
-    /// without it.
-    pub(crate) fn kept_or_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.unkept || self.keep(cx).is_ok() {
-            return true;
-        }
-        cx.notify();
+    /// Asks whether to close the draft, which can't be saved, without it.
+    pub(crate) fn ask_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
@@ -929,7 +1047,6 @@ impl Compose {
                     true
                 })
         });
-        false
     }
 
     /// Asks when to send the draft, then sends it then.
@@ -982,6 +1099,7 @@ impl Compose {
             return;
         }
         let id = draft.id;
+        self.writes.give_up();
         let handed_over = self.mail.update(cx, |mail, cx| match at {
             Some(at) => mail.schedule(draft, at, cx).map(|()| Duration::ZERO),
             None => mail.send(draft, cx),
@@ -1057,6 +1175,7 @@ impl Compose {
                         let (account, id) = (this.draft.account, this.draft.id);
                         this.unkept = false;
                         this.unsaved_on_server = None;
+                        this.writes.give_up();
                         this.mail
                             .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
                         cx.emit(Discarded);
@@ -1068,20 +1187,36 @@ impl Compose {
         });
     }
 
-    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: Some(text!("compose.attach_button")),
         });
-        cx.spawn_in(window, async move |this, cx| {
+        let (mail, draft) = (self.mail.downgrade(), self.draft.id);
+        cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                this.update_in(cx, |this, window, cx| this.attach(paths, window, cx))
-                    .ok();
+                mail.update(cx, |mail, cx| {
+                    mail.bring_files(draft, NewFiles::Attached(paths), cx);
+                })
+                .ok();
             }
         })
         .detach();
+    }
+
+    /// Takes the files that wait for the draft.
+    fn take_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = self
+            .mail
+            .update(cx, |mail, _| mail.files_waiting.remove(&self.draft.id));
+        for files in waiting.unwrap_or_default() {
+            match files {
+                NewFiles::Attached(paths) => self.attach(paths, window, cx),
+                NewFiles::InText(paths) => self.drop_into_text(paths, window, cx),
+            }
+        }
     }
 
     fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1203,6 +1338,8 @@ impl Compose {
         if images.is_empty() {
             return;
         }
+        let (mail, draft) = (self.mail.downgrade(), self.draft.id);
+        let paths = images.clone();
         let reading = cx.background_spawn(async move {
             images
                 .into_iter()
@@ -1220,7 +1357,7 @@ impl Compose {
         });
         cx.spawn_in(window, async move |this, cx| {
             let read = reading.await;
-            this.update_in(cx, |this, window, cx| {
+            let shown = this.update_in(cx, |this, window, cx| {
                 let mut images = Vec::new();
                 for image in read {
                     match image {
@@ -1229,8 +1366,13 @@ impl Compose {
                     }
                 }
                 this.show_images(images, window, cx);
-            })
-            .ok();
+            });
+            if shown.is_err() {
+                mail.update(cx, |mail, cx| {
+                    mail.bring_files(draft, NewFiles::InText(paths), cx);
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -1408,7 +1550,7 @@ impl Compose {
                         Hint::new(text!("compose.attach")).key(&AttachFiles, KEY_CONTEXT),
                         cx,
                     )
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
             )
             .child(
                 Button::new("compose-formatting")
@@ -1987,7 +2129,7 @@ impl Render for Compose {
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.step_back(window, cx)))
             .on_action(cx.listener(|this, _: &NextDraft, _, cx| this.step_draft(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousDraft, _, cx| this.step_draft(false, cx)))
-            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
+            .on_action(cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
             .on_action(cx.listener(|this, _: &ChooseFrom, window, cx| this.choose_from(window, cx)))
@@ -2023,7 +2165,7 @@ impl Render for Compose {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::mpsc;
 
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
@@ -2285,12 +2427,7 @@ mod tests {
                 (kept.encrypt, kept.sign)
             })
         };
-        cx.update(|cx| {
-            compose.update(cx, |compose, cx| {
-                compose.changed(cx);
-                compose.autosave(cx);
-            });
-        });
+        autosaved(cx, &compose);
         let before = stored(cx);
         mail.update(cx, |mail, cx| ada_with_a_key(mail, true, cx));
         cx.update(|cx| {
@@ -2341,14 +2478,22 @@ mod tests {
             mail.reload(cx);
             (account, prepare(mail, account, cx))
         });
+        let (window, compose) = compose_window(cx, &mail, draft).await;
+        (directory, mail, account, window, compose)
+    }
+
+    async fn compose_window(
+        cx: &mut TestAppContext,
+        mail: &Entity<Mail>,
+        draft: LocalDraft,
+    ) -> (AnyWindowHandle, Entity<Compose>) {
         let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Compose::new(shared, draft, window, cx))
             })
         });
-        let (window, compose) = opening.await.expect("open the compose window");
-        (directory, mail, account, window, compose)
+        opening.await.expect("open the compose window")
     }
 
     /// A compose window on a new draft of the demo account, with grace@ typed in To.
@@ -2880,7 +3025,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             compose.update(cx, |compose, cx| {
                 compose.paste(&ClipboardItem::new_image(&image), window, cx);
-                compose.keep(cx).expect("the draft is kept");
+                compose.keep_now(cx).expect("the draft is kept");
             });
         })
         .unwrap();
@@ -2903,6 +3048,65 @@ mod tests {
             ),
             (true, true, b"png".as_slice(), 0)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_save_under_way_is_given_up_for_a_later_one_and_for_a_send(cx: &mut TestAppContext) {
+        for sends in [false, true] {
+            let (_directory, mail, _account, window, compose) = written("See you at nine", cx).await;
+            compose.update(cx, |compose, cx| compose.keep(cx).detach());
+            cx.update_window(window, |_, window, cx| window.input(" sharp", cx))
+                .unwrap();
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| match sends {
+                    true => compose.send(&[], None, window, cx),
+                    false => compose.keep_now(cx).expect("the draft is kept"),
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let id = cx.update(|cx| compose.read(cx).draft_id());
+            let kept = mail.update(cx, |mail, _| mail.store().draft(id).unwrap().unwrap());
+            assert_eq!(
+                (kept.text.as_str(), kept.sending),
+                ("See you at nine sharp", sends)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn files_that_come_once_the_editor_is_gone_are_in_the_drafts_next_one(cx: &mut TestAppContext) {
+        let (directory, mail, _account, window, compose) = written("See ", cx).await;
+        let [notes, chart] = ["notes.txt", "chart.png"].map(|name| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        });
+        let draft = cx
+            .update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.pick_files(cx);
+                    compose.drop_into_text(vec![chart], window, cx);
+                    compose.draft(cx)
+                })
+            })
+            .unwrap();
+        drop(compose);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![notes]));
+        cx.run_until_parked();
+
+        let (_window, reopened) = compose_window(cx, &mail, draft).await;
+        cx.run_until_parked();
+        let names = cx.update(|cx| {
+            let draft = reopened.read(cx).draft(cx);
+            let attached = draft.attachments.into_iter().map(|file| file.name);
+            attached
+                .chain(draft.inline.into_iter().map(|image| image.name))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["notes.txt", "chart.png"]);
     }
 
     #[gpui_kit::test]
@@ -3221,9 +3425,10 @@ mod tests {
         cx.update(|cx| {
             compose.update(cx, |compose, cx| {
                 compose.changed(cx);
-                compose.autosave(cx);
+                compose.autosave(cx).detach();
             });
         });
+        cx.run_until_parked();
     }
 
     const BAR: [&str; 7] = [

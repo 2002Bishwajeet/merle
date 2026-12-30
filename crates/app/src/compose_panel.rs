@@ -17,7 +17,7 @@ use gpui_kit::{
 use crate::components::{Hint, Hinted as _};
 use crate::compose::{self, Close, Compose};
 use crate::inbox::Inbox;
-use crate::inbox_tabs::{fit, more_width};
+use crate::inbox_tabs::{fit, more_button, more_width};
 use crate::theme::{self, StyledText as _, TextRole, label_width};
 
 /// A new message in the panel's strip.
@@ -391,7 +391,7 @@ fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compo
         .collect();
     let this = cx.weak_entity();
     let more = (!others.is_empty()).then(|| {
-        div().h(height).flex().items_center().child(more_button(
+        div().h(height).flex().items_center().child(more_drafts(
             "compose-more",
             others,
             move |id, _, cx| {
@@ -432,26 +432,14 @@ fn draft_button(id: (&'static str, u64), name: SharedString, cut: bool, cx: &App
 }
 
 /// "n more", over a menu of the `drafts` without room, each with its name. `show` brings one to the front.
-fn more_button(
+fn more_drafts(
     id: &'static str,
     drafts: Vec<(u64, SharedString)>,
     show: impl Fn(u64, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    Button::new(id)
-        .ghost()
-        .h(theme::tab_button_size())
-        .px(theme::tab_padding())
-        .text_color(theme.muted_foreground)
-        .accessibility_label(plural!("compose.more_drafts", drafts.len()))
-        .child(
-            h_flex()
-                .gap(theme.spacing_tokens().xs)
-                .text_role(TextRole::Label)
-                .child(plural!("tabs.more", drafts.len()))
-                .child(Icon::new(IconName::ChevronDown).size(theme::tab_arrow_size())),
-        )
+    let spoken = plural!("compose.more_drafts", drafts.len());
+    more_button(id, drafts.len(), spoken, cx)
         .dropdown_menu(move |menu, _, _| {
             drafts.iter().fold(menu.scrollable(true), |menu, (id, name)| {
                 let (id, name, spoken) = (*id, name.clone(), name.clone());
@@ -542,7 +530,7 @@ impl Inbox {
             .collect();
         let this = cx.weak_entity();
         let more = (!others.is_empty()).then(|| {
-            segment().border_l_1().child(more_button(
+            segment().border_l_1().child(more_drafts(
                 "folded-more",
                 others,
                 move |id, window, cx| {
@@ -1331,6 +1319,43 @@ mod tests {
         assert_eq!(opened.text(cx).as_deref(), Some("At noon?"));
         assert_eq!(opened.kept(cx, first), Some(format!("{long}The end.")));
         assert_eq!(opened.open(cx), [first, second]);
+    }
+
+    #[gpui_kit::test]
+    async fn switching_folding_and_closing_keep_the_draft_off_the_ui_thread(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        for subject in ["Lisbon", "Lunch", "Tickets"] {
+            opened.compose(cx, subject, subject);
+        }
+        for leave in ["ctrl-tab", "close", "escape"] {
+            opened.write(cx, " later");
+            let (left, typed) = (opened.front(cx).expect("open"), opened.text(cx));
+            cx.update_window(opened.window, |_, window, cx| match leave {
+                "close" => window.click("compose-close", cx),
+                key => window.press(key, cx),
+            })
+            .unwrap();
+            // Nothing off the UI thread has run yet.
+            assert_eq!(opened.front(cx), Some(left), "{leave}: open until it is kept");
+            assert_ne!(opened.kept(cx, left), typed, "{leave}");
+            cx.run_until_parked();
+            assert_ne!(opened.front(cx), Some(left), "{leave}");
+            assert_eq!(opened.kept(cx, left), typed, "{leave}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn typing_while_the_draft_is_kept_for_a_switch_is_kept_too(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        cx.update_window(opened.window, |_, window, cx| window.press("ctrl-tab", cx))
+            .unwrap();
+        cx.update_window(opened.window, |_, window, cx| window.input(" sharp", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.front(cx), Some(first));
+        assert_eq!(opened.kept(cx, second).as_deref(), Some("At one sharp"));
     }
 
     #[gpui_kit::test]
