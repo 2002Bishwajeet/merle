@@ -11,6 +11,7 @@ mod assets;
 mod attachments;
 mod autoconfig;
 mod bulk;
+mod commands;
 pub mod components;
 mod compose;
 mod correspondents;
@@ -92,6 +93,9 @@ pub use reader::{
 #[cfg(debug_assertions)]
 pub use spelling::check_system_spelling;
 
+/// Whether this is the macOS app, whose keys and window differ from the others'.
+pub(crate) const MACOS: bool = cfg!(target_os = "macos");
+
 /// Loads the bundled fonts, installs the product theme, binds the app's keys and sets the menu
 /// bar. Call once after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
@@ -99,9 +103,9 @@ pub fn init(cx: &mut App) {
         log::error!("the bundled fonts didn't load, so text uses the system's faces: {error:#}");
     }
     theme::init(cx);
+    commands::init(cx);
     inbox::init(cx);
     inbox_tabs::init(cx);
-    compose::init(cx);
     recipients::init(cx);
     tab_editor::init(cx);
     settings::init(cx);
@@ -116,7 +120,6 @@ pub fn init(cx: &mut App) {
 /// The main window's size, centred, and title. On macOS the title bar is transparent, the
 /// traffic lights sit in the top bar, and the top bar moves the window.
 pub fn window_options(cx: &App) -> WindowOptions {
-    let macos = cfg!(target_os = "macos");
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -125,10 +128,10 @@ pub fn window_options(cx: &App) -> WindowOptions {
         ))),
         titlebar: Some(TitlebarOptions {
             title: Some("Merle".into()),
-            appears_transparent: macos,
-            traffic_light_position: macos.then(theme::traffic_lights),
+            appears_transparent: MACOS,
+            traffic_light_position: MACOS.then(theme::traffic_lights),
         }),
-        app_owns_titlebar_drag: macos,
+        app_owns_titlebar_drag: MACOS,
         ..Default::default()
     }
 }

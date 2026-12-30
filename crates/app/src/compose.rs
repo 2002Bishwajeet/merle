@@ -21,23 +21,21 @@ use gpui_kit::component::attachment::{
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::menu::{
-    ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem, ShowContextMenu,
-};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
     Action, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
     ParentElement as _, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, TestSupportExt as _, Window, actions, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
 
+use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
 use crate::format;
-use crate::keys;
 use crate::labels;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
@@ -80,33 +78,7 @@ actions!(
 
 pub(crate) const KEY_CONTEXT: &str = "Compose";
 /// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
-const BODY_CONTEXT: &str = "ComposeBody";
-/// Each format: its key, toolbar button, label and icon.
-const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
-    (Format::Bold, keys::BOLD, "compose-bold", "Bold", IconName::Bold),
-    (
-        Format::Italic,
-        keys::ITALIC,
-        "compose-italic",
-        "Italic",
-        IconName::Italic,
-    ),
-    (Format::Link, keys::LINK, "compose-link", "Link", IconName::Link),
-    (
-        Format::Bullets,
-        keys::BULLETS,
-        "compose-bullets",
-        "Bulleted list",
-        IconName::List,
-    ),
-    (
-        Format::Numbers,
-        keys::NUMBERS,
-        "compose-numbers",
-        "Numbered list",
-        IconName::ListOrdered,
-    ),
-];
+pub(crate) const BODY_CONTEXT: &str = "ComposeBody";
 /// An image larger than this is attached rather than shown in the text, since the draft keeps a
 /// shown one in memory and in the store.
 const INLINE_MAX: u64 = 5_000_000;
@@ -116,29 +88,6 @@ const AUTOSAVE: Duration = Duration::from_secs(3);
 const PAUSE: u32 = 3;
 /// The quoted message is sent whole; the pane shows its beginning.
 const QUOTE_LINES_SHOWN: usize = 200;
-
-pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new(keys::SEND, Send, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::SEND_LATER, SendLater, Some(KEY_CONTEXT)),
-        KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::ATTACH, AttachFiles, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::DISCARD, Discard, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::EDIT_RECIPIENTS, EditRecipients, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::CHOOSE_FROM, ChooseFrom, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::ENCRYPT, ToggleEncrypt, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::SIGN, ToggleSign, Some(KEY_CONTEXT)),
-        KeyBinding::new(keys::PLAIN_TEXT, TogglePlainText, Some(KEY_CONTEXT)),
-        KeyBinding::new("menu", ShowContextMenu, Some(KEY_CONTEXT)),
-    ]);
-    cx.bind_keys(FORMATS.map(|(format, key, ..)| match format {
-        Format::Bold => KeyBinding::new(key, Bold, Some(BODY_CONTEXT)),
-        Format::Italic => KeyBinding::new(key, Italic, Some(BODY_CONTEXT)),
-        Format::Link => KeyBinding::new(key, InsertLink, Some(BODY_CONTEXT)),
-        Format::Bullets => KeyBinding::new(key, BulletedList, Some(BODY_CONTEXT)),
-        Format::Numbers => KeyBinding::new(key, NumberedList, Some(BODY_CONTEXT)),
-    }));
-}
 
 fn format_action(format: Format) -> Box<dyn Action> {
     match format {
@@ -2010,7 +1959,7 @@ mod tests {
     use mail_pgp::Unusable;
 
     use super::*;
-    use crate::keys::PLAIN_TEXT as PLAIN_TEXT_KEY;
+    use crate::keys::{self, PLAIN_TEXT as PLAIN_TEXT_KEY};
 
     const SELECT_ALL: &str = crate::keys::command!("a");
 

@@ -701,11 +701,7 @@ fn has_room_for_art(window: &Window) -> bool {
 
 /// "this Mac" on macOS, "this computer" elsewhere.
 fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "this Mac"
-    } else {
-        "this computer"
-    }
+    if crate::MACOS { "this Mac" } else { "this computer" }
 }
 
 impl Onboarding {
@@ -716,11 +712,7 @@ impl Onboarding {
         let (side, radius) = theme::welcome_mark_size();
         let viewport = window.viewport_size();
         let ink = theme::welcome_art_opacity(window.rem_size());
-        let return_key = if cfg!(target_os = "macos") {
-            "Return"
-        } else {
-            "Enter"
-        };
+        let return_key = if crate::MACOS { "Return" } else { "Enter" };
         div()
             .id("welcome")
             .test_support()

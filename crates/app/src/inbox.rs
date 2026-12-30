@@ -14,7 +14,7 @@ use engine::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
-use gpui_kit::base::actions::{Confirm, SelectDown, SelectUp};
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{HandleEdge, ResizeHandleState, TestTextExt as _, resize_handle};
 use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
@@ -35,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Axis, Context, DispatchPhase, DragMoveEvent, ElementId, Entity,
-    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment,
+    FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ListAlignment,
     ListSizingBehavior, MouseButton, MouseDownEvent, MouseEvent, MouseMoveEvent, ParentElement as _, Pixels,
     Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, WeakEntity, Window, WindowVisibility, actions, canvas, div,
@@ -52,6 +52,7 @@ use crate::account_trouble::{Fix, Trouble};
 use crate::agents;
 use crate::attachments::{self, Attachments};
 use crate::bulk;
+use crate::commands::{self, WINDOW_KEY_CONTEXT, When};
 use crate::components::{
     Avatar, Count, DraggedIn, EmptyState, FetchBar, FetchLine, Hint, Hinted as _, MailboxRow, SyncStrip,
     TakesFiles, ToastMessage, ToolbarButton, dismiss_undo_toast, mark, on_files, status_toast, toast_text,
@@ -70,10 +71,9 @@ use crate::photo_dialog;
 use crate::print;
 use crate::quiet::{NoMatch, Quiet, QuietPage};
 use crate::reader::{
-    self, AcceptInvitation, AlwaysLoadRemoteContent, Body, CopySelection, DeclineInvitation, FindInMessage,
-    LineDown, LineUp, LoadAllRemoteContent, MaybeInvitation, NewestMessage, NextInThread, NextMessage,
-    OpenInCalendar, OpenMessage, PageDown, PageUp, Parsed, Placeholder, PreviousInThread, PreviousMessage,
-    Printable, Reader, ReaderEvent, RetryRemoteContent, ScrollBottom, ScrollTop, ThreadEntry, ToggleQuoted,
+    self, AcceptInvitation, AlwaysLoadRemoteContent, Body, DeclineInvitation, FindInMessage,
+    LoadAllRemoteContent, MaybeInvitation, NextInThread, OpenInCalendar, OpenMessage, Parsed, Placeholder,
+    PreviousInThread, Printable, Reader, ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleQuoted,
     ToggleRemoteContent, ToggleSimplified, Unsubscribe,
 };
 use crate::reasons::said;
@@ -82,7 +82,7 @@ use crate::tab_editor::{TabEditor, TabEditorEvent};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{format, keys, labels};
+use crate::{format, labels};
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
@@ -163,69 +163,13 @@ const CLIPPED_NOTE: &str = "Part of this email is wider than the card and cut of
      under Plain text to approve it.";
 const TRUNCATED_NOTE: &str = "This email is too long to show in full here. Scroll to its end, then read it under Plain \
      text to approve it.";
-const LIST_KEY_CONTEXT: &str = "MessageList";
-pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
-/// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
-/// gpui-kit's inputs set the "Input" key context.
-const TYPING_FREE_CONTEXT: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage && !TabEditor";
+pub(crate) const LIST_KEY_CONTEXT: &str = "MessageList";
 /// The undo-send windows the palette offers, in seconds: 5 to 30, never off (docs/prior-art/flectar.md §2.3).
 const UNDO_SEND_CHOICES: [u32; 6] = [5, 10, 15, 20, 25, 30];
 const SEARCH_RESULTS: usize = 200;
 const MARK_READ_AFTER: Duration = Duration::from_millis(500);
 
-/// Binds the message list's, the reader's and the window's keys.
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("j", SelectDown, Some(LIST_KEY_CONTEXT)),
-        KeyBinding::new("k", SelectUp, Some(LIST_KEY_CONTEXT)),
-        KeyBinding::new("i", ToggleRemoteContent, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-i", RetryRemoteContent, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-l", LoadAllRemoteContent, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-v", ToggleSimplified, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("q", ToggleQuoted, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("n", NextInThread, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("p", PreviousInThread, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("e", Archive, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("#", Delete, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("!", Junk, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-j", NotJunk, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("s", ToggleFlag, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("b", Snooze, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-b", Unsnooze, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("x", ToggleCheck, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::SELECT_ALL, SelectAll, Some(LIST_KEY_CONTEXT)),
-        KeyBinding::new("v", MoveTo, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("u", ToggleRead, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("/", FocusSearch, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("c", NewMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("r", Reply, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("a", ReplyAll, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("f", Forward, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-e", EditDraft, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new("shift-d", ToggleDoNotDisturb, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::UNDO, UndoLast, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::APPROVE, ApproveAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::REJECT, RejectAgentSend, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::FIND, FindInMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::PRINT, PrintMessage, Some(TYPING_FREE_CONTEXT)),
-        KeyBinding::new(keys::COPY, CopySelection, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new(keys::PALETTE, OpenPalette, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(keys::CHECK_MAIL, CheckForMail, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new(keys::SERVER_SEARCH, SearchOnServer, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new("escape", FocusMessageList, Some(WINDOW_KEY_CONTEXT)),
-        KeyBinding::new("up", LineUp, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("down", LineDown, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("pageup", PageUp, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("shift-space", PageUp, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("pagedown", PageDown, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("space", PageDown, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("home", ScrollTop, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("end", ScrollBottom, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("j", NextMessage, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("k", PreviousMessage, Some(reader::KEY_CONTEXT)),
-        KeyBinding::new("enter", NewestMessage, Some(reader::KEY_CONTEXT)),
-    ]);
     // Before any binding: Esc ends a drag and does nothing else, whatever has the focus.
     cx.intercept_keystrokes(|event, window, cx| {
         if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
@@ -4366,41 +4310,17 @@ impl Inbox {
             return;
         }
         let several_accounts = self.mail.read(cx).accounts().len() > 1;
-        let mut entries = match self.shows_list(cx) {
-            false => Vec::new(),
-            true => self.mail_entries(),
-        };
-        if let Some(card) = self.reader.read(cx).card().filter(|_| self.shows_mail()) {
-            if card.answers.is_some() {
-                entries.extend([
-                    Entry::action("Accept the invitation", AcceptInvitation),
-                    Entry::action("Answer the invitation with maybe", MaybeInvitation),
-                    Entry::action("Decline the invitation", DeclineInvitation),
-                ]);
-            }
-            if card.current {
-                entries.push(Entry::action("Open in calendar", OpenInCalendar));
-            }
-        }
-        entries.push(Entry::action("Search", FocusSearch));
-        entries.push(Entry::action("Check for new mail", CheckForMail));
-        let do_not_disturb = if crate::desktop::notifies(cx) {
-            "Turn on do not disturb"
-        } else {
-            "Turn off do not disturb"
-        };
-        entries.push(Entry::action(do_not_disturb, ToggleDoNotDisturb));
-        let paused = crate::desktop::paused(cx).is_some();
-        let pause = crate::desktop::pause_label(paused);
-        entries.push(match paused {
-            true => Entry::action(pause, ResumeNotifications),
-            false => Entry::action(pause, PauseUntilTomorrow),
-        });
-        entries.push(Entry::action("Add an account", AddAccount));
-        entries.push(Entry::action("Import mail from another app", ImportMail));
-        if self.settings.is_none() {
-            entries.push(Entry::action("Settings", OpenSettings));
-        }
+        let mut entries: Vec<_> = commands::commands()
+            .into_iter()
+            .filter_map(|command| {
+                let mut names = command.names.into_iter();
+                let (_, label) = names.find(|&(when, _)| self.lists_command(when, cx))?;
+                Some(Entry {
+                    label,
+                    run: Run::Action(command.action),
+                })
+            })
+            .collect();
         let undo_send = self.mail.read(cx).store().undo_send_seconds().ok();
         entries.extend(UNDO_SEND_CHOICES.into_iter().map(|seconds| {
             let label = undo_send_label(seconds);
@@ -4471,56 +4391,21 @@ impl Inbox {
             .collect()
     }
 
-    /// The palette's entries that act on the list's selection or the message shown, which
-    /// Settings hides.
-    fn mail_entries(&self) -> Vec<Entry> {
-        let mut entries = vec![
-            Entry::action("Archive", Archive),
-            Entry::action("Delete", Delete),
-            Entry::action("Mark as junk", Junk),
-            Entry::action("Mark as not junk", NotJunk),
-            Entry::action("Move to a mailbox", MoveTo),
-            Entry::action("Select or unselect", ToggleCheck),
-            Entry::action("Select all", SelectAll),
-            Entry::action("Mark all as read", MarkAllRead),
-            Entry::action("New folder", NewFolder),
-            Entry::action("Flag or unflag", ToggleFlag),
-            Entry::action("Mark as read or unread", ToggleRead),
-            Entry::action("Snooze", Snooze),
-            Entry::action("Unsnooze", Unsnooze),
-            Entry::action("Go to Snoozed", ShowSnoozed),
-            Entry::action("Go to Scheduled", ShowScheduled),
-            Entry::action("Search on server", SearchOnServer),
-            Entry::action("New message", NewMessage),
-            Entry::action("Reply", Reply),
-            Entry::action("Reply all", ReplyAll),
-            Entry::action("Forward", Forward),
-            Entry::action("Edit draft", EditDraft),
-            Entry::action("Print…", PrintMessage),
-            Entry::action("Print conversation…", PrintConversation),
-            Entry::action("Save as PDF…", SavePdf),
-            Entry::action("Next message in the thread", NextInThread),
-            Entry::action("Previous message in the thread", PreviousInThread),
-            Entry::action("Simplified view", ToggleSimplified),
-            Entry::action("Load or block remote content", ToggleRemoteContent),
-            Entry::action(
-                "Always load remote content from this sender",
-                AlwaysLoadRemoteContent,
-            ),
-            Entry::action("Load all remote content in this message", LoadAllRemoteContent),
-            Entry::action("Show or hide quoted text", ToggleQuoted),
-            Entry::action("Find in message", FindInMessage),
-            Entry::action("Unsubscribe", Unsubscribe),
-            Entry::action("Undo", UndoLast),
-        ];
-        if self.current_folder().is_some() {
-            entries.push(Entry::action("Rename this folder", RenameFolder));
-            entries.push(Entry::action("Delete this folder", DeleteFolder));
+    /// Whether it is the time for the palette to list a command. Settings hides those that act on the
+    /// list's selection or the message shown.
+    fn lists_command(&self, when: When, cx: &App) -> bool {
+        let card = || self.reader.read(cx).card().filter(|_| self.shows_mail());
+        match when {
+            When::Always => true,
+            When::List => self.shows_list(cx),
+            When::OwnFolder => self.shows_list(cx) && self.current_folder().is_some(),
+            When::Trash => self.shows_list(cx) && !self.trash_listed().is_empty(),
+            When::Invitation => card().is_some_and(|card| card.answers.is_some()),
+            When::Meeting => card().is_some_and(|card| card.current),
+            When::Notifying(notifying) => crate::desktop::notifies(cx) == notifying,
+            When::Paused(paused) => crate::desktop::paused(cx).is_some() == paused,
+            When::SettingsClosed => self.settings.is_none(),
         }
-        if !self.trash_listed().is_empty() {
-            entries.push(Entry::action("Empty Trash", EmptyTrash));
-        }
-        entries
     }
 
     /// The roles listed together across accounts that some account has a mailbox for.
@@ -5821,7 +5706,7 @@ impl Inbox {
                 true => theme::rail_width(),
                 false => theme::sidebar_width(),
             })
-            .pl(match cfg!(target_os = "macos") {
+            .pl(match crate::MACOS {
                 true => theme::traffic_lights_inset(),
                 false => theme::top_bar_inset(),
             })
@@ -6106,7 +5991,7 @@ impl Render for Inbox {
         let (background, foreground) = (theme.background, theme.foreground);
         let onboarding = self.onboarding.clone().filter(|_| self.shows_mail());
         if onboarding.is_some() {
-            let strip = cfg!(target_os = "macos").then(|| {
+            let strip = crate::MACOS.then(|| {
                 let strip = div().id("title-strip").flex_shrink_0().h(theme::header_height());
                 crate::desktop::drag_area(strip, window, cx)
             });
@@ -6758,7 +6643,7 @@ pub(crate) mod tests {
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
 
     use super::*;
-    use crate::keys::SERVER_SEARCH as SERVER_SEARCH_KEY;
+    use crate::keys::{self, SERVER_SEARCH as SERVER_SEARCH_KEY};
     use crate::onboarding::Step as OnboardingStep;
 
     #[test]
