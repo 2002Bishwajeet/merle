@@ -2,8 +2,8 @@ use engine::Provider;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    TestSupportExt as _, Window, div, img,
+    App, InteractiveElement as _, IntoElement as _, ParentElement as _, Styled as _, TestSupportExt as _,
+    Window, div, img,
 };
 
 use super::page_button;
@@ -32,15 +32,15 @@ pub(crate) fn provider_button(
 ) -> Button {
     let name = provider.name();
     match progress {
-        BrowserSignIn::Waiting => return page_button(id, format!("Waiting for {name}…"), true, cx),
-        BrowserSignIn::Checking => return page_button(id, "Signing in…", true, cx),
+        BrowserSignIn::Waiting => return page_button(id, text!("sign_in.waiting", name = name), true, cx),
+        BrowserSignIn::Checking => return page_button(id, text!("sign_in.signing_in"), true, cx),
         BrowserSignIn::Ready => {}
     }
     let theme = cx.theme();
     let colours = SignInColours::of(provider, theme);
     let (hover, pressed) = colours.hover_and_pressed();
     let (side, gap) = sign_in_logo(provider);
-    let label = SharedString::from(format!("Sign in with {name}"));
+    let label = text!("sign_in.with", name = name);
     let variant = ButtonCustomVariant::new(cx)
         .color(colours.stroke)
         .foreground(colours.ink)

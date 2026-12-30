@@ -27,11 +27,12 @@ use super::accounts::item;
 use super::controls::{
     Choose, Group, Row, Standing, choice_menu, form_buttons, labelled, menu_button, on_screen, reveal, rows,
 };
-use crate::agents::{folder_label, listed};
+use crate::agents::folder_label;
 use crate::components::{Hint, Hinted as _, error_line, small_button};
 use crate::format;
 use crate::mail::AccountState;
 use crate::reasons::said;
+use crate::texts::listed;
 use crate::theme;
 
 const KIB: u64 = 1024;

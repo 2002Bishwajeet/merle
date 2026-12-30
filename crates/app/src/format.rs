@@ -13,11 +13,9 @@ use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
-use crate::texts::numbered;
+use crate::texts::{in_english, listed, numbered};
 
 pub use clock::follow_system_clock;
-
-const NO_SENDER: &str = "(no sender)";
 
 /// Whether times are written as "6:00 PM", not "18:00".
 static TWELVE_HOURS: AtomicBool = AtomicBool::new(false);
@@ -50,11 +48,12 @@ pub(crate) fn number(count: usize) -> String {
     grouped
 }
 
-/// `count` of `noun`: "0 files", "1 file", "5,040 files". For the English texts that aren't in the
-/// catalogue yet; those in it take `plural!`.
-pub(crate) fn count(count: usize, noun: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{} {noun}{plural}", number(count))
+/// `count` as the line over the list shows it: in English with its thousands together, as in "3339 unread".
+pub(crate) fn list_count(count: usize) -> String {
+    match in_english() {
+        true => count.to_string(),
+        false => number(count),
+    }
 }
 
 // Adapted from Aviary's `src/ui/attachments.rs` (`format_size`, Apache-2.0), see
@@ -74,7 +73,7 @@ pub(crate) fn format_size(bytes: u64) -> String {
 /// Who a message is from: their name, or else their address.
 pub(crate) fn sender(from: Option<&Address>) -> String {
     from.map_or_else(
-        || NO_SENDER.to_owned(),
+        || text!("message.no_sender").into(),
         |from| {
             from.name
                 .clone()
@@ -86,27 +85,25 @@ pub(crate) fn sender(from: Option<&Address>) -> String {
 
 /// Everyone a message goes to, by name where they have one: "Ada Lovelace, bob@example.org".
 pub(crate) fn recipients<'a>(to: impl IntoIterator<Item = &'a Address>) -> String {
-    let names: Vec<String> = to.into_iter().map(|address| sender(Some(address))).collect();
-    match names.is_empty() {
-        true => "(no recipients)".to_owned(),
-        false => names.join(", "),
-    }
+    let names = to.into_iter().map(|address| sender(Some(address)).into());
+    listed(names)
+        .unwrap_or_else(|| text!("message.no_recipients"))
+        .into()
 }
 
 /// Who a message went to, as the reader says under the sender: "to me", or "to Ada, me" with the
 /// user's own address, `own`, as "me".
 pub(crate) fn addressees(to: &[Address], cc: &[Address], own: &str) -> String {
-    let names: Vec<String> = to
+    let names = to
         .iter()
         .chain(cc)
         .map(|address| match address.email.eq_ignore_ascii_case(own) {
-            true => "me".to_owned(),
-            false => sender(Some(address)),
-        })
-        .collect();
-    match names.is_empty() {
-        true => "to nobody".to_owned(),
-        false => format!("to {}", names.join(", ")),
+            true => text!("message.me"),
+            false => sender(Some(address)).into(),
+        });
+    match listed(names) {
+        None => text!("message.to_nobody").into(),
+        Some(names) => text!("message.to", names = names).into(),
     }
 }
 
@@ -151,7 +148,7 @@ fn short_date(date: Date, this_year: bool) -> String {
 }
 
 /// "8 December", and with the year unless `this_year`.
-fn long_date(date: Date, this_year: bool) -> String {
+pub(crate) fn long_date(date: Date, this_year: bool) -> String {
     let (day, month) = (date.day(), numbered("date.month", date.month()));
     match this_year {
         true => text!("date.long", day = day, month = month),
@@ -507,6 +504,14 @@ mod tests {
     }
 
     #[test]
+    fn the_line_over_the_list_groups_its_count_but_in_english() {
+        let shown = || plural!("list.unread", 3_339, count = list_count(3_339)).to_string();
+        assert_eq!(shown(), "3339 unread");
+        in_the_test_language();
+        assert_eq!(shown(), "[3,339 ûûñŕééååð]");
+    }
+
+    #[test]
     fn numbers_and_sizes_follow_the_language() {
         let shown = || {
             let sizes = [1, 999, 1_500, 20_000_001].map(format_size);
@@ -526,14 +531,6 @@ mod tests {
                 ["0", "999", "5\u{a0}040", "1\u{a0}234\u{a0}567"].map(str::to_owned),
                 ["1 byte", "999 bytes", "2\u{a0}КБ", "20,0\u{a0}МБ"].map(str::to_owned)
             )
-        );
-    }
-
-    #[test]
-    fn a_count_is_singular_only_for_one() {
-        assert_eq!(
-            [0, 1, 2, 5_040].map(|files| count(files, "file")),
-            ["0 files", "1 file", "2 files", "5,040 files"]
         );
     }
 
@@ -581,7 +578,7 @@ mod tests {
     fn missing_senders_and_blank_subjects_say_so() {
         assert_eq!(
             (sender(None), subject(None), subject(Some(" \t"))),
-            (NO_SENDER.into(), "(no subject)".into(), "(no subject)".into())
+            ("(no sender)".into(), "(no subject)".into(), "(no subject)".into())
         );
     }
 }

@@ -10,7 +10,7 @@ use mail_store::Store;
 
 use crate::Unprotected;
 use crate::openpgp::{KeyStatus, Readable};
-use crate::trust::{Signature, Trust};
+use crate::trust::{Doubt, Signature, Trust, Undecryptable};
 
 /// The user's own certificates with their private keys, leaving out, and logging, any that
 /// can't be read, so the others still work.
@@ -131,18 +131,18 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, store: &mut Store, roots: &[Ce
             raw,
             trust: Trust {
                 encrypted: true,
-                undecryptable: Some(undecryptable(&error).into()),
+                undecryptable: Some(undecryptable(&error)),
                 ..Trust::default()
             },
         },
     }
 }
 
-fn undecryptable(error: &Error) -> &'static str {
+fn undecryptable(error: &Error) -> Undecryptable {
     match error {
-        Error::NoDecryptionKey => "none of your certificates opens it",
-        Error::Unsupported(_) => "it uses encryption Merle can't read",
-        _ => "it is damaged",
+        Error::NoDecryptionKey => Undecryptable::NoCertificate,
+        Error::Unsupported(_) => Undecryptable::Unsupported,
+        _ => Undecryptable::Damaged,
     }
 }
 
@@ -194,11 +194,11 @@ fn trust_of(opened: &Opened, from: Option<&Address>) -> Trust {
                 Signature::OtherSigner(cert.emails().first().cloned().unwrap_or_else(|| cert.name()))
             }
             (SignatureStatus::Uncheckable, Some(_)) => {
-                Signature::Unverified(sender.into(), "the signature can't be checked".into())
+                Signature::Unverified(sender.into(), Doubt::Uncheckable)
             }
             (SignatureStatus::Valid, Some(_)) => Signature::Verified(sender.into()),
             (SignatureStatus::Unverified(distrust), Some(_)) => {
-                Signature::Unverified(sender.into(), distrusted(distrust).into())
+                Signature::Unverified(sender.into(), doubt(distrust))
             }
         },
     };
@@ -211,12 +211,12 @@ fn trust_of(opened: &Opened, from: Option<&Address>) -> Trust {
     }
 }
 
-fn distrusted(distrust: Distrust) -> &'static str {
+fn doubt(distrust: Distrust) -> Doubt {
     match distrust {
-        Distrust::Expired => "the certificate has expired",
-        Distrust::SelfSigned => "the certificate is self-signed",
-        Distrust::Untrusted => "no trusted authority issued the certificate",
-        Distrust::Revoked => "the certificate was revoked",
+        Distrust::Expired => Doubt::Expired,
+        Distrust::SelfSigned => Doubt::SelfSigned,
+        Distrust::Untrusted => Doubt::Untrusted,
+        Distrust::Revoked => Doubt::Revoked,
     }
 }
 

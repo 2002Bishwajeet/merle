@@ -3,13 +3,11 @@ use htmd::{HtmlToMarkdown, options::Options};
 
 use mail_mime::MAX_HTML_BYTES;
 
-const TRUNCATED: &str = "*Message truncated.*";
-
 /// Markdown for the simplified reader: text, headings, lists and links. Images are left out
 /// (remote ones stay blocked) with any link around nothing else, and layout tables become a run of blocks instead of a grid.
-pub fn to_markdown(html: &str) -> String {
+/// One too long is cut, and ends with the sentence `cut`.
+pub fn to_markdown(html: &str, cut: &str) -> String {
     let end = html.floor_char_boundary(MAX_HTML_BYTES);
-    let cut = end < html.len();
     let markdown = HtmlToMarkdown::builder()
         .options(Options {
             bare_pre_as_code_block: true,
@@ -24,8 +22,8 @@ pub fn to_markdown(html: &str) -> String {
         .build()
         .convert(&html[..end])
         .unwrap_or_default();
-    if cut {
-        format!("{markdown}\n\n{TRUNCATED}")
+    if end < html.len() {
+        format!("{markdown}\n\n*{cut}*")
     } else {
         markdown
     }
@@ -57,6 +55,11 @@ fn link_with_text(handlers: &dyn Handlers, element: &Element) -> Option<HandlerR
 mod tests {
     use super::*;
 
+    /// None but the longest is cut.
+    fn to_markdown(html: &str) -> String {
+        super::to_markdown(html, "Cut.")
+    }
+
     #[test]
     fn deeply_nested_sanitised_html_converts() {
         let depth = 10_000;
@@ -69,7 +72,7 @@ mod tests {
     fn a_huge_body_is_cut_off_between_characters() {
         let html = format!("<p>x{}", "日".repeat(MAX_HTML_BYTES / 3));
         assert!(!html.is_char_boundary(MAX_HTML_BYTES));
-        assert!(to_markdown(&html).ends_with(TRUNCATED));
+        assert!(super::to_markdown(&html, "Cut.").ends_with("\n\n*Cut.*"));
     }
 
     #[test]

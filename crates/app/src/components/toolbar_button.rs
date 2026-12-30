@@ -2,8 +2,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Placement, h_flex};
 use gpui_kit::{
-    Action, App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window,
-    prelude::FluentBuilder as _,
+    Action, App, ElementId, FontWeight, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    Styled as _, Window, prelude::FluentBuilder as _,
 };
 
 use super::{Hint, Hinted as _};
@@ -48,6 +48,11 @@ impl ToolbarButton {
     pub fn icon_only(mut self, icon_only: bool) -> Self {
         self.icon_only = icon_only;
         self
+    }
+
+    /// The room the label takes.
+    pub(crate) fn words(&self, window: &Window) -> Pixels {
+        theme::label_width(self.label.clone(), FontWeight::MEDIUM, window)
     }
 
     /// Disables the button while `reason` is `Some`, and says why in its tooltip.

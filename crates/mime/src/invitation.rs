@@ -1,5 +1,6 @@
 //! Invitations to meetings: the `text/calendar` part of a message (iMIP, RFC 6047) as the reader shows it, and the
-//! answer to it (iTIP, RFC 5546). Recurrence rules are only put in words, never expanded.
+//! answer to it (iTIP, RFC 5546). Recurrence rules are only read for what a sentence
+//! says of them, never expanded.
 //!
 //! `Property::read`, `Property::moment` and `unescaped` are adapted from Overlook's
 //! `crates/overlook-core/src/ics.rs` (MIT), see THIRD_PARTY_NOTICES.md.
@@ -46,10 +47,100 @@ pub struct Invitation {
     pub organizer: Option<Address>,
     /// The people invited, without rooms and equipment.
     pub guests: Vec<Address>,
-    /// How it repeats, in words: "Every 2 weeks, until 3 March 2027".
-    pub repeats: Option<String>,
+    pub repeats: Option<Repeats>,
     /// The part of the message it was read from, as [`crate::Attachment::part`] names it.
     pub part: Vec<u32>,
+}
+
+/// How a meeting repeats, as far as a sentence can say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repeats {
+    pub every: Every,
+    pub until: Option<Until>,
+}
+
+impl Repeats {
+    const SOMEHOW: Repeats = Repeats {
+        every: Every::Somehow,
+        until: None,
+    };
+}
+
+/// In English: "Every 2 weeks on Monday and Wednesday, until 29 June 2027".
+impl fmt::Display for Repeats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let every = |count: u32, unit: &str| match count {
+            1 => format!("Every {unit}"),
+            _ => format!("Every {count} {unit}s"),
+        };
+        match &self.every {
+            Every::Somehow => f.write_str("Repeats")?,
+            Every::Days(days) => f.write_str(&every(*days, "day"))?,
+            Every::WorkingDay => f.write_str("Every weekday")?,
+            Every::Weeks(weeks, days) => {
+                f.write_str(&every(*weeks, "week"))?;
+                let names: Vec<_> = days.iter().map(|&day| day_name(day)).collect();
+                match names.split_last() {
+                    None => {}
+                    Some((day, [])) => write!(f, " on {day}")?,
+                    Some((last, others)) => write!(f, " on {} and {last}", others.join(", "))?,
+                }
+            }
+            Every::Months(months, None) => f.write_str(&every(*months, "month"))?,
+            Every::Months(months, Some((nth, day))) => {
+                let nth = match nth {
+                    1 => "first",
+                    2 => "second",
+                    3 => "third",
+                    4 => "fourth",
+                    5 => "fifth",
+                    _ => "last",
+                };
+                write!(f, "{} on the {nth} {}", every(*months, "month"), day_name(*day))?;
+            }
+            Every::Years(years) => f.write_str(&every(*years, "year"))?,
+        }
+        match self.until {
+            None => Ok(()),
+            Some(Until::Times(1)) => f.write_str(", once"),
+            Some(Until::Times(times)) => write!(f, ", {times} times"),
+            Some(Until::Day(day)) => write!(f, ", until {}", day.strftime("%-d %B %Y")),
+        }
+    }
+}
+
+fn day_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
+}
+
+/// What lies between one time of a meeting and the next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Every {
+    /// None of the others says it.
+    Somehow,
+    Days(u32),
+    /// From Monday to Friday.
+    WorkingDay,
+    /// On these days of the week, or for none on that of the first time.
+    Weeks(u32, Vec<Weekday>),
+    /// On the first to fifth such day of the month, or the last for -1; for none on the date of the first time.
+    Months(u32, Option<(i8, Weekday)>),
+    Years(u32),
+}
+
+/// When a meeting stops repeating.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Until {
+    Times(u32),
+    Day(Date),
 }
 
 /// When a meeting starts or ends.
@@ -155,10 +246,10 @@ impl Invitation {
             organizer: event.organizer.as_ref().and_then(Property::person),
             guests: event.guests,
             repeats: match event.rule {
-                Some(rule) => Some(in_words(rule, |until| {
+                Some(rule) => Some(repeats(rule, |until| {
                     last_day(until, event.starts.as_ref(), &zones)
                 })),
-                None => event.repeats.then(|| "Repeats".to_owned()),
+                None => event.repeats.then_some(Repeats::SOMEHOW),
             },
             starts,
             part,
@@ -616,72 +707,36 @@ fn last_day(until: &str, starts: Option<&Property<'_>>, zones: &[Zone<'_>]) -> O
     }
 }
 
-/// How often `rule` has the meeting, as far as a sentence can say it, with the `last_day` of its end. The day of a
-/// meeting once a week is left out: the date says it, where the reader is.
-fn in_words(rule: &str, last_day: impl Fn(&str) -> Option<Date>) -> String {
+/// How often `rule` has the meeting, with the `last_day` of its end. The day of a meeting once a week is left out: the
+/// date says it, where the reader is.
+fn repeats(rule: &str, last_day: impl Fn(&str) -> Option<Date>) -> Repeats {
     let rule = Rule::read(rule);
-    let unit = match rule.every.to_ascii_uppercase().as_str() {
-        "DAILY" if rule.days.is_empty() => "day",
-        "DAILY" if rule.interval > 1 => return "Repeats".to_owned(),
-        "DAILY" | "WEEKLY" => "week",
-        "MONTHLY" => "month",
-        "YEARLY" => "year",
-        _ => return "Repeats".to_owned(),
-    };
-    let every = match rule.interval {
-        1 => format!("Every {unit}"),
-        n => format!("Every {n} {unit}s"),
-    };
-    let days = match rule.days[..] {
-        [(nth, day)] if unit == "month" => nth
-            .or(rule.nth)
-            .and_then(ordinal)
-            .map(|nth| format!("{every} on the {nth} {}", day_name(day))),
-        [_, .., _] if unit == "week" => {
+    let every = match rule.every.to_ascii_uppercase().as_str() {
+        "DAILY" if rule.days.is_empty() => Every::Days(rule.interval),
+        "DAILY" if rule.interval > 1 => return Repeats::SOMEHOW,
+        "DAILY" | "WEEKLY" => {
             let working = |&(_, day): &(_, Weekday)| !matches!(day, Weekday::Saturday | Weekday::Sunday);
-            let names: Vec<_> = rule.days.iter().map(|&(_, day)| day_name(day)).collect();
-            if names.len() == 5 && rule.interval == 1 && rule.days.iter().all(working) {
-                Some("Every weekday".to_owned())
-            } else {
-                names
-                    .split_last()
-                    .map(|(last, others)| format!("{every} on {} and {last}", others.join(", ")))
+            match rule.days[..] {
+                [_, _, _, _, _] if rule.interval == 1 && rule.days.iter().all(working) => Every::WorkingDay,
+                [_, .., _] => Every::Weeks(rule.interval, rule.days.iter().map(|&(_, day)| day).collect()),
+                _ => Every::Weeks(rule.interval, Vec::new()),
             }
         }
-        _ => None,
+        "MONTHLY" => {
+            let on = match rule.days[..] {
+                [(nth, day)] => nth.or(rule.nth).map(|nth| (nth, day)),
+                _ => None,
+            };
+            Every::Months(rule.interval, on.filter(|(nth, _)| matches!(nth, -1 | 1..=5)))
+        }
+        "YEARLY" => Every::Years(rule.interval),
+        _ => return Repeats::SOMEHOW,
     };
-    let until = rule.until.and_then(last_day);
-    let end = match (rule.count, until) {
-        (Some(1), _) => ", once".to_owned(),
-        (Some(count), _) => format!(", {count} times"),
-        (None, Some(until)) => until.strftime(", until %-d %B %Y").to_string(),
-        (None, None) => String::new(),
+    let until = match rule.count {
+        Some(count) => Some(Until::Times(count)),
+        None => rule.until.and_then(last_day).map(Until::Day),
     };
-    format!("{}{end}", days.unwrap_or(every))
-}
-
-fn ordinal(nth: i8) -> Option<&'static str> {
-    Some(match nth {
-        1 => "first",
-        2 => "second",
-        3 => "third",
-        4 => "fourth",
-        5 => "fifth",
-        -1 => "last",
-        _ => return None,
-    })
-}
-
-fn day_name(day: Weekday) -> &'static str {
-    match day {
-        Weekday::Monday => "Monday",
-        Weekday::Tuesday => "Tuesday",
-        Weekday::Wednesday => "Wednesday",
-        Weekday::Thursday => "Thursday",
-        Weekday::Friday => "Friday",
-        Weekday::Saturday => "Saturday",
-        Weekday::Sunday => "Sunday",
-    }
+    Repeats { every, until }
 }
 
 /// `text` as it is shown on one line, at most [`MAX_TEXT`] characters of it; `None` when nothing is left.
@@ -791,6 +846,8 @@ pub fn invitation_parts<'m>(raw: &[u8], message: &'m ParsedMessage) -> Vec<&'m [
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use jiff::civil::date;
+
     use super::*;
     use crate::{decode_text, parse, part_content};
 
@@ -889,7 +946,10 @@ mod tests {
                         person("Lovelace, Ada", "demo1@example.org"),
                         person("Alan Turing", "alan@navy.example"),
                     ],
-                    repeats: Some("Every 2 weeks on Monday and Wednesday, until 29 June 2027".into()),
+                    repeats: Some(Repeats {
+                        every: Every::Weeks(2, vec![Weekday::Monday, Weekday::Wednesday]),
+                        until: Some(Until::Day(date(2027, 6, 29))),
+                    }),
                     part: vec![3],
                 },
                 Invitation {
@@ -1015,38 +1075,79 @@ mod tests {
 
     #[test]
     fn a_repeat_is_said_in_words() {
-        for (rule, words) in [
-            ("FREQ=DAILY", "Every day"),
-            ("FREQ=DAILY;COUNT=5", "Every day, 5 times"),
-            ("FREQ=WEEKLY;BYDAY=TU", "Every week"),
-            ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "Every weekday"),
+        use Weekday::{Friday, Monday, Saturday, Tuesday, Wednesday};
+
+        for (every, until, words) in [
+            (Every::Days(1), None, "Every day"),
+            (Every::Days(1), Some(Until::Times(5)), "Every day, 5 times"),
+            (Every::Days(2), Some(Until::Times(1)), "Every 2 days, once"),
+            (Every::Weeks(1, Vec::new()), None, "Every week"),
+            (Every::Weeks(2, vec![Friday]), None, "Every 2 weeks on Friday"),
+            (Every::WorkingDay, None, "Every weekday"),
             (
-                "FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE,SA;UNTIL=20270303",
+                Every::Weeks(3, vec![Monday, Wednesday, Saturday]),
+                Some(Until::Day(date(2027, 3, 3))),
                 "Every 3 weeks on Monday, Wednesday and Saturday, until 3 March 2027",
             ),
-            ("FREQ=DAILY;BYDAY=FR,TH,WE,TU,MO", "Every weekday"),
-            ("FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU", "Repeats"),
-            ("FREQ=MONTHLY;BYDAY=2TU", "Every month on the second Tuesday"),
+            (Every::Somehow, None, "Repeats"),
+            (
+                Every::Months(1, Some((2, Tuesday))),
+                None,
+                "Every month on the second Tuesday",
+            ),
+            (
+                Every::Months(2, Some((-1, Friday))),
+                None,
+                "Every 2 months on the last Friday",
+            ),
+            (Every::Months(6, None), None, "Every 6 months"),
+            (Every::Years(1), None, "Every year"),
+        ] {
+            assert_eq!(Repeats { every, until }.to_string(), words);
+        }
+    }
+
+    #[test]
+    fn a_repeat_is_read_as_far_as_a_sentence_can_say_it() {
+        use Weekday::{Friday, Monday, Saturday, Tuesday, Wednesday};
+
+        for (rule, every, until) in [
+            ("FREQ=DAILY", Every::Days(1), None),
+            ("FREQ=DAILY;COUNT=5", Every::Days(1), Some(Until::Times(5))),
+            ("FREQ=WEEKLY;BYDAY=TU", Every::Weeks(1, Vec::new()), None),
+            ("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", Every::WorkingDay, None),
+            (
+                "FREQ=WEEKLY;INTERVAL=3;BYDAY=MO,WE,SA;UNTIL=20270303",
+                Every::Weeks(3, vec![Monday, Wednesday, Saturday]),
+                Some(Until::Day(date(2027, 3, 3))),
+            ),
+            ("FREQ=DAILY;BYDAY=FR,TH,WE,TU,MO", Every::WorkingDay, None),
+            ("FREQ=DAILY;INTERVAL=2;BYDAY=MO,TU", Every::Somehow, None),
+            (
+                "FREQ=MONTHLY;BYDAY=2TU",
+                Every::Months(1, Some((2, Tuesday))),
+                None,
+            ),
             (
                 "FREQ=MONTHLY;BYDAY=FR;BYSETPOS=-1",
-                "Every month on the last Friday",
+                Every::Months(1, Some((-1, Friday))),
+                None,
             ),
-            ("FREQ=MONTHLY;BYMONTHDAY=12", "Every month"),
-            ("FREQ=YEARLY", "Every year"),
-            ("FREQ=SECONDLY;INTERVAL=0", "Repeats"),
-            ("nonsense", "Repeats"),
+            ("FREQ=MONTHLY;BYDAY=-2FR", Every::Months(1, None), None),
+            ("FREQ=MONTHLY;BYMONTHDAY=12", Every::Months(1, None), None),
+            ("FREQ=YEARLY", Every::Years(1), None),
+            ("FREQ=SECONDLY;INTERVAL=0", Every::Somehow, None),
+            ("nonsense", Every::Somehow, None),
         ] {
             let repeats = event(&format!("DTSTART:20270112T140000Z\nRRULE:{rule}")).repeats;
-            assert_eq!(repeats.as_deref(), Some(words), "{rule}");
+            assert_eq!(repeats, Some(Repeats { every, until }), "{rule}");
         }
         assert_eq!(
             (
-                event("DTSTART:20270112T140000Z\nRDATE:20270113T140000Z")
-                    .repeats
-                    .as_deref(),
+                event("DTSTART:20270112T140000Z\nRDATE:20270113T140000Z").repeats,
                 event("DTSTART:20270112T140000Z").repeats,
             ),
-            (Some("Repeats"), None)
+            (Some(Repeats::SOMEHOW), None)
         );
     }
 
@@ -1057,32 +1158,31 @@ mod tests {
              BEGIN:DAYLIGHT\nDTSTART:16010101T020000\nTZOFFSETTO:-0400\nRRULE:FREQ=YEARLY;BYDAY=2SU;BYMONTH=3\nEND:DAYLIGHT\n\
              END:VTIMEZONE\n";
         for (starts, until, day) in [
-            (";TZID=America/New_York:20270601T140000", "20270630T035959Z", "29"),
-            (";TZID=America/New_York:20270601T140000", "20270630T040000Z", "30"),
+            (";TZID=America/New_York:20270601T140000", "20270630T035959Z", 29),
+            (";TZID=America/New_York:20270601T140000", "20270630T040000Z", 30),
             (
                 ";TZID=Eastern Standard Time:20270601T140000",
                 "20270630T035959Z",
-                "29",
+                29,
             ),
             (
                 ";TZID=Eastern Standard Time:20270601T140000",
                 "20270630T040000Z",
-                "30",
+                30,
             ),
-            (";TZID=Asia/Tokyo:20270601T090000", "20270629T145959Z", "29"),
-            (";TZID=Asia/Tokyo:20270601T080000", "20270628T230000Z", "29"),
-            (";TZID=America/New_York:20270601T140000", "20270629", "29"),
-            (
-                ";TZID=Mars Standard Time:20270601T140000",
-                "20270629T140000Z",
-                "29",
-            ),
-            (":20270601T140000Z", "20270629T140000Z", "29"),
+            (";TZID=Asia/Tokyo:20270601T090000", "20270629T145959Z", 29),
+            (";TZID=Asia/Tokyo:20270601T080000", "20270628T230000Z", 29),
+            (";TZID=America/New_York:20270601T140000", "20270629", 29),
+            (";TZID=Mars Standard Time:20270601T140000", "20270629T140000Z", 29),
+            (":20270601T140000Z", "20270629T140000Z", 29),
         ] {
             let lines = format!("DTSTART{starts}\nRRULE:FREQ=WEEKLY;UNTIL={until}");
             assert_eq!(
                 read(&calendar(eastern, &lines)).unwrap().repeats,
-                Some(format!("Every week, until {day} June 2027")),
+                Some(Repeats {
+                    every: Every::Weeks(1, Vec::new()),
+                    until: Some(Until::Day(date(2027, 6, day))),
+                }),
                 "{starts} {until}"
             );
         }

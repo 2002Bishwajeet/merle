@@ -19,10 +19,12 @@ use mail_store::{FoundFolder, FoundMail, ImportReport};
 use crate::components::{DraggedIn, TakesFiles, error_line, muted_line, on_files, small_button};
 use crate::format;
 use crate::mail::{ImportProgress, Mail, SyncProgress};
+use crate::reasons::said;
+use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 
 const KEY_CONTEXT: &str = "ImportDialog";
-const WHAT_IT_READS: &str = "Merle reads mbox files, Maildir folders and .eml files.";
+
 /// How often the count on screen follows the work.
 const COUNTING: Duration = Duration::from_millis(100);
 
@@ -56,7 +58,7 @@ pub(crate) fn open(
     });
     window.open_dialog(cx, move |dialog, _, cx| {
         dialog
-            .title("Import mail")
+            .title(text!("import.title"))
             .w(theme::accounts::photo_dialog_width())
             .p(cx.theme().spacing_tokens().xl)
             .centered()
@@ -195,7 +197,7 @@ impl ImportDialog {
             files: !directories,
             directories,
             multiple: true,
-            prompt: Some("Choose".into()),
+            prompt: Some(text!("dialog.choose")),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
@@ -208,21 +210,25 @@ impl ImportDialog {
     fn render_choosing(&self, found_nothing: bool, cx: &Context<Self>) -> Div {
         let space = cx.theme().spacing_tokens();
         let nothing = found_nothing.then(|| {
-            let text = format!("There is no mail in that. {WHAT_IT_READS}");
+            let text = paragraph(&[text!("import.nothing_there"), text!("import.what_it_reads")]);
             error_line(text.clone(), cx)
                 .id("import-nothing")
                 .test_support()
                 .role(Role::Alert)
                 .aria_label(SharedString::from(text))
         });
-        let files = small_button("import-files", "Choose files\u{2026}", cx)
+        let files = small_button("import-files", text!("import.choose_files"), cx)
             .on_click(cx.listener(|this, _, window, cx| this.choose(false, window, cx)));
-        let folder = small_button("import-folder", "Choose a folder\u{2026}", cx)
+        let folder = small_button("import-folder", text!("import.choose_folder"), cx)
             .on_click(cx.listener(|this, _, window, cx| this.choose(true, window, cx)));
         v_flex()
             .gap(space.lg)
             .child(muted_line(
-                format!("Bring in the mail another app keeps on this computer. {WHAT_IT_READS} Drop them here or choose them."),
+                paragraph(&[
+                    text!("import.bring_in"),
+                    text!("import.what_it_reads"),
+                    text!("import.drop_or_choose"),
+                ]),
                 cx,
             ))
             .children(nothing)
@@ -232,14 +238,11 @@ impl ImportDialog {
     fn render_found(&self, found: &Arc<FoundMail>, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let title = SharedString::from(format!(
-            "{} in {}",
-            messages(found.messages()),
-            match found.folders.len() {
-                1 => "1 folder".to_owned(),
-                count => format!("{} folders", format::number(count)),
-            }
-        ));
+        let title = text!(
+            "import.found",
+            messages = messages(found.messages()),
+            folders = plural!("import.folders", found.folders.len())
+        );
         let rows = found.clone();
         let folders = uniform_list("import-folders", found.folders.len(), move |range, _, cx| {
             range
@@ -269,10 +272,7 @@ impl ImportDialog {
                     .child(folders)
                     .vertical_scrollbar(&self.folders),
             )
-            .child(muted_line(
-                "They go into folders under Imported and stay on this computer. Nothing is sent to a mail server.",
-                cx,
-            ))
+            .child(muted_line(text!("import.where"), cx))
     }
 
     fn render_importing(all: usize, work: &Work, cx: &Context<Self>) -> Div {
@@ -282,18 +282,18 @@ impl ImportDialog {
             total: all,
         };
         let line = match work.progress.cancelled() {
-            true => "Stopping\u{2026}".into(),
-            false => format!(
-                "Importing {} of {}",
-                format::number(progress.done),
-                format::number(progress.total)
+            true => text!("import.stopping"),
+            false => text!(
+                "import.progress",
+                done = format::number(progress.done),
+                total = format::number(progress.total)
             ),
         };
         v_flex()
             .gap(cx.theme().spacing_tokens().sm)
             .child(
                 Bar::new("import-progress")
-                    .accessibility_label("Importing")
+                    .accessibility_label(text!("import.importing"))
                     .value(progress.percent()),
             )
             .child(status("import-status", line, cx))
@@ -306,39 +306,30 @@ impl ImportDialog {
         let report = match done {
             Ok(report) => report,
             Err(error) => {
-                return lines.child(error_line(
-                    format!(
-                        "The import stopped: {error}. What came in is kept. Import the same files again to go on."
-                    ),
-                    cx,
-                ));
+                return lines.child(error_line(text!("import.stopped", error = error), cx));
             }
         };
         let added = match (report.cancelled, report.added) {
-            (true, added) => format!(
-                "Stopped after {}. Import the same files again to go on.",
-                messages(added)
-            ),
-            (false, 0) => "Nothing new to import".to_owned(),
-            (false, added) => format!("Imported {}", messages(added)),
+            (true, added) => {
+                paragraph(&[plural!("import.stopped_after", added), text!("import.again")]).into()
+            }
+            (false, 0) => text!("import.nothing_new"),
+            (false, added) => plural!("import.imported", added),
         };
-        let there = (report.there > 0).then(|| {
-            let were = if report.there == 1 { "was" } else { "were" };
-            let line = format!("{} {were} imported before", messages(report.there));
-            status("import-there", line, cx)
-        });
+        let there =
+            (report.there > 0).then(|| status("import-there", plural!("import.before", report.there), cx));
         let skipped = (report.skipped > 0).then(|| {
-            let title = format!("{} couldn\u{2019}t be imported", messages(report.skipped));
+            let title = plural!("import.skipped", report.skipped);
             let more = report.skipped - report.named.len();
-            let named = report.named.iter().map(ToString::to_string);
-            let more = (more > 0).then(|| format!("and {} more", format::number(more)));
+            let named = report.named.iter().map(said);
+            let more = (more > 0).then(|| plural!("import.more", more).into());
             v_flex()
                 .gap(space.xs)
                 .child(
                     error_line(title.clone(), cx)
                         .id("import-skipped")
                         .test_support()
-                        .aria_label(SharedString::from(title)),
+                        .aria_label(title),
                 )
                 .child(
                     v_flex()
@@ -360,7 +351,7 @@ impl ImportDialog {
                     .id("import-done")
                     .test_support()
                     .role(Role::Status)
-                    .aria_label(SharedString::from(added.clone()))
+                    .aria_label(added.clone())
                     .text_role(TextRole::Label)
                     .child(added),
             )
@@ -380,19 +371,19 @@ impl ImportDialog {
                 .label(label)
         };
         let (out, on) = match &self.step {
-            Step::Done(_) => (None, Some(("import-close", "Done".into()))),
+            Step::Done(_) => (None, Some(("import-close", text!("import.done")))),
             Step::Found(found) => (
-                Some("Cancel"),
-                Some(("import-start", format!("Import {}", messages(found.messages())))),
+                Some(text!("dialog.cancel")),
+                Some(("import-start", plural!("import.start", found.messages()))),
             ),
-            _ => (Some("Cancel"), None),
+            _ => (Some(text!("dialog.cancel")), None),
         };
         h_flex()
             .mt(space.sm)
             .gap(space.sm)
             .justify_end()
             .children(out.map(|label| {
-                sized("import-cancel", label.into())
+                sized("import-cancel", label)
                     .ghost()
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.cancel(cx) {
@@ -401,12 +392,12 @@ impl ImportDialog {
                     }))
             }))
             .children(on.map(|(id, label)| {
-                sized(id, label.into()).primary().on_click(cx.listener(
-                    |this, _, window, cx| match this.step {
+                sized(id, label)
+                    .primary()
+                    .on_click(cx.listener(|this, _, window, cx| match this.step {
                         Step::Found(_) => this.import(cx),
                         _ => window.close_dialog(cx),
-                    },
-                ))
+                    }))
             }))
     }
 }
@@ -427,8 +418,8 @@ impl Render for ImportDialog {
             Step::Choosing { found_nothing } => self.render_choosing(*found_nothing, cx),
             Step::Looking(work) => {
                 let line = match work.progress.messages() {
-                    0 => "Looking for mail\u{2026}".to_owned(),
-                    count => format!("Looking for mail\u{2026} {} so far", messages(count)),
+                    0 => text!("import.looking"),
+                    count => plural!("import.so_far", count),
                 };
                 status("import-status", line, cx)
             }
@@ -452,8 +443,7 @@ fn messages(count: usize) -> SharedString {
 }
 
 /// A line that says how things stand, read out as it changes.
-fn status(id: &'static str, line: String, cx: &App) -> Div {
-    let line = SharedString::from(line);
+fn status(id: &'static str, line: SharedString, cx: &App) -> Div {
     div().child(
         muted_line(line.clone(), cx)
             .id(id)

@@ -31,6 +31,7 @@ use crate::mail::{Mail, MailEvent, TabsHold};
 use crate::reasons::said;
 use crate::settings::controls::{open_button, rows, saved_stamp};
 use crate::settings::{SAVED_FOR, category_label, category_name};
+use crate::texts::listed;
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Previewed, Rows, ThreadList};
 use rule_field::{Kind, RuleField, RuleFieldEvent};
@@ -696,19 +697,15 @@ fn takes(tab: Category, rules: &[TabRule]) -> SharedString {
     let senders = count(|rule| matches!(rule, TabRule::From(_)));
     let lists = count(|rule| matches!(rule, TabRule::List(_)));
     let subjects = rules.iter().filter_map(|rule| match rule {
-        TabRule::Subject(words) => Some(format!("\u{201c}{words}\u{201d}").into()),
+        TabRule::Subject(words) => Some(text!("tab_editor.words", rule = words)),
         _ => None,
     });
-    let parts: Vec<SharedString> = (senders > 0)
+    let parts = (senders > 0)
         .then(|| plural!("tab_editor.senders", senders))
         .into_iter()
         .chain(subjects)
-        .chain((lists > 0).then(|| plural!("tab_editor.lists", lists)))
-        .collect();
-    match parts.is_empty() {
-        true => text!("tab_editor.no_rules_yet"),
-        false => parts.join(", ").into(),
-    }
+        .chain((lists > 0).then(|| plural!("tab_editor.lists", lists)));
+    listed(parts).unwrap_or_else(|| text!("tab_editor.no_rules_yet"))
 }
 
 impl TabEditor {

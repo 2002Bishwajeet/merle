@@ -10,21 +10,27 @@ use gpui_kit::component::time_field::{TimeField, TimeFieldState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{App, AppContext as _, ParentElement as _, SharedString, Styled as _, Window, div};
 use jiff::tz::TimeZone;
-use mail_service::later::{MORNING, presets};
+use mail_service::later::{MORNING, Preset, presets};
 
 use crate::format;
 use crate::theme::{StyledText as _, TextRole};
 
-const CUSTOM: &str = "Pick a date and time\u{2026}";
-
 type OnPick = Rc<dyn Fn(SystemTime, &mut Window, &mut App)>;
+
+fn label(preset: Preset) -> SharedString {
+    match preset {
+        Preset::LaterToday => text!("later.today"),
+        Preset::Tomorrow => text!("later.tomorrow"),
+        Preset::NextWeek => text!("later.next_week"),
+    }
+}
 
 /// Opens the presets over the window, filtered as you type, with a last entry that picks a day
 /// and time instead. `placeholder` asks the question ("Snooze until…"), and `ok` names the button
 /// that confirms a picked day ("Snooze"). `on_pick` runs with the time chosen.
 pub(crate) fn pick(
-    placeholder: &'static str,
-    ok: &'static str,
+    placeholder: SharedString,
+    ok: SharedString,
     on_pick: impl Fn(SystemTime, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -41,21 +47,22 @@ pub(crate) fn pick(
     window.open_dialog(cx, move |dialog, _, _| {
         let items: Vec<_> = presets
             .iter()
-            .map(|&(label, at)| item(label, format::when(at, now, &zone)))
-            .chain([item(CUSTOM, String::new())])
+            .map(|&(preset, at)| item(label(preset), format::when(at, now, &zone)))
+            .chain([item(text!("later.pick"), String::new())])
             .collect();
         let (presets, on_pick) = (presets.clone(), on_pick.clone());
+        let (question, ok) = (placeholder.clone(), ok.clone());
         dialog.close_button(false).child(
             Command::new(&command)
                 .items(items)
-                .placeholder(placeholder)
+                .placeholder(placeholder.clone())
                 .on_confirm(move |index, window, cx| {
                     window.close_dialog(cx);
-                    let on_pick = on_pick.clone();
+                    let (question, ok, on_pick) = (question.clone(), ok.clone(), on_pick.clone());
                     match presets.get(index.row) {
                         Some(&(_, at)) => window.defer(cx, move |window, cx| on_pick(at, window, cx)),
                         None => window.defer(cx, move |window, cx| {
-                            pick_day(placeholder, ok, on_pick, window, cx);
+                            pick_day(question, ok, on_pick, window, cx);
                         }),
                     }
                 }),
@@ -64,10 +71,10 @@ pub(crate) fn pick(
     state.update(cx, |state, cx| state.focus(window, cx));
 }
 
-fn item(label: &'static str, when: String) -> CommandItem {
+fn item(label: SharedString, when: String) -> CommandItem {
     let when = SharedString::from(when);
-    CommandItem::new().label(label).child(move |_, cx| {
-        h_flex().w_full().justify_between().child(label).child(
+    CommandItem::new().label(label.clone()).child(move |_, cx| {
+        h_flex().w_full().justify_between().child(label.clone()).child(
             div()
                 .text_role(TextRole::Chrome)
                 .text_color(cx.theme().muted_foreground)
@@ -77,7 +84,7 @@ fn item(label: &'static str, when: String) -> CommandItem {
 }
 
 /// A day on a calendar, from today on, and a time, tomorrow morning to start with.
-fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut Window, cx: &mut App) {
+fn pick_day(title: SharedString, ok: SharedString, on_pick: OnPick, window: &mut Window, cx: &mut App) {
     let zone = TimeZone::system();
     let Some(today) = format::local(SystemTime::now(), &zone).map(|now| now.date()) else {
         return;
@@ -100,17 +107,17 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
         let space = cx.theme().spacing_tokens();
         let (calendar, time, on_pick, zone) = (day.clone(), at.clone(), on_pick.clone(), zone.clone());
         alert
-            .title(title.trim_end_matches('\u{2026}'))
+            .title(title.replace('\u{2026}', ""))
             .description(
                 v_flex().gap(space.md).child(Calendar::new(&day)).child(
                     h_flex()
                         .gap(space.sm)
-                        .child(div().text_role(TextRole::Chrome).child("Time"))
+                        .child(div().text_role(TextRole::Chrome).child(text!("later.time")))
                         .child(TimeField::new(&at)),
                 ),
             )
-            .ok_text(ok)
-            .cancel_text("Cancel")
+            .ok_text(ok.clone())
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 let day = calendar.read(cx).date().start();
@@ -128,14 +135,32 @@ fn pick_day(title: &'static str, ok: &'static str, on_pick: OnPick, window: &mut
                         true
                     }
                     Some(_) => {
-                        window.push_notification("Pick a time that hasn't passed yet.", cx);
+                        window.push_notification(text!("later.passed"), cx);
                         false
                     }
                     None => {
-                        window.push_notification("Pick a day.", cx);
+                        window.push_notification(text!("later.no_day"), cx);
                         false
                     }
                 }
             })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::texts::tests::in_the_test_language;
+
+    #[test]
+    fn the_presets_are_named_in_the_language_in_use() {
+        let presets = [Preset::LaterToday, Preset::Tomorrow, Preset::NextWeek];
+        for preset in presets {
+            assert_eq!(label(preset), preset.to_string());
+        }
+        in_the_test_language();
+        for preset in presets {
+            assert!(label(preset).starts_with('['), "{}", label(preset));
+        }
+    }
 }

@@ -1,7 +1,7 @@
 # The languages (#829): in the made-up test language, whose texts are accented, bracketed and a third longer,
-# a text without brackets doesn't come from the catalogue, and a cut-off one has no room to grow. The sidebar,
-# then each area of Settings, and the menu that picks the language. The list, the reader and the rest of the app
-# stay English until #831.
+# a text without brackets doesn't come from the catalogue, and a cut-off one has no room to grow. The list and
+# the reader with the sidebar, a new message, the palette, then each area of Settings, and the menu that picks
+# the language; language-narrow.txt goes through the rest of the app at 900x700.
 seed 30
 wait-idle
 # A send turned down, so that the agents' activity has something to show.
@@ -9,67 +9,143 @@ agent-send
 wait-idle
 click reject-agent-send
 wait-idle
-wait 500
+wait 12000
 expect-gone agent-send
+# The top bar says until when the notifications are paused.
+key ctrl-k
+type Pause until tomorrow
+wait 500
+key enter
+wait 500
+expect paused
 language en-XA
 wait 500
 appearance light
 wait-idle
 wait 500
 expect-label open-settings [Šééţţîîñĝš]
+expect-translated
 screenshot language-01-sidebar-light.png
 appearance dark
 screenshot language-01-sidebar-dark.png
+appearance light
+key c
+wait-idle
+expect compose
+expect-translated
+screenshot language-01b-new-message-light.png
+key escape
+wait-idle
+key ctrl-k
+wait 300
+expect-translated
+screenshot language-01c-palette-light.png
+key escape
+wait 300
+# The card about a sender.
+deliver people
+wait-idle
+key k
+key k
+wait-idle
+click reader-avatar
+wait 300
+expect sender-photo-source
+expect-translated
+screenshot language-01d-sender-light.png
+key escape
+wait 300
+# A message to go out later, whose note stands beside the list.
+key c
+wait-idle
+type grace
+key enter
+click compose-subject
+type Lunch
+key ctrl-shift-enter
+wait 300
+key enter
+wait 500
+expect undo
+expect-translated
+screenshot language-01e-scheduled-toast-light.png
+click local/Scheduled
+wait-idle
+expect draft-note
+expect-translated
+screenshot language-01f-scheduled-light.png
+click demo1@example.org/Inbox
+wait-idle
+appearance dark
 click open-settings
 click settings/Appearance
 wait 300
 expect-label settings-title [Åppééååŕååñçéé]
+expect-translated
 screenshot language-02-settings-appearance-dark.png
 appearance light
+expect-translated
 screenshot language-02-settings-appearance-light.png
 scroll settings-view/Appearance 900
 click language
 wait 300
 expect language-system
+expect-translated
 screenshot language-03-menu-light.png
 key escape
 wait 300
 click settings/Accounts
 click account-1
 wait 300
+expect-translated
 screenshot language-04-accounts-light.png
 click settings/Inbox
 wait 300
+expect-translated
 screenshot language-05-inbox-light.png
+scroll settings-view/Inbox 300
+wait 300
+expect photo-samples
+expect-translated
+screenshot language-05a-photos-light.png
 scroll settings-view/Inbox 2000
 wait 300
+expect-translated
 screenshot language-05b-inbox-end-light.png
 click settings/Rules
 click add-rule-1
 wait 300
+expect-translated
 screenshot language-05c-rule-light.png
 click settings/Notifications
 wait 300
+expect-translated
 screenshot language-06-notifications-light.png
 click settings/Compose
 wait 300
+expect-translated
 screenshot language-07-compose-light.png
 click settings/Encryption
 wait-idle
+expect-translated
 screenshot language-08-encryption-light.png
 scroll settings-view/Encryption 2000
 wait 300
+expect-translated
 screenshot language-08b-encryption-end-light.png
 click settings/Agents
 wait 300
+expect-translated
 screenshot language-09-agents-light.png
 click agents-enabled
 wait 300
 scroll settings-view/Agents 2000
 wait 300
+expect-translated
 screenshot language-09b-agents-end-light.png
 click settings/About
 wait-idle
+expect-translated
 screenshot language-10-about-light.png
 click settings/Appearance
 wait 300

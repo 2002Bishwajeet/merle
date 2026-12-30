@@ -1,13 +1,24 @@
 //! The engine's and the store's errors and refusals in words, in the language in use. Their own `Display` is
 //! English, for logs and agents.
 
-use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
+use engine::oauth::Unfinished;
+use engine::{Action, Error, KeyOrigin, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
+use mail_mime::Uneditable;
 use mail_pgp::Unusable;
-use mail_service::{Stopped, Unprotected, homebase};
-use mail_store::PasswordError;
+use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
+use mail_service::meeting::NotAnswered;
+use mail_service::openpgp::{Found, Lookup, LookupFailed};
+use mail_service::trust::{Doubt, Undecryptable};
+use mail_service::unsubscribe::NotUnsubscribed;
+use mail_service::{NotSent, Stopped, Unprotected, homebase};
+use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
+use crate::format;
 use crate::mail::NotKept;
+use crate::openpgp::origin_label;
+use crate::photo::NoPhoto;
+use crate::texts::{listed, paragraph};
 
 /// An error the screens can show.
 pub(crate) trait Said {
@@ -93,6 +104,65 @@ pub(crate) fn refused(action: &Action, error: &Error) -> SharedString {
     }
 }
 
+/// That the message about `subject` wasn't sent, and why.
+pub(crate) fn not_sent(subject: &str, why: &NotSent) -> SharedString {
+    match subject {
+        "" => text!("send.failed_unnamed", error = why.said()),
+        _ => text!("send.failed", subject = subject, error = why.said()),
+    }
+}
+
+/// That the message about `subject` may have been sent, and what to do.
+pub(crate) fn maybe_sent(subject: &str) -> SharedString {
+    match subject {
+        "" => text!("send.unconfirmed_unnamed"),
+        _ => text!("send.unconfirmed", subject = subject),
+    }
+}
+
+impl Said for Undecryptable {
+    fn said(&self) -> String {
+        match self {
+            Self::NoKey => text!("trust.reason.no_key"),
+            Self::NoCertificate => text!("trust.reason.no_certificate"),
+            Self::TooLarge => text!("trust.reason.too_large"),
+            Self::Unsupported => text!("trust.reason.unsupported"),
+            Self::Damaged => text!("trust.reason.damaged"),
+        }
+        .into()
+    }
+}
+
+impl Said for Doubt {
+    fn said(&self) -> String {
+        match self {
+            Self::Expired => text!("trust.reason.expired"),
+            Self::SelfSigned => text!("trust.reason.self_signed"),
+            Self::Untrusted => text!("trust.reason.untrusted"),
+            Self::Revoked => text!("trust.reason.revoked"),
+            Self::Uncheckable => text!("trust.reason.uncheckable"),
+        }
+        .into()
+    }
+}
+
+impl Said for NotSent {
+    fn said(&self) -> String {
+        match self {
+            Self::Server(error) => return error.said(),
+            Self::NotTaken { host, port, tries } => {
+                let tries = usize::try_from(*tries).unwrap_or(usize::MAX);
+                plural!("send.not_taken", tries, host = host, port = port)
+            }
+            Self::NotApproved => text!("send.not_approved"),
+            Self::FileUnread { name, detail } => text!("send.file_unread", name = name, detail = detail),
+            Self::Unprotected(error) => return error.said(),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
+    }
+}
+
 impl Said for Error {
     fn said(&self) -> String {
         match self {
@@ -110,6 +180,34 @@ impl Said for Error {
             Self::UidValidityChanged { mailbox } => text!("error.renumbered", mailbox = mailbox),
             Self::TooLarge => text!("error.too_large"),
             Self::Store(detail) => text!("error.store", detail = detail),
+        }
+        .into()
+    }
+}
+
+impl Said for Unfinished {
+    fn said(&self) -> String {
+        let network = match self {
+            Self::Declined => return text!("sign_in.declined").into(),
+            Self::Cancelled => return text!("sign_in.cancelled").into(),
+            Self::Refused(code) => return text!("sign_in.refused", code = code).into(),
+            Self::Failed(error) => return error.said(),
+            Self::TimedOut => text!("sign_in.timed_out"),
+            Self::NoPort(detail) => text!("sign_in.no_port", detail = detail),
+            Self::PortsTaken => text!("sign_in.ports_taken"),
+            Self::ListenerFailed(detail) => text!("sign_in.listener_failed", detail = detail),
+        };
+        text!("error.network", detail = network).into()
+    }
+}
+
+impl Said for NoPhoto {
+    fn said(&self) -> String {
+        match self {
+            Self::NotAPicture => text!("photo.not_a_picture"),
+            Self::TooLarge(side) => text!("photo.image_too_large", pixels = side),
+            Self::Damaged => text!("photo.damaged"),
+            Self::Unread(error) => return error.said(),
         }
         .into()
     }
@@ -160,6 +258,31 @@ impl Said for PasswordError {
     }
 }
 
+/// The line of a message that couldn't be imported: "Inbox, message 5: damaged, it has no mail header".
+impl Said for Skipped {
+    fn said(&self) -> String {
+        let place = match &self.place {
+            Place::File(name) => name.into(),
+            &Place::Numbered(number) => {
+                text!("import.place.numbered", number = format::number(number))
+            }
+            &Place::From(number) => text!("import.place.from", number = format::number(number)),
+        };
+        let reason = match self.reason {
+            Unimportable::NoMail => text!("import.reason.no_mail"),
+            Unimportable::TooLarge => text!("import.reason.too_large"),
+            Unimportable::Unreadable => text!("import.reason.unreadable"),
+        };
+        text!(
+            "import.skipped_line",
+            folder = self.folder,
+            place = place,
+            reason = reason
+        )
+        .into()
+    }
+}
+
 impl Said for mail_store::Error {
     fn said(&self) -> String {
         match self {
@@ -179,6 +302,40 @@ impl Said for mail_store::Error {
             Self::NoProfileDirectory => text!("store.no_directory"),
             // Only the server and its commands meet the rest.
             _ => return self.to_string(),
+        }
+        .into()
+    }
+}
+
+impl Said for NotUnsubscribed {
+    fn said(&self) -> String {
+        match self {
+            Self::Refused(status) => text!("unsubscribe.refused", code = status).into(),
+            Self::HostNotFound => text!("unsubscribe.host_not_found").into(),
+            Self::Failed(detail) => detail.clone(),
+        }
+    }
+}
+
+impl Said for NotAnswered {
+    fn said(&self) -> String {
+        match self {
+            Self::NotAGuest => text!("meeting.refused.not_a_guest"),
+            Self::NoOrganizer => text!("meeting.refused.no_organiser"),
+            Self::NoAnswer => text!("meeting.refused.no_answer"),
+            Self::NoKey => text!("meeting.refused.no_key"),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
+    }
+}
+
+impl Said for Uneditable {
+    fn said(&self) -> String {
+        match self {
+            Self::Encrypted => text!("drafts.encrypted"),
+            Self::Attachments => text!("drafts.attachments"),
+            Self::Formatted => text!("drafts.formatted"),
         }
         .into()
     }
@@ -271,6 +428,46 @@ impl Said for Unprotected {
     }
 }
 
+impl Said for Lookup {
+    fn said(&self) -> String {
+        let email = &self.email;
+        match self.found {
+            Found::Nothing => text!("keys.none_found", email = email),
+            Found::Kept(from) => text!("keys.found", email = email, from = origin_label(from)),
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Imported,
+            } => text!(
+                "keys.found_kept_imported",
+                email = email,
+                from = origin_label(from)
+            ),
+            Found::BesideUndecided { from, had } => text!(
+                "keys.found_kept_online",
+                email = email,
+                from = origin_label(from),
+                had = origin_label(had)
+            ),
+            Found::BesideDecided(from) => {
+                text!("keys.found_decided", email = email, from = origin_label(from))
+            }
+        }
+        .into()
+    }
+}
+
+impl Said for LookupFailed {
+    fn said(&self) -> String {
+        match self {
+            Self::Unanswered { email, error } => {
+                text!("keys.lookup_failed", email = email, error = error.said()).into()
+            }
+            Self::Key(error) => error.said(),
+            Self::Store(error) => error.said(),
+        }
+    }
+}
+
 impl Said for Stopped {
     fn said(&self) -> String {
         match self {
@@ -282,6 +479,107 @@ impl Said for Stopped {
     }
 }
 
+impl Said for Unsendable {
+    fn said(&self) -> String {
+        match self {
+            Self::NoRecipient => text!("compose.no_recipient"),
+            Self::NotAnAddress(address) => text!("compose.not_an_address", address = address),
+        }
+        .into()
+    }
+}
+
+/// `addresses` as the language lists them in a line about keys.
+fn addresses(addresses: &[String]) -> SharedString {
+    listed(addresses.iter().map(Into::into)).unwrap_or_default()
+}
+
+impl Said for KeyLack {
+    fn said(&self) -> String {
+        match self {
+            Self::Missing {
+                addresses: missing,
+                smime: true,
+            } => text!("compose.key.missing_certificate", addresses = addresses(missing)),
+            Self::Missing {
+                addresses: missing, ..
+            } => text!("compose.key.missing", addresses = addresses(missing)),
+            Self::Unaccepted(unaccepted) => {
+                text!("compose.key.unaccepted", addresses = addresses(unaccepted))
+            }
+            Self::Unusable(address, why) => match why {
+                Unusable::Revoked => text!("compose.key.revoked", address = address),
+                Unusable::Expired => text!("compose.key.expired", address = address),
+                Unusable::NotForAddress => text!("compose.key.not_for_address", address = address),
+                Unusable::NoEncryptionSubkey => text!("compose.key.no_encryption", address = address),
+            },
+        }
+        .into()
+    }
+}
+
+impl Said for KeyFix {
+    fn said(&self) -> String {
+        match self {
+            Self::AskForSignedMail => text!("compose.key.ask_signed"),
+            Self::ImportNew => text!("compose.key.import_new"),
+            Self::Import => text!("compose.key.import"),
+            Self::Check => text!("compose.key.check"),
+        }
+        .into()
+    }
+}
+
+impl Said for Note {
+    fn said(&self) -> String {
+        match self {
+            Self::Lapsed {
+                address,
+                encrypt,
+                sign,
+            } => {
+                let fix = match (encrypt, sign) {
+                    (true, true) => text!("compose.key.lapsed_both"),
+                    (true, false) => text!("compose.key.lapsed_encrypt"),
+                    (false, true) => text!("compose.key.lapsed_sign"),
+                    (false, false) => text!("compose.key.lapsed_neither"),
+                };
+                paragraph(&[text!("compose.key.lapsed", address = address), fix])
+            }
+            Self::NoKeyOfYours(address) => text!("compose.key.none_for", address = address).into(),
+            Self::CannotEncrypt(address) => text!("compose.key.cant_encrypt", address = address).into(),
+            Self::CannotSign(address) => text!("compose.key.none_signs", address = address).into(),
+            Self::Bcc => text!("compose.key.bcc").into(),
+            Self::Lacking(lacking, fix) => {
+                let lacking = lacking.iter().map(|lack| lack.said().into());
+                let sentences: Vec<SharedString> = lacking.chain([fix.said().into()]).collect();
+                paragraph(&sentences)
+            }
+            Self::NewKeyOffered(offered) => {
+                text!("compose.key.new_offered", addresses = addresses(offered)).into()
+            }
+            Self::WontEncryptWithout {
+                addresses: missing,
+                smime: true,
+            } => text!(
+                "compose.key.wont_encrypt_no_certificate",
+                addresses = addresses(missing)
+            )
+            .into(),
+            Self::WontEncryptWithout {
+                addresses: missing, ..
+            } => text!("compose.key.wont_encrypt_no_key", addresses = addresses(missing)).into(),
+            Self::WontEncrypt(lacking) => {
+                let sentences: Vec<SharedString> = [text!("compose.key.wont_encrypt")]
+                    .into_iter()
+                    .chain(lacking.iter().map(|lack| lack.said().into()))
+                    .collect();
+                paragraph(&sentences)
+            }
+        }
+    }
+}
+
 impl<T: Said> Said for &T {
     fn said(&self) -> String {
         (**self).said()
@@ -289,11 +587,20 @@ impl<T: Said> Said for &T {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use engine::{Flags, Messages, Uid, UidValidity};
+    use mail_service::Sending;
 
     use super::*;
     use crate::texts::tests::in_the_test_language;
+
+    /// What becomes of a draft the SMTP server refuses.
+    pub(crate) fn refused_by_the_server() -> Sending {
+        Sending::Failed {
+            subject: "Lunch".into(),
+            why: Error::Rejected("550 no such user".into()).into(),
+        }
+    }
 
     fn inbox(uids: &[u32]) -> Messages {
         Messages {
@@ -354,9 +661,166 @@ mod tests {
     }
 
     #[test]
+    fn what_a_key_lookup_came_to_is_told_in_the_language_in_use() {
+        let from = KeyOrigin::Wkd;
+        let found = [
+            Found::Nothing,
+            Found::Kept(from),
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Imported,
+            },
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Autocrypt,
+            },
+            Found::BesideDecided(KeyOrigin::Keyserver),
+        ]
+        .map(|found| Lookup {
+            email: "bob@example.org".into(),
+            found,
+        });
+        let failed = LookupFailed::Unanswered {
+            email: "bob@example.org".into(),
+            error: mail_pgp::Error::Lookup("HTTP 500".into()),
+        };
+        for lookup in &found {
+            assert_eq!(said(lookup), lookup.to_string());
+        }
+        assert_eq!(said(&failed), failed.to_string());
+        in_the_test_language();
+        for told in found.iter().map(said).chain([said(&failed)]) {
+            assert!(told.starts_with('['), "{told}");
+        }
+    }
+
+    #[test]
+    fn mail_that_did_not_leave_is_told_in_the_language_in_use() {
+        let refused = NotSent::Server(Error::Rejected("550 no such user".into()));
+        let told = || {
+            [
+                not_sent("Notes", &refused),
+                not_sent("", &NotSent::NotApproved),
+                maybe_sent("Notes"),
+                maybe_sent(""),
+            ]
+        };
+        assert_eq!(
+            told(),
+            [
+                "Couldn't send \u{201c}Notes\u{201d}: rejected: 550 no such user. It's in your drafts.",
+                "Couldn't send the message: it isn't what was approved. It's in your drafts.",
+                "\u{201c}Notes\u{201d} may have gone out: the server didn't confirm it. Check Sent before \
+                 sending it again; it's in your drafts.",
+                "The message may have gone out: the server didn't confirm it. Check Sent before sending it \
+                 again; it's in your drafts.",
+            ]
+        );
+        in_the_test_language();
+        for told in told() {
+            assert!(told.starts_with('[') && !told.contains("drafts"), "{told}");
+        }
+    }
+
+    #[test]
+    fn why_a_browser_sign_in_ended_is_told_in_the_language_in_use() {
+        let reasons = [
+            Unfinished::Declined,
+            Unfinished::Cancelled,
+            Unfinished::Refused("invalid_grant".into()),
+            Unfinished::TimedOut,
+            Unfinished::NoPort("os error 24".into()),
+            Unfinished::PortsTaken,
+            Unfinished::ListenerFailed("os error 24".into()),
+        ];
+        let told = || reasons.each_ref().map(said);
+        assert_eq!(
+            told(),
+            [
+                "the sign-in was declined in the browser",
+                "the sign-in was cancelled",
+                "the provider refused the sign-in (invalid_grant); sign in again",
+                "network error: the browser didn't come back from the sign-in in time",
+                "network error: no local port for the sign-in: os error 24",
+                "network error: no local port for the sign-in: every port tried was taken",
+                "network error: the sign-in listener failed: os error 24",
+            ]
+        );
+        in_the_test_language();
+        for told in told() {
+            assert!(told.starts_with('[') && !told.contains("sign-in"), "{told}");
+        }
+    }
+
+    #[test]
+    fn what_stops_or_questions_a_draft_is_told_in_the_language_in_use() {
+        let ann = || "ann@example.org".to_owned();
+        let lacking = || {
+            vec![
+                KeyLack::Missing {
+                    addresses: vec![ann(), "bob@example.org".into()],
+                    smime: false,
+                },
+                KeyLack::Unaccepted(vec![ann()]),
+                KeyLack::Unusable(ann(), Unusable::Expired),
+            ]
+        };
+        let lapsed = |encrypt, sign| Note::Lapsed {
+            address: ann(),
+            encrypt,
+            sign,
+        };
+        let without = |smime| Note::WontEncryptWithout {
+            addresses: vec![ann()],
+            smime,
+        };
+        let notes = [
+            lapsed(false, false),
+            lapsed(true, false),
+            lapsed(false, true),
+            lapsed(true, true),
+            Note::NoKeyOfYours(ann()),
+            Note::CannotEncrypt(ann()),
+            Note::CannotSign(ann()),
+            Note::Bcc,
+            Note::Lacking(lacking(), KeyFix::AskForSignedMail),
+            Note::Lacking(lacking(), KeyFix::ImportNew),
+            Note::Lacking(lacking(), KeyFix::Import),
+            Note::Lacking(lacking(), KeyFix::Check),
+            Note::NewKeyOffered(vec![ann()]),
+            without(false),
+            without(true),
+            Note::WontEncrypt(lacking()),
+        ];
+        let unsendable = [Unsendable::NoRecipient, Unsendable::NotAnAddress("ann".into())];
+        let errors: Vec<(String, &dyn Said)> = notes
+            .iter()
+            .map(|note| (note.to_string(), note as &dyn Said))
+            .chain(unsendable.iter().map(|why| (why.to_string(), why as &dyn Said)))
+            .collect();
+        for (english, error) in &errors {
+            assert_eq!(&error.said(), english);
+        }
+        in_the_test_language();
+        for (english, error) in &errors {
+            let told = error.said();
+            assert!(told.starts_with('[') && told != *english, "{told}");
+        }
+    }
+
+    #[test]
     fn errors_are_told_in_the_language_in_use() {
         let detail = || "refused".to_owned();
-        let errors: [(String, &dyn Said); 12] = [
+        let not_taken = NotSent::NotTaken {
+            host: "smtp.example.org".into(),
+            port: 465,
+            tries: 5,
+        };
+        let file_unread = NotSent::FileUnread {
+            name: "menu.pdf".into(),
+            detail: detail(),
+        };
+        let errors: [(String, &dyn Said); 24] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -367,6 +831,24 @@ mod tests {
                 mail_store::Error::Irreversible.to_string(),
                 &mail_store::Error::Irreversible,
             ),
+            (
+                NotUnsubscribed::Refused(500).to_string(),
+                &NotUnsubscribed::Refused(500),
+            ),
+            (
+                NotUnsubscribed::HostNotFound.to_string(),
+                &NotUnsubscribed::HostNotFound,
+            ),
+            (NotAnswered::NotAGuest.to_string(), &NotAnswered::NotAGuest),
+            (NotAnswered::NoOrganizer.to_string(), &NotAnswered::NoOrganizer),
+            (NotAnswered::NoAnswer.to_string(), &NotAnswered::NoAnswer),
+            (NotAnswered::NoKey.to_string(), &NotAnswered::NoKey),
+            (Uneditable::Encrypted.to_string(), &Uneditable::Encrypted),
+            (Uneditable::Attachments.to_string(), &Uneditable::Attachments),
+            (Uneditable::Formatted.to_string(), &Uneditable::Formatted),
+            (NotSent::NotApproved.to_string(), &NotSent::NotApproved),
+            (not_taken.to_string(), &not_taken),
+            (file_unread.to_string(), &file_unread),
             (NotKept::Removed.to_string(), &NotKept::Removed),
             (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),

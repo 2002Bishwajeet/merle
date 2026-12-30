@@ -71,7 +71,8 @@ impl<C: Connect> MailServer<C> {
         let (grant, source) = agent.grant.zip(source()).ok_or(NOT_YOUR_SEND)?;
         let mut store = self.store();
         let now = SystemTime::now();
-        let queued = approval::built(&store, &draft).and_then(|built| {
+        let built = approval::built(&store, &draft).map_err(|error| error.to_string());
+        let queued = built.and_then(|built| {
             let digest = approval::digest(&built, &draft);
             let by = AskedBy {
                 grant,

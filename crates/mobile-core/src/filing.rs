@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use engine::{MailboxId, MailboxRole, ThreadId};
 use jiff::tz::TimeZone;
+use mail_service::later::{Preset, presets};
 use mail_store::{Store, StoredMessage};
 
 use crate::actions::{Change, Chosen, ListAction, Snoozes};
@@ -34,9 +35,9 @@ pub fn snooze_times(zone: &str) -> Vec<SnoozeTime> {
     let Ok(zone) = TimeZone::get(zone) else {
         return Vec::new();
     };
-    let offered = mail_service::later::presets(SystemTime::now(), &zone);
-    let time = |(label, at): (&str, SystemTime)| SnoozeTime {
-        label: label.to_owned(),
+    let offered = presets(SystemTime::now(), &zone);
+    let time = |(preset, at): (Preset, SystemTime)| SnoozeTime {
+        label: preset.to_string(),
         at,
     };
     offered.into_iter().map(time).collect()

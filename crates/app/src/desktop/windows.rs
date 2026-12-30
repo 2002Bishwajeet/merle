@@ -93,7 +93,7 @@ pub(super) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) ->
         answer
             .recv()
             .await
-            .unwrap_or_else(|_| Err("the print dialog stopped".to_owned()))
+            .unwrap_or_else(|_| Err(text!("print.dialog_stopped").into()))
     })
 }
 
@@ -106,7 +106,7 @@ fn ask_and_print(title: &str, pdf: &[u8], owner: isize) -> Result<(), String> {
     let mut dialog = PRINTDLGW {
         lStructSize: size_of::<PRINTDLGW>()
             .try_into()
-            .map_err(|_| "the print dialog can't open")?,
+            .map_err(|_| text!("print.dialog_closed"))?,
         hwndOwner: HWND(owner as _),
         Flags: PD_RETURNDC | PD_USEDEVMODECOPIESANDCOLLATE | PD_NOSELECTION | PD_HIDEPRINTTOFILE,
         nFromPage: 1,
@@ -124,7 +124,7 @@ fn ask_and_print(title: &str, pdf: &[u8], owner: isize) -> Result<(), String> {
         // SAFETY: asks about the call just made on this thread.
         return match unsafe { CommDlgExtendedError() } {
             COMMON_DLG_ERRORS(0) => Ok(()),
-            COMMON_DLG_ERRORS(code) => Err(format!("the print dialog failed with error {code:#x}")),
+            COMMON_DLG_ERRORS(code) => Err(text!("print.dialog_failed", code = format!("{code:#x}")).into()),
         };
     }
     let chosen = match dialog.Flags.contains(PD_PAGENUMS) {
@@ -421,9 +421,11 @@ async fn serve(name: &str, requests: &Sender<Request>) {
 /// The tray icon and the menu items that follow the settings.
 pub(super) struct Tray {
     icon: TrayIcon,
+    open: MenuItem,
     quiet: CheckMenuItem,
     pause: MenuItem,
     keep_running: CheckMenuItem,
+    quit: MenuItem,
     /// The settings as last shown, for the menu handler to negate: it can't reach [`Desktop`].
     switches: Arc<Switches>,
 }
@@ -437,17 +439,19 @@ struct Switches {
 
 impl Tray {
     fn new(switches: Arc<Switches>) -> Result<Tray, String> {
-        let quiet = CheckMenuItem::with_id(QUIET, "Do not disturb", true, false, None);
-        let pause = MenuItem::with_id(PAUSE, pause_label(false), true, None);
-        let keep_running = CheckMenuItem::with_id(KEEP_RUNNING, "Keep running when closed", true, true, None);
+        let open = MenuItem::with_id(OPEN, "", true, None);
+        let quiet = CheckMenuItem::with_id(QUIET, "", true, false, None);
+        let pause = MenuItem::with_id(PAUSE, "", true, None);
+        let keep_running = CheckMenuItem::with_id(KEEP_RUNNING, "", true, true, None);
+        let quit = MenuItem::with_id(QUIT, "", true, None);
         let menu = Menu::with_items(&[
-            &MenuItem::with_id(OPEN, "Open Merle", true, None),
+            &open,
             &PredefinedMenuItem::separator(),
             &quiet,
             &pause,
             &keep_running,
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(QUIT, "Quit", true, None),
+            &quit,
         ])
         .map_err(|error| error.to_string())?;
         let image = image::load_from_memory_with_format(TRAY_ICON, image::ImageFormat::Png)
@@ -464,9 +468,11 @@ impl Tray {
             .map_err(|error| error.to_string())?;
         Ok(Tray {
             icon,
+            open,
             quiet,
             pause,
             keep_running,
+            quit,
             switches,
         })
     }
@@ -477,6 +483,10 @@ impl Tray {
         self.switches
             .keep_running
             .store(state.keep_running, Ordering::Relaxed);
+        self.open.set_text(text!("tray.open"));
+        self.quiet.set_text(text!("tray.do_not_disturb"));
+        self.keep_running.set_text(text!("tray.keep_running"));
+        self.quit.set_text(text!("tray.quit"));
         self.quiet.set_checked(state.quiet);
         self.pause.set_text(pause_label(state.paused));
         self.keep_running.set_checked(state.keep_running);

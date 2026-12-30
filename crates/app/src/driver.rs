@@ -33,6 +33,7 @@
 //! expect undo         fail unless the element with that id shows
 //! expect-absent undo  fail while the element with that id shows (or `expect-gone undo`)
 //! expect-label row:0 Lunch on Friday  fail unless that element's label has that text
+//! expect-translated   fail while an element has, or selectable text is, one of our texts in English
 //! expect-text trust-line Encrypted  fail unless a text component or `.test_text` paints that text in that element
 //! send-now            end the undo-send window of the mail waiting it out, and send it
 //! scroll all/Inbox 400  scroll what is under that element down 400 px (up when negative)
@@ -99,7 +100,7 @@ use crate::mail::{AccountState, Status};
 use crate::openpgp::{Keys, outgoing};
 use crate::photo::sender_png;
 use crate::profile::{HOME_VARIABLE, Profile};
-use crate::texts::LANGUAGES;
+use crate::texts::{LANGUAGES, english_among};
 use crate::{Body, Inbox, Mail, demo, smime, theme};
 
 /// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
@@ -252,6 +253,29 @@ fn label(window: &Window, element: &ElementSnapshot) -> String {
         .unwrap_or_default()
 }
 
+/// Our own texts that show in English: what an element is called or asks for, and selectable text,
+/// the only drawn text GPUI Kit records.
+/// What a message says, which may be any of them, is left out.
+fn english_shown(window: &Window) -> Vec<String> {
+    let in_mail = |path: &[ElementId]| {
+        path.iter()
+            .any(|part| matches!(part, ElementId::NamedInteger(name, _) if **name == *"message-body"))
+    };
+    let said = snapshots(window)
+        .into_iter()
+        .filter(|element| element.visible() && !in_mail(element.path()))
+        .flat_map(|element| {
+            [element.label(), element.description(), element.placeholder()]
+                .map(|said| said.map(str::to_owned))
+        })
+        .flatten();
+    let painted = texts(window)
+        .into_iter()
+        .filter(|text| text.visible() && !in_mail(text.path()))
+        .map(|text| text.text().to_owned());
+    english_among(said.chain(painted))
+}
+
 /// The texts painted in `element`, but for those scrolled out of view.
 fn painted(window: &Window, element: &ElementSnapshot) -> Vec<String> {
     texts(window)
@@ -316,6 +340,7 @@ enum Command {
         target: String,
         text: String,
     },
+    ExpectTranslated,
     ExpectText {
         target: String,
         text: String,
@@ -669,6 +694,7 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
                 _ => Command::ExpectText { target, text },
             }
         }
+        "expect-translated" => Command::ExpectTranslated,
         "send-now" => Command::SendNow,
         "scroll" => match argument
             .split_once(' ')
@@ -1131,7 +1157,12 @@ impl Driver {
             }
             Command::Resize(size) => {
                 self.size = size;
+                let before = self.window;
                 (self.window, self.inbox) = open(&mut self.cx, &self.mail, View::Inbox, size)?;
+                // Left open, it would go on answering what the mail reports, and ask what is asked once.
+                self.cx
+                    .update_window(before, |_, window, _| window.remove_window())
+                    .map_err(|error| error.to_string())?;
                 Ok(format!(
                     ",\"size\":\"{}x{}\"",
                     f32::from(size.width),
@@ -1392,6 +1423,10 @@ impl Driver {
                     _ => Err(format!("expect-absent: {id:?} is still shown")),
                 })
             }
+            Command::ExpectTranslated => self.on_window(|window, _| match &english_shown(window)[..] {
+                [] => Ok(String::new()),
+                english => Err(format!("expect-translated: in English: {english:?}")),
+            }),
             Command::ExpectLabel { target, text } => {
                 self.expect_said("expect-label", &target, &text, |window, element| {
                     vec![label(window, element)]
@@ -1808,15 +1843,30 @@ mod tests {
         assert!(driver.cx.update(|cx| cx.windows().is_empty()));
     }
 
-    /// A driver over a demo account, without a renderer, so it takes no screenshots.
-    fn demo_driver() -> (Driver, Option<TempDir>) {
+    /// A driver without an account or a renderer, so it takes no screenshots.
+    fn new_driver() -> (Driver, Option<TempDir>) {
         let cx = HeadlessAppContext::with_asset_source(
             gpui_kit::platform::current_platform(true).text_system(),
             Arc::new(crate::AppAssets),
         );
-        let (mut driver, scratch) = start(cx, crate::theme::window_size()).unwrap();
+        start(cx, crate::theme::window_size()).unwrap()
+    }
+
+    /// [`new_driver`] over a demo account.
+    fn demo_driver() -> (Driver, Option<TempDir>) {
+        let (mut driver, scratch) = new_driver();
         play(&mut driver, "seed 30\nwait-idle");
         (driver, scratch)
+    }
+
+    /// Plays `flow` but for its screenshots and its demo account.
+    fn play_flow(driver: &mut Driver, flow: &str) {
+        let steps = flow
+            .lines()
+            .filter(|line| !line.starts_with("screenshot") && !line.starts_with("seed"));
+        for line in steps {
+            play(driver, line);
+        }
     }
 
     fn play(driver: &mut Driver, script: &str) {
@@ -1841,6 +1891,75 @@ mod tests {
              click settings/Appearance\nwait 500\nexpect-label settings-title [Åppééååŕååñçéé]\n\
              language en\nwait 500\nexpect-label settings-title Appearance",
         );
+    }
+
+    #[test]
+    fn no_screen_shows_english_in_the_test_language() {
+        let (mut driver, _scratch) = demo_driver();
+        let [english] = play_refused(&mut driver, ["expect-translated"]);
+        assert!(english.contains("\"Settings\""), "{english}");
+        play_flow(
+            &mut driver,
+            include_str!("../../../scripts/ui/language-narrow.txt"),
+        );
+    }
+
+    #[test]
+    fn the_first_launch_shows_no_english_in_the_test_language() {
+        let (mut driver, _scratch) = new_driver();
+        play_flow(
+            &mut driver,
+            include_str!("../../../scripts/ui/language-onboarding.txt"),
+        );
+    }
+
+    /// Whether the reader's toolbar shows labels, and all of it is in the window but for the edge of `⋯`.
+    fn toolbar_labels(driver: &mut Driver) -> (bool, bool) {
+        let read = driver.on_window(|window, _| {
+            let options = window.find("message-options").bounds();
+            Ok((
+                window.find("read").bounds().size.width
+                    > theme::control_height().to_pixels(window.rem_size()),
+                options.center().x + options.size.width / 4. <= window.viewport_size().width,
+            ))
+        });
+        read.unwrap()
+    }
+
+    #[test]
+    fn the_toolbars_labels_show_wherever_their_words_fit() {
+        let (mut driver, _scratch) = demo_driver();
+        play(
+            &mut driver,
+            "seed 1\nresize 1280x800\nkey b\nwait 300\ntype tomorrow\nkey enter\nwait 500\nkey #\nwait 500\n\
+             click local/Snoozed\nwait-idle\nkey enter\nwait-idle\nwait 3000\nexpect-label read Mark unread",
+        );
+        assert_eq!(toolbar_labels(&mut driver), (true, true), "Snoozed");
+        play(
+            &mut driver,
+            "click demo1@example.org/Trash\nwait-idle\nkey enter\nwait-idle\nexpect-label delete Delete forever",
+        );
+        assert!(toolbar_labels(&mut driver).0, "Trash");
+        play(&mut driver, "language en-XA\nwait-idle");
+        assert_eq!(toolbar_labels(&mut driver), (false, true), "a longer language");
+        for (width, labelled) in [(1600, true), (900, false)] {
+            play(
+                &mut driver,
+                &format!("resize {width}x800\nclick all/Inbox\nwait-idle\nkey enter\nwait-idle"),
+            );
+            assert_eq!(toolbar_labels(&mut driver), (labelled, true), "{width}");
+        }
+        play(&mut driver, "language en\nresize 808x800\nwait-idle");
+        for place in ["all/Inbox", "local/Snoozed"] {
+            play(
+                &mut driver,
+                &format!(
+                    "click {place}\nwait-idle\nkey enter\nwait-idle\nwait 3000\nexpect-label read Mark unread"
+                ),
+            );
+            assert_eq!(toolbar_labels(&mut driver), (true, true), "{place}");
+            play(&mut driver, "click back\nwait-idle");
+        }
     }
 
     #[test]
