@@ -329,13 +329,15 @@ async fn a_refused_password_is_not_sent_again_until_the_user_says_so(cx: &mut Te
             .set_contacts_server(account.id, Some(&format!("{}/book/", server.base())))
             .unwrap();
         mail.sync_contacts(cx);
+        // An edit while the first sync runs.
+        mail.save_contact(None, &contact("Bea", &[]), cx).unwrap();
         account.id
     });
     wait_for(&demo, cx, |demo, cx| !syncing(demo, account, cx));
     let failed = cx.update(|cx| demo.mail.read(cx).contacts_sync().failed(account).cloned());
     assert_eq!(failed, Some(mail_service::contacts::Error::SignIn));
     let asked = server.requested().len();
-    assert!(asked > 0);
+    assert_eq!(asked, 1);
 
     demo.mail.update(cx, |mail, cx| {
         mail.sync_contacts(cx);

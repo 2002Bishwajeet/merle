@@ -2860,7 +2860,10 @@ impl Mail {
                 self.accounts[index].account = account;
                 self.accounts[index].worker = None;
                 self.fetches.retain(|_, fetch| !matches!(fetch, Fetch::Pending));
-                if !self.syncs_contacts().contains(&id) {
+                if self.syncs_contacts().contains(&id) {
+                    self.contacts_password_given(id);
+                    self.sync_contacts_of(id, cx);
+                } else {
                     self.contacts_sync_ended(id, cx);
                 }
                 index
@@ -5084,6 +5087,50 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("the contacts sync never ended");
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_password_starts_the_contacts_sync_that_the_one_before_stopped(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let account = silent_account(&server);
+        let id = account.id;
+        for while_running in [false, true] {
+            let (_directory, mail) = open(cx);
+            let mut refused = false;
+            let contacts =
+                fixture::HttpServer::answering(move |_| match std::mem::replace(&mut refused, true) {
+                    false => (401, Vec::new()),
+                    true => (207, CONTACTS.into()),
+                });
+            let book = format!("{}/book/", contacts.base());
+            mail.update(cx, |mail, cx| {
+                mail.profile
+                    .passwords
+                    .set(&account.host, "ada", "secret")
+                    .unwrap();
+                mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+                mail.store.set_contacts_server(id, Some(&book)).unwrap();
+                mail.sync_contacts(cx);
+            });
+            if !while_running {
+                contacts_synced(&mail, id, cx);
+                let failed = cx.update(|cx| mail.read(cx).contacts_sync().failed(id).cloned());
+                assert_eq!(failed, Some(mail_service::contacts::Error::SignIn));
+            }
+            mail.update(cx, |mail, cx| {
+                mail.save_account(account.clone(), "secret".into(), cx).unwrap();
+                assert!(mail.contacts_sync().running(id), "while running: {while_running}");
+            });
+            contacts_synced(&mail, id, cx);
+            mail.update(cx, |mail, _| {
+                let sync = mail.contacts_sync();
+                assert_eq!(sync.failed(id), None, "while running: {while_running}");
+                assert!(sync.synced_at(id).is_some(), "while running: {while_running}");
+                mail.runtime = None;
+            });
+        }
+        drop(server);
     }
 
     #[gpui_kit::test]

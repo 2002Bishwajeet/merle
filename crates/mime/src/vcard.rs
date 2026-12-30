@@ -5,6 +5,8 @@
 //!
 //! Adapted from Overlook's `crates/overlook-provider/src/caldav/vcard.rs` (MIT), see THIRD_PARTY_NOTICES.md.
 
+use std::borrow::Cow;
+
 use engine::{BookContact, one_line};
 
 use crate::invitation::{Property, escaped, folded, unescaped};
@@ -109,6 +111,7 @@ struct Card {
 }
 
 /// One property: as it is in the card, line ends and folds included, and unfolded.
+#[derive(Clone)]
 struct Line {
     written: String,
     unfolded: String,
@@ -145,6 +148,14 @@ impl Line {
         unescaped(self.property().value)
     }
 
+    fn address(&self) -> String {
+        one_line(without_scheme(&self.value(), "mailto:"))
+    }
+
+    fn is_email(&self, address: &str) -> bool {
+        self.is("EMAIL") && self.address().eq_ignore_ascii_case(address)
+    }
+
     fn phone_number(&self) -> String {
         one_line(without_scheme(&self.value(), "tel:"))
     }
@@ -161,6 +172,27 @@ impl Line {
         };
         let params: Vec<&str> = had.each_param().filter(|param| !says_kind(param)).collect();
         *self = Self::new(format!("{}{}:{text}", had.name, params.join(";")));
+    }
+
+    /// The parameter that says how preferred it is.
+    fn preference(&self) -> Option<String> {
+        let property = self.property();
+        match property.param("PREF").and_then(|pref| pref.parse::<u32>().ok()) {
+            Some(preference) => Some(format!("PREF={preference}")),
+            None => property
+                .each_param()
+                .any(says_preferred)
+                .then(|| "TYPE=pref".to_owned()),
+        }
+    }
+
+    fn set_preference(&mut self, preference: Option<String>) {
+        let Some(had) = Property::read(&self.unfolded).filter(|_| self.preference() != preference) else {
+            return;
+        };
+        let mut params: Vec<_> = had.each_param().filter_map(without_preference).collect();
+        params.extend(preference.map(Cow::from));
+        *self = Self::new(format!("{}{}:{}", had.name, params.join(";"), had.value));
     }
 }
 
@@ -196,15 +228,6 @@ impl Card {
 
     /// What Merle shows of it.
     fn contact(&self) -> BookContact {
-        let mut emails: Vec<_> = self.all("EMAIL").collect();
-        emails.sort_by_key(|email| preference(email));
-        let mut addresses: Vec<String> = Vec::new();
-        for email in emails {
-            let address = one_line(without_scheme(&email.value(), "mailto:"));
-            if !address.is_empty() && !addresses.iter().any(|had| had.eq_ignore_ascii_case(&address)) {
-                addresses.push(address);
-            }
-        }
         let mut contact = BookContact {
             name: self
                 .text("FN")
@@ -216,7 +239,7 @@ impl Card {
                     Some(one_line(&format!("{} {}", part(1), part(0))))
                 })
                 .unwrap_or_default(),
-            emails: addresses,
+            emails: self.emails(),
             phone: self.phone().map_or_default(Line::phone_number),
             organisation: self
                 .all("ORG")
@@ -231,6 +254,19 @@ impl Card {
             contact.name = name;
         }
         contact
+    }
+
+    /// Its addresses, the preferred one first, each once.
+    fn emails(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.all("EMAIL").collect();
+        lines.sort_by_key(|line| preference(line));
+        let mut emails: Vec<String> = Vec::new();
+        for email in lines.into_iter().map(Line::address) {
+            if !email.is_empty() && !has(&emails, &email) {
+                emails.push(email);
+            }
+        }
+        emails
     }
 
     fn all<'c>(&'c self, name: &'c str) -> impl Iterator<Item = &'c Line> {
@@ -311,7 +347,9 @@ impl Card {
 
     /// An address changed to another keeps its line, with its kind and preference.
     fn change_emails(&mut self, before: &[String], after: &[String]) {
-        let has = |list: &[String], email: &str| list.iter().any(|had| had.eq_ignore_ascii_case(email));
+        if before == after {
+            return;
+        }
         let mut gone = before.iter().filter(|email| !has(after, email));
         for email in after.iter().filter(|email| !has(before, email)) {
             let had = gone.next().and_then(|gone| self.email(gone));
@@ -335,12 +373,49 @@ impl Card {
                 self.lines.remove(at);
             }
         }
+        // One written in other letters.
+        for email in after
+            .iter()
+            .filter(|email| has(before, email) && !before.contains(email))
+        {
+            for line in self.lines.iter_mut().filter(|line| line.is_email(email)) {
+                line.set_text(&text_value(email));
+            }
+        }
+        self.order_emails(after);
+    }
+
+    /// Puts the addresses of `wanted` in its order. Any other stays where it is, and so do the preferences: the
+    /// address that comes first takes over that of the one it replaces.
+    fn order_emails(&mut self, wanted: &[String]) {
+        let had = self.emails();
+        let mut next = wanted.iter().filter(|email| has(&had, email));
+        let order: Vec<&String> = had
+            .iter()
+            .map(|email| match has(wanted, email) {
+                true => next.next().unwrap_or(email),
+                false => email,
+            })
+            .collect();
+        if had.iter().eq(order.iter().copied()) {
+            return;
+        }
+        let mut lines: Vec<Line> = self.all("EMAIL").cloned().collect();
+        lines.sort_by_key(preference);
+        let preferences: Vec<_> = lines.iter().map(Line::preference).collect();
+        lines.sort_by_cached_key(|line| {
+            let place = order.iter().position(|email| line.is_email(email));
+            place.unwrap_or(order.len())
+        });
+        let places = self.lines.iter_mut().filter(|line| line.is("EMAIL"));
+        for ((place, preference), mut line) in places.zip(preferences).zip(lines) {
+            line.set_preference(preference);
+            *place = line;
+        }
     }
 
     fn email(&self, email: &str) -> Option<usize> {
-        self.position(|line| {
-            line.is("EMAIL") && one_line(without_scheme(&line.value(), "mailto:")).eq_ignore_ascii_case(email)
-        })
+        self.position(|line| line.is_email(email))
     }
 }
 
@@ -350,11 +425,40 @@ fn preference(line: &Line) -> u32 {
     if let Some(preference) = property.param("PREF").and_then(|pref| pref.parse().ok()) {
         return preference;
     }
-    let mut words = property.params.split([';', ',', '=', '"']);
-    match words.any(|word| word.eq_ignore_ascii_case("pref")) {
+    match property.each_param().any(says_preferred) {
         true => 1,
         false => 101,
     }
+}
+
+/// A parameter's name and value. One without a name is a type, as version 2.1 writes them.
+fn named(param: &str) -> (&str, &str) {
+    param.split_once('=').unwrap_or(("TYPE", param))
+}
+
+fn is_pref(word: &str) -> bool {
+    word.trim_matches('"').eq_ignore_ascii_case("pref")
+}
+
+fn says_preferred(param: &str) -> bool {
+    let (name, value) = named(param);
+    is_pref(name) || name.eq_ignore_ascii_case("TYPE") && value.split(',').any(is_pref)
+}
+
+/// What `param` says besides a preference.
+fn without_preference(param: &str) -> Option<Cow<'_, str>> {
+    if !says_preferred(param) {
+        return Some(param.into());
+    }
+    let (name, value) = named(param);
+    let types = value.split(',').filter(|word| !is_pref(word));
+    let types: Vec<_> = types.map(|word| word.trim_matches('"')).collect();
+    let quote = if value.contains('"') { "\"" } else { "" };
+    (!is_pref(name) && !types.is_empty()).then(|| format!("{name}={quote}{}{quote}", types.join(",")).into())
+}
+
+fn has(emails: &[String], email: &str) -> bool {
+    emails.iter().any(|had| had.eq_ignore_ascii_case(email))
 }
 
 /// The parts of a structured value, each still escaped.
@@ -564,6 +668,81 @@ mod tests {
             read(&edited(&twice, &before, &after)),
             Some(after),
             "it had it twice"
+        );
+    }
+
+    #[test]
+    fn addresses_come_in_the_order_they_are_put_in() {
+        let change = |card: &str, after: &[&str]| {
+            let before = read(card).unwrap();
+            let after = BookContact {
+                emails: after.iter().map(ToString::to_string).collect(),
+                ..before.clone()
+            };
+            let edited = edited(card, &before, &after);
+            assert_eq!(read(&edited), Some(after), "{edited}");
+            edited
+        };
+        let (work, home, new) = (
+            "maya@northstar.example",
+            "maya.chen@home.example",
+            "m@new.example",
+        );
+        let swapped = change(FASTMAIL, &[home, work]);
+        let expected = "EMAIL;TYPE=INTERNET;TYPE=HOME;TYPE=pref:maya.chen@home.example\r\n\
+            item1.X-ABLabel:Work\r\nitem1.EMAIL;TYPE=INTERNET:maya@northstar.example\r\n";
+        assert!(swapped.contains(expected), "{swapped}");
+        change(FASTMAIL, &[new, work, home]);
+        change(FASTMAIL, &[home, new]);
+        change(FASTMAIL, &["Maya@Northstar.example", home]);
+        change(FASTMAIL, &[home, "MAYA@northstar.example"]);
+
+        let (work, home) = ("emile@work.example", "emile@home.example");
+        let swapped = change(VERSION_4, &[home, work]);
+        assert!(
+            swapped.contains("EMAIL;PREF=1:emile@home.example")
+                && swapped.contains("EMAIL;PREF=2:emile@work"),
+            "{swapped}"
+        );
+        change(VERSION_4, &[new, work, home]);
+
+        for (preferred, left) in [
+            ("PREF;HOME", "HOME"),
+            ("TYPE=home,pref", "TYPE=home"),
+            ("TYPE=\"pref,home,x\"", "TYPE=\"home,x\""),
+            ("TYPE=home;PREF=x", "TYPE=home"),
+        ] {
+            let card = VERSION_4.replace("PREF=1:emile", &format!("{preferred}:emile"));
+            let card = card.replace("EMAIL;PREF=2:", "EMAIL:");
+            let swapped = change(&card, &[home, work]);
+            assert!(
+                swapped.contains(&format!("EMAIL;{left}:{work}"))
+                    && swapped.contains("EMAIL;TYPE=pref:emile@home"),
+                "{swapped}"
+            );
+        }
+        let plain = VERSION_4
+            .replace(";PREF=2", "")
+            .replace(";PREF=1:emile", ":emile");
+        assert!(
+            !change(&plain, &[work, home]).contains("EMAIL;"),
+            "nothing to say"
+        );
+    }
+
+    #[test]
+    fn an_edit_of_the_addresses_keeps_one_the_card_got_since() {
+        let newer = FASTMAIL.replace("TEL;TYPE=CELL", "EMAIL:since@x.example\r\nTEL;TYPE=CELL");
+        let mut after = maya();
+        after.emails.reverse();
+        let emails = read(&edited(&newer, &maya(), &after)).unwrap().emails;
+        assert_eq!(
+            emails,
+            [
+                "maya.chen@home.example",
+                "maya@northstar.example",
+                "since@x.example"
+            ]
         );
     }
 

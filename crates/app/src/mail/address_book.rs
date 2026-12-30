@@ -23,6 +23,8 @@ pub(crate) struct ContactsSync {
     running: HashSet<AccountId>,
     /// Those with an edit made since their sync began.
     again: HashSet<AccountId>,
+    /// Those the user gave a password since their sync began, which may have had the one of before.
+    given_password: HashSet<AccountId>,
     failed: HashMap<AccountId, Error>,
     synced_at: HashMap<AccountId, SystemTime>,
     next: Option<Task<()>>,
@@ -184,6 +186,7 @@ impl Mail {
             let synced = syncing.await;
             this.update(cx, |mail, cx| {
                 mail.contacts.running.remove(&account);
+                let given_password = mail.contacts.given_password.remove(&account);
                 match synced {
                     // It ended while this one ran, which then says nothing about it.
                     _ if !mail.syncs_contacts().contains(&account) => mail.contacts_sync_ended(account, cx),
@@ -191,6 +194,7 @@ impl Mail {
                         mail.contacts.failed.remove(&account);
                         mail.contacts.synced_at.insert(account, SystemTime::now());
                     }
+                    Err(Error::SignIn) if given_password => {}
                     Err(error) => {
                         log::warn!("the contacts of an account didn't sync: {error}");
                         mail.contacts.failed.insert(account, error);
@@ -198,13 +202,22 @@ impl Mail {
                 }
                 cx.emit(MailEvent::Contacts);
                 cx.notify();
-                if mail.contacts.again.remove(&account) {
+                let again = mail.contacts.again.remove(&account);
+                if again && mail.contacts.failed(account) != Some(&Error::SignIn) {
                     mail.sync_contacts_of(account, cx);
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Its server may be asked again: the user gave a password for `account`.
+    pub(super) fn contacts_password_given(&mut self, account: AccountId) {
+        self.contacts.failed.remove(&account);
+        if self.contacts.running(account) {
+            self.contacts.given_password.insert(account);
+        }
     }
 
     /// `account`, and its password, which is read off the UI thread. `None` for one signed in with OAuth, whose
@@ -253,7 +266,7 @@ impl Mail {
                     return Err(Error::SignIn);
                 }
                 mail.store.set_contacts_server(account, Some(&book))?;
-                mail.contacts.failed.remove(&account);
+                mail.contacts_password_given(account);
                 mail.sync_contacts(cx);
                 Ok(())
             })

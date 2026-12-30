@@ -149,6 +149,8 @@ const CARD: &[&str] = &[
     "N:a\\;b;c\r\n",
     "item1.EMAIL;TYPE=\"x:pref\";PREF=1:mailto:a@example.com\r\n",
     "EMAIL:\r\n",
+    "EMAIL;TYPE=HOME,pref:b@example.com\r\n",
+    "EMAIL:B@example.com\r\n",
     "TEL;PREF=999999999999:tel:1\r\n",
     "ORG:\\\r\n",
     "NOTE:a\\n\n",
@@ -170,11 +172,14 @@ fn card() -> impl Strategy<Value = String> {
 
 fn contact() -> impl Strategy<Value = BookContact> {
     let line = || single_spaced("[A-Za-zé0-9 .,;:\\\\\"-]{0,30}");
-    let emails = prop::collection::btree_set("[a-z]{1,8}@[a-z]{1,8}\\.example", 0..4);
+    let email = "[ab]@example\\.com|[a-z]{1,8}@[a-z]{1,8}\\.example";
+    let emails = prop::collection::btree_set(email, 0..4)
+        .prop_map(Vec::from_iter)
+        .prop_shuffle();
     (line(), emails, "[+0-9]{0,12}", line(), "[A-Za-zé ,;\\\\\n]{0,90}").prop_map(
         |(name, emails, phone, organisation, notes)| BookContact {
             name,
-            emails: emails.into_iter().collect(),
+            emails,
             phone,
             organisation,
             notes: notes.trim().to_owned(),

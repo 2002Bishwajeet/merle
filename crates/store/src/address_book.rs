@@ -579,10 +579,10 @@ fn add(tx: &Transaction, card: &str, contact: &BookContact) -> Result<ContactId>
 /// `contact`, and what only `other` has. For two of one person of which neither is known to be the newer.
 fn with_the_rest_of(contact: BookContact, other: &BookContact) -> BookContact {
     let or = |own: String, other: &String| if own.is_empty() { other.clone() } else { own };
-    let mut emails = contact.emails;
-    for email in &other.emails {
-        if !emails.iter().any(|had| had.eq_ignore_ascii_case(email)) {
-            emails.push(email.clone());
+    let mut emails = other.emails.clone();
+    for email in contact.emails {
+        if !emails.iter().any(|had| had.eq_ignore_ascii_case(&email)) {
+            emails.push(email);
         }
     }
     BookContact {
