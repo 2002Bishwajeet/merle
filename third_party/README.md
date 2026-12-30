@@ -15,6 +15,18 @@ Why: the published crate starts Vulkan and OpenGL together and draws with one. S
 - `src/gpui_wgpu.rs`: the new modules. `// guard:` comments mark published lint exceptions for our gate.
 - `Cargo.toml`: test targets for `adapter_choice.rs` and `shared_context.rs`. The crate's own unit tests are off: they need fonts it doesn't ship.
 
+**Start only the driver of the card the display draws on** (#915).
+
+Why: the Vulkan loader loads every installed driver, and they stay for as long as a window is open. On a computer with an AMD and an NVIDIA card that was 71 MB for a card Merle doesn't draw with. The display server names its card, so we hand that card's driver to the loader ourselves (`VK_LUNARG_direct_driver_loading`), which then looks for no other. When that driver can't draw to the window, the attempts above follow with every driver. An older loader, a computer whose driver files we don't find and one whose card we don't know go straight to those. So does a user who set one of the variables that choose a driver or a card (`USER_CHOICES`).
+
+No environment variable is set: the card is only known once other threads run, and programs Merle starts would inherit it.
+
+- `src/card_driver.rs` (new): finds the installed drivers where the loader does, makes an instance with one of them, and the tests.
+- `src/adapter_choice.rs`: which drivers belong to the card, and an attempt for each before the others.
+- `src/wgpu_context.rs`: `for_window` makes the attempts.
+- `src/wgpu_renderer.rs`: `create_surface` passes the display handle, which an instance made this way doesn't have.
+- `Cargo.toml`: `ash`, `libloading` and `serde_json`, which the app already has, and a test target for `card_driver.rs`.
+
 **Give the memory of large textures back** (#717).
 
 Why: textures share blocks of memory, and the published crate's setting lets those grow to 64 MB. A block stays until the last texture in it goes, so the prints of the first launch left 12 MB behind for as long as Merle ran. With blocks of 4 MB, the smallest wgpu takes, a larger texture gets memory of its own, which goes back to the system with it.
