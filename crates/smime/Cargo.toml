@@ -41,6 +41,7 @@ schannel = "0.1"
 [dev-dependencies]
 engine = { path = "../engine" }
 mail-smime = { path = ".", features = ["testing"] }
+proptest.workspace = true
 tempfile = "3"
 
 [lints]

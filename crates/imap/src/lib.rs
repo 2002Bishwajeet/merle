@@ -94,7 +94,6 @@ struct Connection<S> {
     fragmentizer: Fragmentizer,
     tags: TagGenerator,
     updates: Updates,
-    fetching: bool,
 }
 
 impl Session {
@@ -224,7 +223,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
             fragmentizer: Fragmentizer::new(MAX_RESPONSE),
             tags: TagGenerator::new(),
             updates: Updates::new(),
-            fetching: false,
         };
         let greeting = conn.greeting().await.map_err(error)?;
         Ok(Self {
@@ -345,10 +343,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Session<S> {
     ) -> Result<(Vec<Vec1<MessageDataItem<'static>>>, Vec<ImapFetchPartial>)> {
         let opts = ImapMessageFetchOptions { uid: true, modifiers };
         let items = MacroOrMessageDataItemNames::MessageDataItemNames(items);
-        self.conn.fetching = true;
-        let out = self.conn.fetch(set, items, opts).await;
-        self.conn.fetching = false;
-        let out = out.map_err(fetch_error)?;
+        self.conn.updates.begin_fetch();
+        let out = self.conn.fetch(set, items, opts).await.map_err(fetch_error)?;
         if !out.skipped.is_empty() {
             return Err(Error::Protocol(undecoded(out.skipped.len(), &out.partial)));
         }
@@ -844,7 +840,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> Connection<S> {
                     if n == 0 {
                         return Err(io::ErrorKind::UnexpectedEof.into());
                     }
-                    self.updates.observe(&buf[..n], self.fetching);
+                    self.updates.observe(&buf[..n]);
                     arg = Some(&buf[..n]);
                 }
                 ImapIdleYield::Event(event) => {
@@ -1411,6 +1407,18 @@ mod tests {
         let error = session.select("INBOX").await.unwrap_err();
         assert!(matches!(error, Error::Network(_)), "{error:?}");
         assert_eq!(started.elapsed(), ANSWER);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_reports_a_flag_change_that_came_with_the_end_of_a_fetch() {
+        let fetch = "* 5 FETCH (UID 5 FLAGS (\\Seen))\r\nTAG OK done\r\n* 4 FETCH (FLAGS (\\Seen))\r\n";
+        let idle = ["+ idling\r\n", "TAG OK idle done\r\n"];
+        let mut session = scripted(&[SELECTED, fetch, idle[0], idle[1]]).await;
+        session.select("INBOX").await.unwrap();
+        assert_eq!(session.fetch_flags(range(5, 5)).await.unwrap().len(), 1);
+
+        let event = session.idle(Duration::from_secs(60), pending()).await.unwrap();
+        assert_eq!(event, IdleEvent::Changed);
     }
 
     #[tokio::test(start_paused = true)]
