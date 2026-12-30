@@ -436,7 +436,9 @@ pub(super) fn come_back(url: &str, answer: &str) -> String {
     let redirect = query(url)["redirect_uri"].as_str().unwrap().to_owned();
     let host = redirect.strip_prefix("http://").unwrap().trim_end_matches('/');
     let mut merle = TcpStream::connect(host).unwrap();
-    write!(merle, "GET /?{answer} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    // In one write, as browsers do: Merle answers and closes after its first read.
+    let request = format!("GET /?{answer} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    merle.write_all(request.as_bytes()).unwrap();
     let mut shown = String::new();
     BufReader::new(merle).read_line(&mut shown).unwrap();
     shown.trim_end().to_owned()
