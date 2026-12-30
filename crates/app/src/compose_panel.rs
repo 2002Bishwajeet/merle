@@ -1356,7 +1356,6 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
-        // Nothing off the UI thread has run yet.
         assert_eq!(opened.front(cx), None, "not read yet");
         let strip = cx.update(|cx| opened.inbox.read(cx).folded(cx));
         assert!(
