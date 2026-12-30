@@ -459,7 +459,7 @@ async fn esc_and_done_go_back_to_the_message_that_was_open(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-async fn an_open_compose_panel_stays_under_the_editor(cx: &mut TestAppContext) {
+async fn an_open_compose_panel_stays_while_the_tabs_are_edited(cx: &mut TestAppContext) {
     let demo = sorted_demo(cx, 1).await;
     demo.press(cx, "c");
     let writing = cx.update(|cx| demo.inbox.read(cx).compose().map(Entity::entity_id));

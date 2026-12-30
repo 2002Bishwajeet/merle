@@ -1380,7 +1380,7 @@ impl Reader {
         }
     }
 
-    fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         match &self.plain_text {
             Some(plain_text) => plain_text.list.scroll_to(ListOffset::default()),
             None => self

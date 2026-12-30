@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime};
 
 use app::{BodyView, Inbox, Mail, MailEvent, Profile, Reader};
 use engine::{
-    AccountId, Address, Density, Envelope, FlagUpdate, Flags, Identity, MailKey, MailboxId, MailboxRole,
-    MessageId, MessageSummary, Query, Uid,
+    AccountId, Address, Answer, Density, Envelope, FlagUpdate, Flags, Identity, MailKey, MailboxId,
+    MailboxRole, MessageId, MessageSummary, Query, Uid,
 };
 use gpui_kit::base::test_support::texts;
 use gpui_kit::component::kbd::Kbd;
@@ -745,31 +745,54 @@ async fn enter_on_a_draft_opens_it_for_writing(cx: &mut TestAppContext) {
     );
 }
 
+/// Clicks the Inbox's row at `index`, whose message the reader does not show yet; whether it does
+/// then.
+fn open_row(cx: &mut TestAppContext, opened: &Opened, index: usize) -> bool {
+    let inbox_id = mailbox(cx, &opened.inbox, MailboxRole::Inbox);
+    let row = rows(cx, &opened.inbox, inbox_id)[index].message;
+    assert_ne!(shown_message(cx, &opened.inbox), Some(row));
+    cx.update_window(opened.window, |_, window, cx| {
+        window.click(("message", row.0), cx);
+    })
+    .unwrap();
+    settle(cx, opened.window);
+    shown_message(cx, &opened.inbox) == Some(row)
+}
+
 #[gpui_kit::test]
-async fn opening_a_message_while_writing_another_shows_it_and_keeps_the_draft(cx: &mut TestAppContext) {
-    let Opened { window, inbox, .. } = &composing(cx).await;
-    type_text(cx, *window, "grace@example.org");
-    let inbox_id = mailbox(cx, inbox, MailboxRole::Inbox);
-    let row = rows(cx, inbox, inbox_id)[1].message;
-    cx.update_window(*window, |_, window, cx| window.click(("message", row.0), cx))
-        .unwrap();
-    settle(cx, *window);
-    let (writing, shown, kept) = cx.update(|cx| {
-        let inbox = inbox.read(cx);
-        let account = inbox.mail().read(cx).accounts()[0].account.id;
+async fn opening_a_message_keeps_the_new_one_beside_it_and_closes_an_answer(cx: &mut TestAppContext) {
+    let opened = &open_inbox(cx).await;
+    // The panel lies over every row but the first.
+    for key in ["j", "c"] {
+        press(cx, opened.window, key);
+        settle(cx, opened.window);
+    }
+    type_text(cx, opened.window, "grace@example.org");
+    let shown = open_row(cx, opened, 0);
+    let to = cx.update(|cx| {
+        let compose = opened.inbox.read(cx).compose()?;
+        Some(compose.read(cx).draft(cx).to[0].email.clone())
+    });
+    assert_eq!((shown, to.as_deref()), (true, Some("grace@example.org")));
+
+    let answered = shown_message(cx, &opened.inbox).unwrap();
+    press(cx, opened.window, "r");
+    settle(cx, opened.window);
+    type_text(cx, opened.window, "Thanks, Ada.");
+    let shown = open_row(cx, opened, 1);
+    let (writing, new, answer) = cx.update(|cx| {
+        let inbox = opened.inbox.read(cx);
+        let mail = inbox.mail().read(cx);
+        let kept = |answers| mail.draft_for(mail.accounts()[0].account.id, answers);
         (
             inbox.compose().is_some(),
-            inbox.reader().read(cx).shown().map(|(_, message)| message),
-            inbox
-                .mail()
-                .read(cx)
-                .draft_for(account, None)
-                .map(|draft| draft.to[0].email.clone()),
+            kept(None).map(|draft| draft.to[0].email.clone()),
+            kept(Some((answered, Answer::Reply))).map(|draft| draft.text.trim().to_owned()),
         )
     });
     assert_eq!(
-        (writing, shown, kept.as_deref()),
-        (false, Some(row), Some("grace@example.org"))
+        (writing, shown, new.as_deref(), answer.as_deref()),
+        (false, true, Some("grace@example.org"), Some("Thanks, Ada."))
     );
 }
 

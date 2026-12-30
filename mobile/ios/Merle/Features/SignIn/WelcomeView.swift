@@ -28,11 +28,14 @@ struct WelcomeView: View {
         .background {
             Color.frame
                 .overlay(alignment: .bottom) {
-                    Image(.welcome).resizable().scaledToFill().opacity(textSize.isAccessibilitySize ? 0.25 : 1)
+                    Image(.welcome)
+                        .resizable()
+                        .scaledToFill()
+                        .opacity(textSize.isAccessibilitySize ? 0.25 : 1)
+                        .accessibilityHidden(true)
                 }
                 .clipped()
                 .ignoresSafeArea()
-                .accessibilityHidden(true)
         }
     }
 }

@@ -1,19 +1,29 @@
-# Compose (#20, #262) on a demo account, which never syncs. A new message: the fields open, Cc
-# taken from its text toggle and a contact from the suggestions popover over the fields. Then a
-# reply to the newest newsletter, which stays in view above the draft with the headers summed up
-# in one line: the reply written, a file dropped in, closed with the draft kept and reopened with
-# r. Last a new message that mentions an attachment it lacks and has no subject, and the questions
-# asked before sending. Light and dark at each step, at 1280x800, then a new
-# message at 900x700.
+# Compose (#20, #262) on a demo account, which never syncs. A new message, in its panel beside the
+# message read (#683) and in Large: the fields open, Cc taken from its text toggle and a contact
+# from the suggestions popover over the fields. Then a reply to the newest newsletter, which stays
+# in view above the draft with the headers summed up in one line: the reply written, a file dropped
+# in, closed with the draft kept and reopened with r. Last a new message that mentions an attachment
+# it lacks and has no subject, and the questions asked before sending. Light and dark at each step,
+# at 1280x800, then a new message at 900x700, in its panel and in Large.
 seed 30
 wait-idle
 appearance light
 key c
 wait-idle
-expect compose
+expect compose-panel
+expect message-body
 screenshot compose-01-new-light.png
 appearance dark
 screenshot compose-01-new-dark.png
+click compose-large
+wait-idle
+screenshot compose-14-large-dark.png
+appearance light
+screenshot compose-14-large-light.png
+key escape
+wait-idle
+expect compose-panel
+appearance dark
 click compose-show-cc
 type ada
 expect compose-cc-suggestions
@@ -84,12 +94,19 @@ wait-idle
 screenshot compose-11-900x700-light.png
 appearance dark
 screenshot compose-11-900x700-dark.png
-# The narrowest the pane gets, about 560 px: the bar with its word and the saved time (#682). The
-# resize closes the pane over the list, so it is opened again there.
+click compose-large
+wait-idle
+screenshot compose-15-large-900x700-dark.png
+appearance light
+screenshot compose-15-large-900x700-light.png
+key escape
+# The narrowest the panel gets, about 560 px: the bar with its word and the saved time (#682). The
+# driver's resize opens a new window, so the panel is opened again there.
 resize 626x700
 wait-idle
 key c
 wait-idle
+expect compose-panel
 type grace
 key enter
 wait 3500

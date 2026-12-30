@@ -1,17 +1,18 @@
 //! Settings › Inbox: the tabs over the Inbox, whose photos show, whether pictures load, how junk is told from good
 //! mail, and what waits before it is downloaded.
 
-use engine::{Categories, Category, DEFAULT_MAX_BODY, LEARN_FROM, SenderPhotos};
+use engine::{Categories, Category, DEFAULT_MAX_BODY, LEARN_FROM};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Div, IntoElement, ParentElement as _, Rems, SharedString, Styled as _, div,
 };
 
 use super::SettingsScreen;
-use super::controls::{Choice, Group, Row, radios, reveal, rows};
+use super::controls::{Group, Row, radios, reveal, rows};
 use super::photo_sample::PhotoSample;
 use crate::components::muted_line;
 use crate::mail::AccountState;
+use crate::photo_question::{PHOTO_CHOICES, photo_choices};
 use crate::theme;
 
 const MIB: u64 = 1024 * 1024;
@@ -30,31 +31,13 @@ impl SettingsScreen {
     /// Gravatar learns.
     fn photos(&self, cx: &Context<Self>) -> Group {
         const ID: &str = "sender-photos";
-        const CHOICES: [SenderPhotos; 3] = [
-            SenderPhotos::KeysOnly,
-            SenderPhotos::WrittenTo,
-            SenderPhotos::Everyone,
-        ];
         let space = cx.theme().spacing_tokens();
         let current = self.mail.read(cx).settings().sender_photos;
-        let choices = CHOICES.map(|choice| {
-            let (name, line) = match choice {
-                SenderPhotos::KeysOnly => (text!("sender_photos.keys"), text!("sender_photos.keys_line")),
-                SenderPhotos::WrittenTo => (
-                    text!("sender_photos.written_to"),
-                    text!("sender_photos.written_to_line"),
-                ),
-                SenderPhotos::Everyone => (
-                    text!("sender_photos.everyone"),
-                    text!("sender_photos.everyone_line"),
-                ),
-            };
-            Choice::new(format!("{ID}-{}", choice.key()), name, line)
-        });
-        let chosen = CHOICES.iter().position(|&choice| choice == current);
+        let choices = photo_choices(ID);
+        let chosen = PHOTO_CHOICES.iter().position(|&choice| choice == current);
         let choose = self.choose(
             ID,
-            CHOICES.to_vec(),
+            PHOTO_CHOICES.to_vec(),
             |settings, choice| settings.sender_photos = choice,
             cx,
         );

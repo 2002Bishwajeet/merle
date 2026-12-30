@@ -19,9 +19,8 @@ struct SignInCard<Content: View>: View {
                 if let picture {
                     Color.clear
                         .frame(height: pictureHeight)
-                        .overlay { Image(picture).resizable().scaledToFill() }
+                        .overlay { Image(picture).resizable().scaledToFill().accessibilityHidden(true) }
                         .clipped()
-                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).font(.title.weight(.semibold)).accessibilityAddTraits(.isHeader)
