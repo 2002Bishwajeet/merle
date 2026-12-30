@@ -7243,7 +7243,7 @@ pub(crate) mod tests {
     async fn single_letter_keys_do_not_fire_while_a_text_input_has_focus(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            init(cx);
+            crate::commands::init(cx);
         });
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
