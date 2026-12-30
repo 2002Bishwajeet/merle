@@ -9,6 +9,7 @@ use engine::oauth::Client;
 use engine::{Credential, Provider};
 use mail_pgp::{HttpsKeys, KeyClient};
 use mail_service::autoconfig::HttpNet;
+use mail_service::homebase::{Homebase, Online};
 use mail_smtp::{Smtp, SmtpServer};
 use mail_store::{Backend, DATABASE, Key, OpenedProfile, open_profile, profile_directory};
 use rustls::ClientConfig;
@@ -32,6 +33,8 @@ pub struct Profile {
     pub autoconfig: Arc<dyn Net>,
     /// Where recipients' OpenPGP keys are looked up.
     pub keys: Arc<dyn KeyClient + Send + Sync>,
+    /// How a Homebase identity is asked for its mailbox.
+    pub homebase: Arc<dyn Homebase>,
     /// Where the user's own photo is looked up when they ask.
     pub(crate) gravatar: Gravatar,
     /// Where the photo and the name of an account signed in with Google come from.
@@ -54,13 +57,14 @@ impl Profile {
             oauth: Arc::new(Provider::client),
             autoconfig: Arc::new(HttpNet::new()),
             keys: Arc::new(HttpsKeys::default()),
+            homebase: Arc::new(Online),
             gravatar: Gravatar::default(),
             google: Google::default(),
         })
     }
 
     /// A profile in `directory` for tests and scripted runs: a fixed database key, passwords
-    /// kept in memory only, and no OAuth clients, autoconfig, key or photo lookups.
+    /// kept in memory only, and no OAuth clients, autoconfig, key, Homebase or photo lookups.
     pub fn scratch(directory: &Path) -> Profile {
         Profile {
             database: directory.join(DATABASE),
@@ -74,6 +78,7 @@ impl Profile {
             oauth: Arc::new(|_| None),
             autoconfig: Arc::new(Offline),
             keys: Arc::new(Offline),
+            homebase: Arc::new(Offline),
             gravatar: Gravatar::offline(),
             google: Google::offline(),
         }

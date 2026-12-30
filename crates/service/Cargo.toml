@@ -14,6 +14,7 @@ testing = []
 blake3 = "1"
 engine = { path = "../engine" }
 env_logger = { version = "0.11", default-features = false }
+homebase = { path = "../homebase" }
 imap = { path = "../imap" }
 jiff = { version = "1", default-features = false, features = ["std"] }
 log = "0.4"

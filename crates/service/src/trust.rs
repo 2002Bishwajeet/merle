@@ -35,6 +35,8 @@ pub struct Trust {
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
     pub undecryptable: Option<String>,
+    /// None of the user's keys opens it, and there is somewhere to get another from.
+    pub missing_key: bool,
     /// The message has attachments its protection doesn't cover, beside an inline PGP block.
     pub unprotected_attachments: bool,
     /// The signature covers the Subject, through protected headers (RFC 9788) that match it.

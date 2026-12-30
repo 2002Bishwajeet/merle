@@ -26,7 +26,7 @@ pub fn add_photo(key: &mut SignedSecretKey, image: &[u8]) {
     let photo = UserAttribute::new_image(image.to_vec().into())
         .unwrap()
         .sign(
-            rand::thread_rng(),
+            &mut rand::rng(),
             &key.primary_key,
             key.primary_key.public_key(),
             &Password::empty(),

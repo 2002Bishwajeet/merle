@@ -26,6 +26,12 @@ pub fn trouble_dot_inset() -> Pixels {
     px(2.)
 }
 
+/// The plus on the account button while its account has no photo, and the ring that cuts it out
+/// of the avatar.
+pub fn photo_badge() -> (Pixels, Pixels) {
+    (px(16.), px(2.))
+}
+
 pub fn menu_width() -> Rems {
     rems(320. / REM_SIZE)
 }

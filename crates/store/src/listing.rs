@@ -35,7 +35,7 @@ fn newest<'s>(
 pub type DatedThread = ((MailboxId, ThreadId), Option<SystemTime>);
 
 /// The date `mailbox_threads` keeps as seconds since the epoch, -1 for an undated message.
-fn sent(seconds: i64) -> Option<SystemTime> {
+pub(crate) fn sent(seconds: i64) -> Option<SystemTime> {
     let seconds = u64::try_from(seconds).ok()?;
     Some(UNIX_EPOCH + Duration::from_secs(seconds))
 }

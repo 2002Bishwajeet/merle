@@ -1,0 +1,32 @@
+Message-ID: <18f5c77b351bb6fa.48a136af5589a0b2.c4850ec6d883d555@example.org>
+From: "Ann" <ann@example.org>
+Subject: Plans
+To: "Ann" <ann@example.org>
+Date: Tue, 29 Dec 2026 16:49:18 +0000
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted";
+ boundary="18f5c77b351c8050_e5ed6363682c6257_c4850ec6d883d555"
+
+--18f5c77b351c8050_e5ed6363682c6257_c4850ec6d883d555
+Content-Type: application/pgp-encrypted
+Content-Transfer-Encoding: base64
+
+VmVyc2lvbjogMQ0K
+
+--18f5c77b351c8050_e5ed6363682c6257_c4850ec6d883d555
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="encrypted.asc"
+Content-Transfer-Encoding: base64
+
+LS0tLS1CRUdJTiBQR1AgTUVTU0FHRS0tLS0tCgp3VjREallIM1dWa1RWMzhTQVFkQUdFRkpuYWJ2
+ZmJQTFAwQ1JIdzdndjAwN0lHNDNBZFg3TitpT0lBSzQ5U1V3Ck9mb0I3QVEyRWtvUTJvOWphVTdO
+Z3FkM3VxejZCOHpQOHZrWEYvWEdiNTQ4Q0hWMEJRMUNOdHRqNXArT3hxKzAKMHNCVUFmZm9NcGMw
+eVBNbkNSWEFYSktadGxYbkNKSXY4SjBubDBKWUV1V2V2dGRtdTlDWGJrQW1Iak1XYzlrMwpGSnFv
+SGVHZWQ1Z0lRdWpqQXpuamgvdWpWMnA1R25JMWRSM3IzVDNldUpEY2QxcER4OFFoNncxK20xdkJC
+OXRUCmVON0JDSUlnNmFaNi9jK1ZPaDQ1MlRXL09mMzBjYmxKVHJma1FleGRuL1B5d0VKL2Z6MjVE
+UVpOUm5JRWpVM0YKdU15WEwzVUxrVGZQcXQ4eHh5SUhJQ2RmYk9yemtlalZIbjlPZEdIY3ZHM3Bo
+YmpHZHZBZWdZNmgzNTVLcnlYOAppT2JGOFdocE5kQlRaZ2I2U3liMmZTNmM2bHFJaTZOS01Tbkdp
+cmtMU2JGSkJmR2d4eVZtaXNjRFNnc0VRTU4xClFKdi9kaWpKRWtLNFAyU1F5ay9yUndscllhSGln
+bmxuUW5RL29mUm9PYXV1UXRsSDZ5VjYKPUlXR1QKLS0tLS1FTkQgUEdQIE1FU1NBR0UtLS0tLQo=
+
+--18f5c77b351c8050_e5ed6363682c6257_c4850ec6d883d555--

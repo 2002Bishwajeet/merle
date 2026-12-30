@@ -1,6 +1,6 @@
 use std::fmt;
 
-use zeroize::Zeroizing;
+use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 /// A password or token, wiped from memory when dropped. `Debug` never prints it.
 #[derive(Clone, PartialEq, Eq)]
@@ -11,6 +11,8 @@ impl Secret {
         &self.0
     }
 }
+
+impl ZeroizeOnDrop for Secret {}
 
 impl From<String> for Secret {
     fn from(secret: String) -> Secret {
@@ -32,8 +34,6 @@ impl fmt::Debug for Secret {
 
 #[cfg(test)]
 mod tests {
-    use zeroize::ZeroizeOnDrop;
-
     use super::*;
 
     #[test]
@@ -41,6 +41,7 @@ mod tests {
         fn wiped_on_drop(_: &impl ZeroizeOnDrop) {}
         let secret = Secret::from("hunter2");
         wiped_on_drop(&secret.0);
+        wiped_on_drop(&secret);
         assert_eq!(
             (secret.expose(), format!("{secret:?}").as_str()),
             ("hunter2", "Secret(redacted)")

@@ -191,7 +191,8 @@ icon_assets!(
         Pencil,
         Camera,
         Save,
-        Ban
+        Ban,
+        GripVertical
     ]
 );
 

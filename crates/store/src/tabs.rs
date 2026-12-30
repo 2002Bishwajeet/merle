@@ -1,8 +1,9 @@
 //! The tabs over the Inbox (#692): which there are, their order, and the rules of the user's own.
 
-use engine::{Categories, Category, Envelope, MAX_TAB_RULES, Tab, TabRefused, TabRule};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use engine::{Categories, Category, Envelope, MAX_TAB_RULES, MessageId, Tab, TabRefused, TabRule};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
+use crate::categories::keep_on_server;
 use crate::{Result, Store};
 
 /// The key of a row of `category_tabs`, as [`Category::key`].
@@ -18,6 +19,18 @@ pub(crate) struct Tabs {
 
 impl Tabs {
     pub(crate) fn of(conn: &Connection) -> Result<Tabs> {
+        Self::read(conn, |id| rules_of(conn, id))
+    }
+
+    /// The tabs as they would be if `tab` had `rules`, which are [`tidied`](TabRule::tidied).
+    pub(crate) fn with_rules(conn: &Connection, tab: Category, rules: &[TabRule]) -> Result<Tabs> {
+        Self::read(conn, |id| match Category::Own(id) == tab {
+            true => Ok(rules.to_vec()),
+            false => rules_of(conn, id),
+        })
+    }
+
+    fn read(conn: &Connection, rules_of: impl Fn(u32) -> Result<Vec<TabRule>>) -> Result<Tabs> {
         let tabs: Vec<_> = kept(conn)?
             .into_iter()
             .map(|tab| (tab.category, tab.learn))
@@ -25,7 +38,7 @@ impl Tabs {
         let mut rules = Vec::new();
         for (place, &(category, _)) in tabs.iter().enumerate() {
             if let Category::Own(id) = category {
-                rules.extend(rules_of(conn, id)?.into_iter().map(|rule| (place, rule)));
+                rules.extend(rules_of(id)?.into_iter().map(|rule| (place, rule)));
             }
         }
         Ok(Tabs { tabs, rules })
@@ -58,6 +71,82 @@ impl Tabs {
         let ruled = ruled.filter(|&category| category != Category::Primary);
         let below = ruled.and_then(|ruled| self.tabs.iter().position(|&(tab, _)| tab == ruled));
         below.is_none_or(|below| place < below)
+    }
+}
+
+/// A tab [`Store::delete_tab`] deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedTab {
+    id: u32,
+    place: u32,
+    name: String,
+    hidden: bool,
+    learn: bool,
+    rules: Vec<TabRule>,
+    /// The messages filed there, each with its `category_due`.
+    mail: Vec<(u64, Option<u8>)>,
+    /// The messages the user moved there.
+    moved: Vec<u64>,
+    /// As `moved`, for those the store lost: the account and the Message-ID.
+    lost: Vec<(u64, String)>,
+    /// The addresses whose mail always goes there.
+    senders: Vec<String>,
+}
+
+impl DeletedTab {
+    fn read(tx: &Transaction, id: u32) -> Result<DeletedTab> {
+        fn all<T>(
+            tx: &Transaction,
+            sql: &str,
+            key: &str,
+            read: impl FnMut(&Row) -> rusqlite::Result<T>,
+        ) -> Result<Vec<T>> {
+            let mut statement = tx.prepare(sql)?;
+            let rows = statement.query_map([key], read)?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }
+        let key = Category::Own(id).key();
+        let (place, name, hidden, learn): (_, Option<String>, _, _) = tx.query_row(
+            "SELECT place, name, hidden, learn FROM category_tabs WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        Ok(DeletedTab {
+            id,
+            place,
+            name: name.unwrap_or_else(|| Category::Own(id).label().to_owned()),
+            hidden,
+            learn,
+            rules: rules_of(tx, id)?,
+            mail: all(
+                tx,
+                "SELECT id, category_due FROM messages WHERE category GLOB 'own-*' AND category = ?1",
+                &key,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?,
+            moved: all(
+                tx,
+                "SELECT message_id FROM category_marks WHERE marked = ?1",
+                &key,
+                |row| row.get(0),
+            )?,
+            lost: all(
+                tx,
+                "SELECT account_id, message_id FROM category_moves WHERE marked = ?1",
+                &key,
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?,
+            senders: all(
+                tx,
+                "SELECT address FROM category_senders WHERE category = ?1",
+                &key,
+                |row| row.get(0),
+            )?,
+        })
+    }
+
+    pub fn tab(&self) -> Category {
+        Category::Own(self.id)
     }
 }
 
@@ -131,6 +220,21 @@ fn own(conn: &Connection, tab: Category) -> Result<u32> {
     };
     check_exists(conn, tab)?;
     Ok(id)
+}
+
+fn add_rules(tx: &Transaction, tab: u32, rules: &[TabRule]) -> Result<()> {
+    for rule in rules {
+        let (kind, value) = match rule {
+            TabRule::From(value) => ("from", value),
+            TabRule::Subject(value) => ("subject", value),
+            TabRule::List(value) => ("list", value),
+        };
+        tx.execute(
+            "INSERT INTO category_rules (tab, kind, value) VALUES (?1, ?2, ?3)",
+            params![tab, kind, value],
+        )?;
+    }
+    Ok(())
 }
 
 fn rules_of(conn: &Connection, tab: u32) -> Result<Vec<TabRule>> {
@@ -245,17 +349,7 @@ impl Store {
             return Err(TabRefused::TooManyRules.into());
         }
         tx.execute("DELETE FROM category_rules WHERE tab = ?1", [id])?;
-        for rule in &seen {
-            let (kind, value) = match rule {
-                TabRule::From(value) => ("from", value),
-                TabRule::Subject(value) => ("subject", value),
-                TabRule::List(value) => ("list", value),
-            };
-            tx.execute(
-                "INSERT INTO category_rules (tab, kind, value) VALUES (?1, ?2, ?3)",
-                params![id, kind, value],
-            )?;
-        }
+        add_rules(&tx, id, &seen)?;
         file_again(&tx)?;
         tx.commit()?;
         Ok(())
@@ -263,11 +357,12 @@ impl Store {
 
     /// Deletes `tab`, one of the user's own, with its rules, what it learned and what the user moved or
     /// always files there. Its mail goes to Primary until it is filed again. Writes to each of those
-    /// messages, so call it off the UI thread.
-    pub fn delete_tab(&mut self, tab: Category) -> Result<()> {
+    /// messages, so call it off the UI thread. Returns what [`Store::restore_tab`] brings back.
+    pub fn delete_tab(&mut self, tab: Category) -> Result<DeletedTab> {
         let tx = self.write()?;
         let id = own(&tx, tab)?;
         let key = tab.key();
+        let deleted = DeletedTab::read(&tx, id)?;
         for sql in [
             "UPDATE category_marks SET learned = NULL, tokens = '' WHERE learned = ?1",
             "UPDATE category_marks SET marked = NULL WHERE marked = ?1",
@@ -287,6 +382,64 @@ impl Store {
         tx.execute("DELETE FROM category_tabs WHERE id = ?1", [id])?;
         redo_steps_under_way(&tx)?;
         tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Brings back a tab with its rules, its place, its mail and what the user moved or always files
+    /// there, but leaves mail the user moved since where it is. What the tab learned it learns again from
+    /// the moved mail. Refused once another tab has its name. As [`Store::delete_tab`], call it off the UI
+    /// thread.
+    pub fn restore_tab(&mut self, deleted: &DeletedTab) -> Result<()> {
+        let tx = self.write()?;
+        let categories = Categories {
+            tabs: kept(&tx)?,
+            ..Categories::default()
+        };
+        let name = categories.free_name(None, &deleted.name)?;
+        tx.execute(
+            "UPDATE category_tabs SET place = place + 1 WHERE place >= ?1",
+            [deleted.place],
+        )?;
+        tx.execute(
+            "INSERT INTO category_tabs (id, place, name, hidden, learn) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![deleted.id, deleted.place, name, deleted.hidden, deleted.learn],
+        )?;
+        add_rules(&tx, deleted.id, &deleted.rules)?;
+        let tab = Category::Own(deleted.id);
+        let key = tab.key();
+        let mut mail = tx.prepare_cached(
+            "UPDATE messages SET category = ?2, category_due = ?3 WHERE id = ?1 AND NOT EXISTS
+                 (SELECT 1 FROM category_marks WHERE message_id = ?1 AND marked IS NOT NULL)",
+        )?;
+        let mut filed = Vec::with_capacity(deleted.mail.len());
+        for &(message, due) in &deleted.mail {
+            if mail.execute(params![message, key, due])? > 0 {
+                filed.push((MessageId(message), tab));
+            }
+        }
+        let mut moved = tx.prepare_cached(
+            "INSERT INTO category_marks (message_id, marked) SELECT id, ?2 FROM messages WHERE id = ?1
+             ON CONFLICT (message_id) DO UPDATE SET marked = ?2 WHERE marked IS NULL",
+        )?;
+        for message in &deleted.moved {
+            moved.execute(params![message, key])?;
+        }
+        let mut lost = tx.prepare_cached(
+            "INSERT OR IGNORE INTO category_moves (account_id, message_id, marked)
+             SELECT id, ?2, ?3 FROM accounts WHERE id = ?1",
+        )?;
+        for (account, message_id) in &deleted.lost {
+            lost.execute(params![account, message_id, key])?;
+        }
+        let mut senders =
+            tx.prepare_cached("INSERT OR IGNORE INTO category_senders (address, category) VALUES (?1, ?2)")?;
+        for address in &deleted.senders {
+            senders.execute(params![address, key])?;
+        }
+        drop((mail, moved, lost, senders));
+        keep_on_server(&tx, &filed)?;
+        file_again(&tx)?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -294,7 +447,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use engine::testing::FakeServer;
-    use engine::{AccountId, CategoryStore as _, ImapSession as _, MailboxId, MessageId, file_lacking};
+    use engine::{AccountId, CategoryStore as _, ImapSession as _, MailboxId, file_lacking};
     use tempfile::TempDir;
 
     use super::*;

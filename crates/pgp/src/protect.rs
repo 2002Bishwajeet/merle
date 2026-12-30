@@ -41,7 +41,7 @@ pub fn protect(
             .ok_or_else(no_key)
     };
     let entity = build_body(draft);
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     if protection == Protection::Sign {
         let signature = DetachedSignature::sign_binary_data(
             &mut rng,

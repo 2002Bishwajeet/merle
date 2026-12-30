@@ -29,7 +29,8 @@ const HOSTS_IN_LINE: usize = 40;
 impl AccountSetup {
     /// Whether the page asks one thing, so an etching has room beside it.
     pub(crate) fn asks_one_thing(&self, cx: &App) -> bool {
-        self.stage == Some(SetupStage::Address) || (self.editing.is_none() && !self.asks_for_servers(cx))
+        matches!(self.stage, Some(SetupStage::Address | SetupStage::Homebase))
+            || (self.editing.is_none() && !self.asks_for_servers(cx))
     }
 
     /// Whether the page shows the fields of the incoming and the SMTP server: they were asked for, or
@@ -41,6 +42,7 @@ impl AccountSetup {
     pub(super) fn page(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         match (self.stage, self.password_only) {
             (Some(SetupStage::Address), _) => self.address_page(window, cx),
+            (Some(SetupStage::Homebase), _) => self.homebase_page(window, cx),
             (None, false) => self.edit_page(window, cx),
             _ => self.sign_in_page(window, cx),
         }
@@ -77,6 +79,7 @@ impl AccountSetup {
                 self.advancing,
                 cx,
             )))
+            .child(self.homebase_choice(cx))
             .into_any_element()
     }
 
@@ -255,7 +258,7 @@ impl AccountSetup {
             .into_any_element()
     }
 
-    fn commit_button(
+    pub(super) fn commit_button(
         &self,
         id: &'static str,
         label: impl Into<SharedString>,
@@ -267,7 +270,7 @@ impl AccountSetup {
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
     }
 
-    fn cancel_button(&self, cx: &Context<Self>) -> Button {
+    pub(super) fn cancel_button(&self, cx: &Context<Self>) -> Button {
         page_cancel("setup-cancel", cx).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
     }
 
@@ -454,7 +457,7 @@ impl AccountSetup {
     }
 
     /// The error under `field`, with what the OS said behind "Details".
-    fn page_error(&self, field: AccountField, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn page_error(&self, field: AccountField, cx: &Context<Self>) -> Option<AnyElement> {
         let error = self
             .error
             .as_ref()

@@ -21,7 +21,7 @@ der = "0.7"
 des = "0.8"
 mail-mime = { path = "../mime" }
 p12-keystore = "0.4"
-# ECDSA certificates and signatures; the versions rPGP already builds.
+# ECDSA certificates and signatures; these versions share cms 0.2's traits.
 p256 = "0.13"
 p384 = "0.13"
 # rsa 0.9 takes its RNG from rand 0.8.

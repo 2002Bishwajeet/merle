@@ -196,7 +196,7 @@ fn signed_with_protected_headers(ann: &Person, subject: &str, signed_subject: &s
     );
     let key = SignedSecretKey::from_bytes(ann.store.0[0].1.as_slice()).unwrap();
     let signature = DetachedSignature::sign_binary_data(
-        rand::thread_rng(),
+        &mut rand::rng(),
         &key.primary_key,
         &Password::empty(),
         HashAlgorithm::Sha256,
@@ -276,7 +276,7 @@ fn armored(data: impl Read, compression: Option<CompressionAlgorithm>) -> String
         builder.compression(algorithm);
     }
     builder
-        .to_armored_string(rand::thread_rng(), ArmorOptions::default())
+        .to_armored_string(&mut rand::rng(), ArmorOptions::default())
         .unwrap()
 }
 

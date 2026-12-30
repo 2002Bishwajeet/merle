@@ -9,9 +9,10 @@ use pgp::composed::{
 };
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::packet::{
-    KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserId,
+    KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserAttribute,
+    UserId,
 };
-use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, Timestamp};
+use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, SignedUserAttribute, Timestamp};
 
 use crate::{PublicKey, SecretKeyStore};
 
@@ -111,7 +112,7 @@ impl TestKey {
             .subkeys(subkeys)
             .build()
             .expect("key parameters")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("a generated key");
         for user in &mut key.details.users {
             user.signatures.clear();
@@ -259,7 +260,7 @@ impl TestKey {
                 let agreed = self.0.secret_subkeys[subkey as usize]
                     .key
                     .sign_primary_key_binding(
-                        rand::thread_rng(),
+                        &mut rand::rng(),
                         self.0.primary_key.public_key(),
                         &Password::empty(),
                     )
@@ -311,6 +312,39 @@ impl TestKey {
         self
     }
 
+    /// Signed on day 0: a photo that holds `image`.
+    #[must_use]
+    pub fn with_photo(mut self, image: &[u8]) -> TestKey {
+        self.0.details.user_attributes.push(SignedUserAttribute {
+            attr: UserAttribute::new_image(image.to_vec().into()).expect("an image attribute"),
+            signatures: Vec::new(),
+        });
+        self.sign_photo(SignatureType::CertPositive, 0)
+    }
+
+    /// Revoked on day `on`: the photo alone.
+    #[must_use]
+    pub fn revoke_photo(self, on: u32) -> TestKey {
+        self.sign_photo(SignatureType::CertRevocation, on)
+    }
+
+    fn sign_photo(mut self, typ: SignatureType, on: u32) -> TestKey {
+        let config = self.config(typ, on, Vec::new());
+        let primary = &self.0.primary_key;
+        let photo = &mut self.0.details.user_attributes[0];
+        let signature = config
+            .sign_certification(
+                primary,
+                primary.public_key(),
+                &Password::empty(),
+                photo.attr.tag(),
+                &photo.attr,
+            )
+            .expect("a signature over a photo");
+        photo.signatures.push(signature);
+        self
+    }
+
     /// Keeps the key in `store`, in place of an earlier state of it, and returns its public key.
     pub fn save(&self, store: &mut dyn SecretKeyStore) -> PublicKey {
         crate::import_secret_key(&self.to_armored(), "", store).expect("a key whose signatures check out")
@@ -337,7 +371,7 @@ impl TestKey {
     fn config(&self, typ: SignatureType, on: u32, says: Vec<SubpacketData>) -> SignatureConfig {
         let primary = &self.0.primary_key;
         let mut config =
-            SignatureConfig::from_key(rand::thread_rng(), primary, typ).expect("a signature by the key");
+            SignatureConfig::from_key(&mut rand::rng(), primary, typ).expect("a signature by the key");
         config.hashed_subpackets = [
             SubpacketData::SignatureCreationTime(timestamp(on)),
             SubpacketData::IssuerFingerprint(primary.fingerprint()),

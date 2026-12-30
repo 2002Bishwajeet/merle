@@ -129,6 +129,7 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
             trust: Trust {
                 encrypted: true,
                 undecryptable: Some(undecryptable(&error).into()),
+                missing_key: matches!(error, Error::NoDecryptionKey),
                 ..Trust::default()
             },
         },

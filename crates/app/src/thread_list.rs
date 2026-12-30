@@ -3,12 +3,12 @@
 //! pages are ever in memory.
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::{Address, Density, LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
+use engine::{Address, Category, Density, LocalDraft, MailboxId, MessageId, ServerHit, ThreadId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::list::{ListDelegate, ListItem, ListState};
@@ -22,13 +22,14 @@ use gpui_kit::{
 };
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use mail_store::{DatedThread, Departure, StoredMessage, ThreadRow};
+use mail_store::{DatedThread, Departure, StoredMessage, TakenBy, ThreadRow};
 
 use crate::components::{Hint, Hinted as _, LoadingRows, MessageRow, ROW_GROUP, check_disc};
 use crate::mail::Mail;
+use crate::photo::Photo;
 use crate::quiet::Quiet;
 use crate::theme::{self, StyledText as _, TextRole};
-use crate::{format, labels};
+use crate::{format, labels, tab_editor};
 
 const PAGE: usize = 50;
 /// A screen holds less than a page of rows, so this covers scrolling back and forth.
@@ -38,6 +39,13 @@ const PAGES_KEPT_MARKING: usize = 16;
 
 /// How long a row takes to collapse once its thread leaves the list (docs/DESIGN.md, "Motion").
 pub(crate) const COLLAPSE: Duration = Duration::from_millis(140);
+
+/// While the list shows what a tab would hold, whose rows are only to be read: the tab and what takes
+/// each thread.
+pub(crate) struct Previewed {
+    pub(crate) tab: Category,
+    pub(crate) caught: HashMap<(MailboxId, ThreadId), TakenBy>,
+}
 
 /// A row whose thread just left the list, drawn collapsing above the row that took its place.
 struct Leaving {
@@ -315,6 +323,7 @@ pub(crate) struct ThreadList {
     /// The list's focus, which shows the focus ring on the cursor's row while keys move it.
     pub(crate) focus: Option<FocusHandle>,
     leaving: Option<Leaving>,
+    pub(crate) previewed: Option<Previewed>,
 }
 
 impl ThreadList {
@@ -341,6 +350,7 @@ impl ThreadList {
             cursor: None,
             focus: None,
             leaving: None,
+            previewed: None,
         }
     }
 
@@ -517,6 +527,17 @@ impl ThreadList {
             })
     }
 
+    /// The photo of who `row` is listed under, if there is one here. A compact row draws no avatar.
+    fn photo(&self, row: &ThreadRow, density: Density, cx: &mut App) -> Option<Photo> {
+        let (_, person) = listed_under(row, self.outgoing);
+        let person = person.filter(|_| density == Density::Comfortable)?;
+        let listed = (row.mailbox, row.message);
+        let found = self
+            .mail
+            .update(cx, |mail, cx| mail.sender_photo(listed, &person.email, cx));
+        Some(found?.photo)
+    }
+
     fn listed_row(&self, row: &ThreadRow, date: String) -> MessageRow {
         match self.outgoing {
             true => outgoing_row(row, date),
@@ -618,15 +639,16 @@ impl ThreadList {
     }
 
     /// The row that left, with only `left` of its height still showing as it closes.
-    fn closing_row(&self, leaving: &Leaving, left: Pixels, cx: &App) -> Div {
+    fn closing_row(&self, leaving: &Leaving, left: Pixels, cx: &mut App) -> Div {
         let density = crate::settings::density(cx);
+        let photo = self.photo(&leaving.row, density, cx);
         let date = leaving.row.date;
         let date = date.map_or_default(|date| format::time(date, &self.zone));
         div().w_full().h(left).overflow_hidden().child(
             div()
                 .h(theme::message_row_height(density))
                 .flex_shrink_0()
-                .child(self.listed_row(&leaving.row, date).density(density)),
+                .child(self.listed_row(&leaving.row, date).photo(photo).density(density)),
         )
     }
 
@@ -788,7 +810,7 @@ impl ThreadList {
 
     /// `item`, the row at `at`, as far below its place as a row collapsing above it still is tall,
     /// with that row over it when it is the next one.
-    fn slid(&self, item: ListItem, at: usize, window: &Window, cx: &App) -> ListItem {
+    fn slid(&self, item: ListItem, at: usize, window: &Window, cx: &mut App) -> ListItem {
         let Some(leaving) = self.leaving.as_ref().filter(|leaving| at >= leaving.at) else {
             return item;
         };
@@ -993,6 +1015,18 @@ impl ListDelegate for ThreadList {
             return Some(self.slid(item, at, window, cx));
         }
         let row = self.row(at, cx)?.clone();
+        let photo = self.photo(&row, density, cx);
+        if let Some(Previewed { tab, caught }) = &self.previewed {
+            let date = row.date.map_or_default(|date| format::time(date, &zone));
+            let categories = &self.mail.read(cx).settings().categories;
+            let taken = caught.get(&(row.mailbox, row.thread));
+            let label = taken.map(|taken| tab_editor::caught_by(taken, *tab, &row, categories));
+            let message = placed(message_row(&row, date).photo(photo)).map(|message| match label {
+                Some(label) => message.label(label),
+                None => message,
+            });
+            return Some(message.list_item(("previewed", row.message.0), cx));
+        }
         let checked = self.is_checked(&row);
         let marked = checked && self.checked.len() > 1;
         let preview = match marked {
@@ -1013,7 +1047,7 @@ impl ListDelegate for ThreadList {
         };
         let id = row.message.0;
         let (above, below) = self.marked_beside(at);
-        let message = placed(self.listed_row(row, date))
+        let message = placed(self.listed_row(row, date).photo(photo))
             .checked(checked)
             .joined(checked && above, checked && below)
             .actions(true);
@@ -1046,7 +1080,7 @@ impl ListDelegate for ThreadList {
     /// Loading rows, or nothing: the inbox says why there is no mail. The last row to leave closes
     /// here when the pointer sent it away.
     fn render_empty(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) -> impl IntoElement {
-        if self.empty == Empty::Loading && !self.searching() {
+        if self.empty == Empty::Loading && self.previewed.is_none() && !self.searching() {
             return LoadingRows::new(crate::settings::density(cx)).into_any_element();
         }
         let Some(leaving) = &self.leaving else {

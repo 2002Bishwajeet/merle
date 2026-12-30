@@ -1,5 +1,6 @@
 //! The category each message in an Inbox is filed under (#175), and what the user moved where.
 
+use std::collections::HashMap;
 use std::iter::{once, repeat};
 
 use engine::{
@@ -7,6 +8,7 @@ use engine::{
     category_by_model, category_by_rules, category_model_is_ready, category_tokens, fallback_category,
     header_fields, list_id,
 };
+use mail_mime::ParsedMessage;
 use rusqlite::types::Null;
 use rusqlite::{Connection, OptionalExtension, ToSql, Transaction, params, params_from_iter};
 
@@ -413,10 +415,8 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
         return is(category, None, None);
     }
     let envelope = &mut stored.envelope;
-    for sender in &envelope.from {
-        if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
-            return is(category, None, None);
-        }
+    if let Some(category) = always_from(conn, envelope)? {
+        return is(category, None, None);
     }
     let (account, unmarked, unlisted, is_new): (AccountId, bool, bool, bool) = conn
         .prepare_cached(
@@ -440,47 +440,164 @@ fn judge(conn: &Connection, tabs: &Tabs, message: MessageId, last: Option<Header
         }
         envelope.list_id.clone_from(&header.list_id);
     }
-    let taking = tabs.taking(envelope);
-    let own = |ruled| taking.filter(|&&(place, _)| tabs.comes_before(place, ruled));
     let known = wrote_to_sender(conn, envelope)?;
+    let went = by_rules_and_model(conn, tabs, account, envelope, known, None, || {
+        let raw = match raw.take() {
+            Some(raw) => Some(raw),
+            None => inflated_body(conn, message)?,
+        };
+        let is_lacking = raw.is_none() && is_new && !is_last;
+        Ok((!is_lacking).then(|| raw.map_or_default(|raw| mail_mime::parse(&raw))))
+    })?;
+    match went {
+        Some((category, rule)) => is(category, found, rule),
+        None => Ok(Some(Judged::Lacks(Lacking::Body(message)))),
+    }
+}
+
+/// Where the rules of the tabs and the model put a message of `account`, and the rule of a tab of the
+/// user's own that took it. `known`: the user wrote to its sender. `body` is asked for the message where
+/// its header doesn't settle that, and `None` from it is the answer then. `filed` is what the message
+/// was filed under before, with its body at hand: it spares reading that again to see whether it marks a
+/// transaction.
+fn by_rules_and_model(
+    conn: &Connection,
+    tabs: &Tabs,
+    account: AccountId,
+    envelope: &Envelope,
+    known: bool,
+    filed: Option<Category>,
+    mut body: impl FnMut() -> Result<Option<ParsedMessage>>,
+) -> Result<Option<(Category, Option<TabRule>)>> {
+    let taking = tabs.taking(envelope);
+    let own = |ruled| {
+        let taking = taking.filter(|&&(place, _)| tabs.comes_before(place, ruled));
+        taking.map(|(place, rule)| (tabs.at(*place), Some(rule.clone())))
+    };
     let by_header = category_by_rules(envelope, known, None);
     let by_header_alone = by_header.filter(|&category| category != Category::Promotions);
-    let whatever_the_body = by_header_alone.is_some() || own(Some(Category::Updates)).is_some();
-    if let Some((place, rule)) = own(by_header)
-        && whatever_the_body
-    {
-        return is(tabs.at(*place), found, Some(rule.clone()));
+    let transaction = own(Some(Category::Updates));
+    let whatever_the_body = by_header_alone.is_some() || transaction.is_some();
+    if whatever_the_body && let Some(taken) = own(by_header) {
+        return Ok(Some(taken));
     }
     if let Some(category) = by_header_alone {
-        return is(category, found, None);
+        return Ok(Some((category, None)));
     }
-    if raw.is_none() {
-        raw = inflated_body(conn, message)?;
-    }
-    if raw.is_none() && is_new && !is_last {
-        return Ok(Some(Judged::Lacks(Lacking::Body(message))));
-    }
-    let parsed = raw.map_or_default(|raw| mail_mime::parse(&raw));
-    let html = parsed.html.as_deref().filter(|_| !parsed.is_encrypted());
-    let ruled = category_by_rules(envelope, known, html);
-    if let Some((place, rule)) = own(ruled) {
-        return is(tabs.at(*place), found, Some(rule.clone()));
+    let transactions_go_to = transaction.map_or(Category::Updates, |(tab, _)| tab);
+    let is_no_transaction =
+        filed.is_some_and(|filed| ![Category::Updates, transactions_go_to].contains(&filed));
+    let (ruled, parsed) = match is_no_transaction {
+        true => (by_header, None),
+        false => {
+            let Some(parsed) = body()? else {
+                return Ok(None);
+            };
+            let html = parsed.html.as_deref().filter(|_| !parsed.is_encrypted());
+            (category_by_rules(envelope, known, html), Some(parsed))
+        }
+    };
+    if let Some(taken) = own(ruled) {
+        return Ok(Some(taken));
     }
     let category = match ruled {
         Some(category) => Some(category),
         None => by_model(conn, account, tabs, || {
-            category_tokens(envelope, &readable(&parsed))
+            let parsed = match parsed {
+                Some(parsed) => parsed,
+                None => body()?.unwrap_or_default(),
+            };
+            Ok(category_tokens(envelope, &readable(&parsed)))
         })?,
     };
     let category = category.unwrap_or_else(|| fallback_category(envelope.marks));
-    is(category, found, None)
+    Ok(Some((category, None)))
+}
+
+/// Where filed messages would go by other tabs.
+pub(crate) struct Foresight<'a> {
+    conn: &'a Connection,
+    tabs: Tabs,
+    /// By the address: where the user always files its mail, and whether they wrote to it.
+    senders: HashMap<String, (Option<Category>, bool)>,
+}
+
+/// Where a message would go.
+pub(crate) struct Foreseen {
+    pub(crate) category: Category,
+    /// Whether the user moved it there, or always files its sender's mail there.
+    pub(crate) by_user: bool,
+    /// The rule of a tab of the user's own that would take it.
+    pub(crate) rule: Option<TabRule>,
+}
+
+impl<'a> Foresight<'a> {
+    pub(crate) fn new(conn: &'a Connection, tabs: Tabs) -> Self {
+        Self {
+            conn,
+            tabs,
+            senders: HashMap::new(),
+        }
+    }
+
+    /// Where `message` of `account`, now `filed`, would go by what is kept of its header, and by its body
+    /// where only that tells.
+    pub(crate) fn of(
+        &mut self,
+        message: MessageId,
+        account: AccountId,
+        envelope: &Envelope,
+        filed: Category,
+    ) -> Result<Foreseen> {
+        let by_user = |category| Foreseen {
+            category,
+            by_user: true,
+            rule: None,
+        };
+        if let Some(category) = moved_to(self.conn, message)? {
+            return Ok(by_user(category));
+        }
+        let mut known = false;
+        for sender in &envelope.from {
+            let (always, wrote) = match self.senders.get(&sender.email) {
+                Some(&sender) => sender,
+                None => {
+                    let alone = Envelope {
+                        from: vec![sender.clone()],
+                        ..Envelope::default()
+                    };
+                    let told = (
+                        always_from(self.conn, &alone)?,
+                        wrote_to_sender(self.conn, &alone)?,
+                    );
+                    self.senders.insert(sender.email.clone(), told);
+                    told
+                }
+            };
+            if let Some(category) = always {
+                return Ok(by_user(category));
+            }
+            known |= wrote;
+        }
+        let (conn, tabs) = (self.conn, &self.tabs);
+        let went = by_rules_and_model(conn, tabs, account, envelope, known, Some(filed), || {
+            let raw = inflated_body(conn, message)?;
+            Ok(Some(raw.map_or_default(|raw| mail_mime::parse(&raw))))
+        })?;
+        let (category, rule) = went.unwrap_or((filed, None));
+        Ok(Foreseen {
+            category,
+            by_user: false,
+            rule,
+        })
+    }
 }
 
 fn by_model(
     conn: &Connection,
     account: AccountId,
     tabs: &Tabs,
-    tokens: impl FnOnce() -> Vec<String>,
+    tokens: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<Option<Category>> {
     let categories = tabs.learned();
     let Some(messages) = learned(conn, account, &categories, &[MESSAGES.to_owned()])?.pop() else {
@@ -490,7 +607,7 @@ fn by_model(
     if !category_model_is_ready(&messages) {
         return Ok(None);
     }
-    let learned = learned(conn, account, &categories, &tokens())?;
+    let learned = learned(conn, account, &categories, &tokens()?)?;
     Ok(category_by_model(&messages, &learned))
 }
 
@@ -533,6 +650,16 @@ fn learned(
     Ok(learned)
 }
 
+/// Where the user always files the mail of a sender of `envelope`.
+fn always_from(conn: &Connection, envelope: &Envelope) -> Result<Option<Category>> {
+    for sender in &envelope.from {
+        if let Some(category) = always(conn, &sender.email.trim().to_lowercase())? {
+            return Ok(Some(category));
+        }
+    }
+    Ok(None)
+}
+
 fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
     let category: Option<String> = conn
         .prepare_cached("SELECT category FROM category_senders WHERE address = ?1")?
@@ -543,7 +670,7 @@ fn always(conn: &Connection, email: &str) -> Result<Option<Category>> {
 
 /// Once the user opted in, leaves the Inbox copies of each message in `filed` with the keyword of
 /// its category and no other category's, whoever put those there.
-fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
+pub(crate) fn keep_on_server(tx: &Transaction, filed: &[(MessageId, Category)]) -> Result<()> {
     let opted_in = tx
         .prepare_cached("SELECT 1 FROM settings WHERE name = ?1 AND value = '1'")?
         .exists([CATEGORIES_ON_SERVER])?;

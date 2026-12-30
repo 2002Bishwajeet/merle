@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
@@ -46,9 +47,11 @@ pub struct ReaderHeader {
     /// `None` until the message is read, so no line claims what isn't known yet.
     trust: Option<Trust>,
     controls: Option<AnyElement>,
+    avatar: Option<AnyElement>,
     earlier: Option<AnyElement>,
     on_unsubscribe: Option<ClickHandler>,
     on_review_key: Option<ClickHandler>,
+    on_get_key: Option<(SharedString, ClickHandler)>,
 }
 
 impl ReaderHeader {
@@ -66,9 +69,11 @@ impl ReaderHeader {
             recipients: None,
             trust: None,
             controls: None,
+            avatar: None,
             earlier: None,
             on_unsubscribe: None,
             on_review_key: None,
+            on_get_key: None,
         }
     }
 
@@ -101,6 +106,12 @@ impl ReaderHeader {
         self
     }
 
+    /// What stands in place of the sender's letter.
+    pub(crate) fn avatar(mut self, avatar: impl IntoElement) -> Self {
+        self.avatar = Some(avatar.into_any_element());
+        self
+    }
+
     /// The thread's earlier messages, between its subject and this message's sender.
     pub fn earlier(mut self, messages: impl IntoElement) -> Self {
         self.earlier = Some(messages.into_any_element());
@@ -118,6 +129,16 @@ impl ReaderHeader {
         self.on_review_key = Some(Rc::new(handler));
         self
     }
+
+    /// Runs when the user picks `label`, under the trust line of mail whose key is missing.
+    pub fn on_get_key(
+        mut self,
+        label: impl Into<SharedString>,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_get_key = Some((label.into(), Rc::new(handler)));
+        self
+    }
 }
 
 impl RenderOnce for ReaderHeader {
@@ -125,11 +146,6 @@ impl RenderOnce for ReaderHeader {
         let theme = cx.theme();
         let space = theme::spacing(window, cx);
         let line = self.trust.as_ref().and_then(Trust::line);
-        let tint = if self.address.is_empty() {
-            self.sender.clone()
-        } else {
-            self.address.clone()
-        };
         let subject = h_flex()
             .items_start()
             .gap(space.md)
@@ -199,6 +215,14 @@ impl RenderOnce for ReaderHeader {
                         .on_click(move |event, window, cx| handler(event, window, cx)),
                 )
             });
+        let closed = self.trust.as_ref().is_some_and(|trust| trust.missing_key);
+        let get_key = self.on_get_key.filter(|_| closed).map(|(label, handler)| {
+            Button::new("get-key")
+                .outline()
+                .small()
+                .label(label)
+                .on_click(move |event, window, cx| handler(event, window, cx))
+        });
         let trust_line = line.map(|line| {
             let (glyph, text) = colors(line.tone, theme);
             h_flex()
@@ -218,7 +242,7 @@ impl RenderOnce for ReaderHeader {
                         .text_color(glyph)
                         .child(Icon::new(icon(line.tone)).small()),
                 )
-                .child(div().min_w_0().child(line.text))
+                .child(div().min_w_0().child(line.text.clone()).test_text(line.text))
                 .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
                     line.child(
                         Button::new("review-key")
@@ -245,13 +269,11 @@ impl RenderOnce for ReaderHeader {
                 h_flex()
                     .items_start()
                     .gap(space.md)
-                    .child(
-                        div()
-                            .id("reader-avatar")
-                            .test_support()
-                            .flex_shrink_0()
-                            .child(Avatar::new(&self.sender, &tint).diameter(theme::reader_avatar_size())),
-                    )
+                    .child(self.avatar.unwrap_or_else(|| {
+                        Avatar::of_sender(&self.sender, &self.address)
+                            .diameter(theme::reader_avatar_size())
+                            .into_any_element()
+                    }))
                     .child(
                         v_flex()
                             .flex_1()
@@ -275,7 +297,8 @@ impl RenderOnce for ReaderHeader {
                                         .child(recipients),
                                 )
                             })
-                            .children(trust_line.map(|line| div().pt(space.xs).child(line))),
+                            .children(trust_line.map(|line| div().pt(space.xs).child(line)))
+                            .children(get_key.map(|button| h_flex().pt(space.sm).child(button))),
                     ),
             )
     }

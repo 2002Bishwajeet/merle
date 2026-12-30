@@ -3,11 +3,12 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled, TestSupportExt as _, Window, div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::Avatar;
+use crate::photo::Photo;
 use crate::theme::{self, StyledText as _, TextRole};
 
 pub use engine::Density;
@@ -25,6 +26,7 @@ const KEPT_HERE: &str = "On this computer";
 pub struct MessageRow {
     sender: SharedString,
     address: SharedString,
+    photo: Option<Photo>,
     count: usize,
     subject: SharedString,
     snippet: SharedString,
@@ -52,6 +54,7 @@ impl MessageRow {
         Self {
             sender: sender.into(),
             address: SharedString::default(),
+            photo: None,
             count: 1,
             subject: subject.into(),
             snippet: SharedString::default(),
@@ -78,6 +81,12 @@ impl MessageRow {
         self
     }
 
+    /// The sender's photo, in place of their letter.
+    pub(crate) fn photo(mut self, photo: Option<Photo>) -> Self {
+        self.photo = photo;
+        self
+    }
+
     /// How many messages the row's thread holds.
     pub fn count(mut self, count: usize) -> Self {
         self.count = count;
@@ -89,7 +98,7 @@ impl MessageRow {
         self
     }
 
-    /// A label chip at the end of a comfortable row's second line.
+    /// A label chip at the end of a comfortable row's second line, or before a compact row's time.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
@@ -188,8 +197,9 @@ impl MessageRow {
             0 | 1 => String::new(),
             count => format!("{count} messages, "),
         };
+        let label = self.label.as_ref().map_or_default(|label| format!(", {label}"));
         format!(
-            "{checked}{unread}{flagged}{kept_here}{}, {count}{}, {}",
+            "{checked}{unread}{flagged}{kept_here}{}, {count}{}, {}{label}",
             self.sender, self.subject, self.date
         )
         .into()
@@ -287,12 +297,9 @@ impl MessageRow {
                 .size(theme::avatar_size())
                 .into_any_element();
         }
-        let address = if self.address.is_empty() {
-            &self.sender
-        } else {
-            &self.address
-        };
-        Avatar::new(&self.sender, address).into_any_element()
+        Avatar::of_sender(&self.sender, &self.address)
+            .photo(self.photo.clone())
+            .into_any_element()
     }
 
     /// The flag and the time at the row's right edge, hidden under the buttons of a hovered row.
@@ -347,6 +354,22 @@ pub(crate) fn check_disc(checked: bool, theme: &Theme) -> Div {
         .border_color(theme.primary)
         .bg(fill)
         .child(Icon::new(IconName::Check).xsmall().text_color(check))
+}
+
+fn label_chip(label: SharedString, theme: &Theme) -> impl IntoElement + use<> {
+    h_flex()
+        .id("label-chip")
+        .test_support()
+        .aria_label(label.clone())
+        .flex_shrink_0()
+        .max_w(theme::label_chip_width())
+        .h(theme::chip_height())
+        .px(theme.spacing_tokens().sm)
+        .rounded(theme::chip_radius())
+        .bg(theme.secondary)
+        .text_role(TextRole::Chip)
+        .text_color(theme.foreground)
+        .child(div().min_w_0().truncate().child(label))
 }
 
 impl RenderOnce for MessageRow {
@@ -415,25 +438,11 @@ impl RenderOnce for MessageRow {
                         .child(self.meta(space.sm, theme)),
                 )
                 .child(
-                    h_flex().gap(space.sm).child(summary).when_some(
+                    h_flex().gap(space.sm).child(summary).children(
                         self.label
                             .clone()
-                            .or_else(|| self.kept_here.then(|| KEPT_HERE.into())),
-                        |line, label| {
-                            line.child(
-                                h_flex()
-                                    .id("label-chip")
-                                    .test_support()
-                                    .flex_shrink_0()
-                                    .h(theme::chip_height())
-                                    .px(space.sm)
-                                    .rounded(theme::chip_radius())
-                                    .bg(theme.secondary)
-                                    .text_role(TextRole::Chip)
-                                    .text_color(theme.foreground)
-                                    .child(label),
-                            )
-                        },
+                            .or_else(|| self.kept_here.then(|| KEPT_HERE.into()))
+                            .map(|label| label_chip(label, theme)),
                     ),
                 )
                 .into_any_element(),
@@ -448,6 +457,7 @@ impl RenderOnce for MessageRow {
                         .flex_shrink_0(),
                 )
                 .child(summary)
+                .children(self.label.clone().map(|label| label_chip(label, theme)))
                 .child(self.meta(space.sm, theme))
                 .into_any_element(),
         };

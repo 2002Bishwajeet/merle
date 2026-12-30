@@ -125,6 +125,16 @@ An empty folder shows a single object cut out of one of the same prints. Each sh
 | Junk | The chimera | *Le Stryge* |
 | Trash | A plume of smoke | *Le Pont-au-Change* |
 
+## Sample photos
+
+Settings › Inbox shows three made-up people with photos, and the UI checks put mail from them in the list. Their faces are details of paintings by Édouard Manet in The Metropolitan Museum of Art, public domain (CC0), 96 px a side in `crates/app/assets/people/`.
+
+| Person | Met object number |
+|---|---|
+| Inès Laurent | [436958](https://www.metmuseum.org/art/collection/search/436958) |
+| Nora Lindqvist | [436959](https://www.metmuseum.org/art/collection/search/436959) |
+| Hugo Brandt | [436953](https://www.metmuseum.org/art/collection/search/436953) |
+
 ## Reference pictures
 
 The pictures in `docs/design/` are mock-ups with demo people, not screenshots of the app. Their faces are details of paintings in The Metropolitan Museum of Art, public domain (CC0). Nobody shown is a user, and none of these pictures ships in the app.
