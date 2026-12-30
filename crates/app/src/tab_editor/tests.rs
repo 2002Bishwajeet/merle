@@ -202,6 +202,34 @@ async fn a_new_tab_is_discarded_off_the_ui_thread_and_only_once(cx: &mut TestApp
     assert_eq!((kept(&demo, cx), toasts(cx)), (before, said));
 }
 
+/// Quits with a new tab open, its window closed first or not, and has the store without that tab.
+async fn quit_with_a_new_tab(cx: &mut TestAppContext, close_first: bool) {
+    let demo = sorted_demo(cx, 1).await;
+    click(&demo, cx, "new-tab");
+    let stored = |cx: &mut TestAppContext| {
+        let settings = cx.update(|cx| demo.mail.read(cx).store().settings());
+        settings.unwrap().categories.tabs.len()
+    };
+    let made = stored(cx);
+    drop(demo.inbox);
+    if close_first {
+        cx.update_window(demo.window, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.quit();
+    assert_eq!(stored(cx), made - 1);
+}
+
+#[gpui_kit::test]
+async fn quitting_with_a_new_tab_open_leaves_none_behind(cx: &mut TestAppContext) {
+    quit_with_a_new_tab(cx, false).await;
+}
+
+#[gpui_kit::test]
+async fn closing_the_last_window_with_a_new_tab_open_leaves_none_behind(cx: &mut TestAppContext) {
+    quit_with_a_new_tab(cx, true).await;
+}
+
 #[gpui_kit::test]
 async fn return_and_comma_add_a_rule_and_backspace_removes_the_last(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;

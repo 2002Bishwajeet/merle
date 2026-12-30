@@ -152,7 +152,7 @@ pub(crate) struct TabEditor {
     failed: Option<(SharedString, SharedString)>,
     /// The gap between rows a dragged one would land in: before the row there.
     landing: Option<usize>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl EventEmitter<TabEditorEvent> for TabEditor {}
@@ -198,6 +198,10 @@ impl TabEditor {
             editor.finish(cx);
         })
         .detach();
+        let quitting = cx.on_app_quit(|editor, cx| {
+            editor.finish(cx);
+            editor.mail.update(cx, |mail, _| mail.finish_discarding())
+        });
         let mut editor = Self {
             mail,
             focus: cx.focus_handle(),
@@ -212,7 +216,7 @@ impl TabEditor {
             saved: None,
             failed: None,
             landing: None,
-            _subscriptions: [changes, picks],
+            _subscriptions: [changes, picks, quitting],
         };
         editor.read_rules(cx);
         editor.look(Duration::ZERO, cx);
@@ -425,13 +429,7 @@ impl TabEditor {
         let unnamed = self.open.take().is_some_and(|open| open.fresh);
         let discarded = (unnamed && rules.is_empty()).then_some(tab);
         if let Some(tab) = discarded {
-            let deleting = self.mail.update(cx, |mail, cx| mail.delete_tab(tab, cx));
-            cx.spawn(async move |_| {
-                if let Err(error) = deleting.await {
-                    log::warn!("a tab without a name wasn't deleted: {error}");
-                }
-            })
-            .detach();
+            self.mail.update(cx, |mail, cx| mail.discard_tab(tab, cx));
         }
         self.list.update(cx, |list, _| {
             list.delegate_mut().set_rows(Rows::Nothing, Vec::new());

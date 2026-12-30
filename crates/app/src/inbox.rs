@@ -8904,7 +8904,7 @@ pub(crate) mod tests {
             cx.update_window(demo.window, |_, window, cx| {
                 window.render_frame(cx);
                 let from = window.find("list-edge").bounds().center();
-                let to = gpui_kit::point(from.x - gpui_kit::px(40.), from.y);
+                let to = gpui_kit::point(from.x - theme::list_gutter() * 2., from.y);
                 window.pointer_down(from, MouseButton::Left, cx);
                 // The first move starts the drag, the next is one of it.
                 window.pointer_move(to, Some(MouseButton::Left), cx);
@@ -8925,7 +8925,7 @@ pub(crate) mod tests {
         let (dragged, unsaved) = widths(cx);
         demo.press(cx, "escape");
         let cancelled = widths(cx);
-        let in_the_sidebar = gpui_kit::point(gpui_kit::px(2.), to.y);
+        let in_the_sidebar = gpui_kit::point(theme::list_gutter(), to.y);
         let_go_at(cx, in_the_sidebar);
         assert!(dragged < before, "{dragged} < {before}");
         assert_eq!(

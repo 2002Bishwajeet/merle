@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 
-use engine::{AccountId, Categories, Category, MailboxId, MailboxRole, TabRule};
+use engine::{AccountId, Categories, Category, MailboxId, MailboxRole, TabRefused, TabRule};
 use gpui_kit::{App, AppContext as _, Context, Task};
-use mail_store::{DeletedTab, TabPreview};
+use mail_store::{DeletedTab, Error, TabPreview};
 
 use super::{Mail, MailEvent};
 use crate::reasons::said;
@@ -79,6 +79,35 @@ impl Mail {
             this.update(cx, Self::tabs_changed).ok();
             Ok(deleted)
         })
+    }
+
+    /// Deletes a new tab that was left without a name and rules.
+    pub(crate) fn discard_tab(&mut self, tab: Category, cx: &mut Context<Self>) {
+        self.discarding.push(tab);
+        let deleting = self.delete_tab(tab, cx);
+        cx.spawn(async move |this, cx| {
+            let deleted = deleting.await;
+            this.update(cx, |mail, _| mail.discarding.retain(|&other| other != tab))
+                .ok();
+            if let Err(error) = deleted {
+                log::warn!("a tab without a name wasn't deleted: {error}");
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes the tabs of [`Mail::discard_tab`] the background hasn't got to yet, as nothing waits for
+    /// it on quitting. Blocks, as [`Mail::send_held_now`] does.
+    pub(crate) fn finish_discarding(&mut self) -> impl Future<Output = ()> + use<> {
+        let (bodies, discarding) = (self.bodies(), std::mem::take(&mut self.discarding));
+        async move {
+            for tab in discarding {
+                match bodies.with_store(|store| store.delete_tab(tab)) {
+                    Ok(_) | Err(Error::Tab(TabRefused::Deleted)) => {}
+                    Err(error) => log::warn!("quit with a tab without a name left: {error}"),
+                }
+            }
+        }
     }
 
     /// Brings back a tab with its rules and its mail.
