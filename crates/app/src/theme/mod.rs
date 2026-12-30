@@ -374,6 +374,22 @@ pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
 }
 
+/// The keyboard sheet's width, where the window has room for it.
+pub fn keyboard_sheet_width() -> Rems {
+    rems(860. / REM_SIZE)
+}
+
+/// What the keyboard sheet leaves clear between itself and the window's edges.
+pub fn keyboard_sheet_margin() -> Pixels {
+    px(32.)
+}
+
+/// How tall the keyboard sheet's columns and foot may be for the dialog around them to stay inside its margin:
+/// less the margins, the dialog's `padding`, twice, its title (1.25 rem), the gap under that (0.5 rem) and its border.
+pub fn keyboard_sheet_height(window: Pixels, padding: Pixels, rem: Pixels) -> Pixels {
+    window - keyboard_sheet_margin() * 2. - padding * 2. - rems(1.75).to_pixels(rem) - px(2.)
+}
+
 /// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
 pub fn import_list_height() -> Rems {
     rems(240. / REM_SIZE)

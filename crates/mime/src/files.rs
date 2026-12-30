@@ -183,6 +183,29 @@ pub fn is_executable(name: &str, content_type: &str) -> bool {
             .any(|candidate| candidate.eq_ignore_ascii_case(content_type))
 }
 
+/// What a file is, as far as the icon beside its name tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Image,
+    Archive,
+    Text,
+    Other,
+}
+
+impl FileKind {
+    pub fn of(content_type: &str) -> FileKind {
+        if content_type.starts_with("image/") {
+            FileKind::Image
+        } else if content_type.contains("zip") || content_type.contains("compressed") {
+            FileKind::Archive
+        } else if content_type.starts_with("text/") || content_type == "application/pdf" {
+            FileKind::Text
+        } else {
+            FileKind::Other
+        }
+    }
+}
+
 /// `name` safe on every system the mail may reach: [`sanitize_filename`] by Windows rules too.
 pub fn portable_filename(name: &str) -> String {
     sanitize_filename(name, true)
@@ -269,6 +292,20 @@ pub fn declared_type_fits(content_type: &str, data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_is_told_by_its_type() {
+        for (content_type, kind) in [
+            ("image/svg+xml", FileKind::Image),
+            ("application/zip", FileKind::Archive),
+            ("application/x-compressed-tar", FileKind::Archive),
+            ("text/csv", FileKind::Text),
+            ("application/pdf", FileKind::Text),
+            ("application/octet-stream", FileKind::Other),
+        ] {
+            assert_eq!(FileKind::of(content_type), kind, "{content_type}");
+        }
+    }
 
     #[test]
     fn windows_paths_become_one_file_name() {

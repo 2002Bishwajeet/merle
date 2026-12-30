@@ -33,6 +33,7 @@ mod gravatar;
 mod import_dialog;
 mod inbox;
 mod inbox_tabs;
+mod keyboard_sheet;
 mod keys;
 mod later;
 pub mod mail;
@@ -188,6 +189,8 @@ enum Show {
     Updates,
     /// A message to write.
     Compose,
+    /// The keys, in the sheet that lists them.
+    Keyboard,
 }
 
 impl Show {
@@ -199,6 +202,11 @@ impl Show {
             // Compose would open behind the dialog.
             Self::Compose if window.has_active_dialog(cx) => {}
             Self::Compose => inbox.update(cx, |inbox, cx| inbox.new_message(&NewMessage, window, cx)),
+            Self::Keyboard => {
+                inbox.update(cx, |inbox, cx| {
+                    inbox.show_keyboard(&inbox::ShowKeyboard, window, cx);
+                });
+            }
         }
     }
 }
@@ -233,6 +241,11 @@ pub(crate) fn check_for_updates(cx: &mut App) {
 /// Brings the Inbox window up as [`open_inbox`] does, with a message to write.
 pub(crate) fn compose_message(cx: &mut App) {
     bring_up(Some(Show::Compose), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with the keyboard sheet over it.
+pub(crate) fn show_keyboard(cx: &mut App) {
+    bring_up(Some(Show::Keyboard), cx);
 }
 
 /// Has every account look for new mail now, window or no window.

@@ -12,6 +12,8 @@ mod download;
 mod fetch;
 pub mod homebase;
 mod inbox;
+pub mod later;
+pub mod meeting;
 pub mod openpgp;
 mod outbox;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -20,6 +22,7 @@ pub mod smime;
 #[cfg(test)]
 mod tests;
 pub mod trust;
+pub mod unsubscribe;
 mod worker;
 
 pub use download::{Download, Downloads, Transfer, kept, put_in_place, staged, write_kept};
