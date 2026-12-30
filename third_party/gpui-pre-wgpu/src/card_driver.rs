@@ -47,7 +47,9 @@ fn libraries(directories: &[PathBuf]) -> Vec<PathBuf> {
         .iter()
         .filter_map(|directory| fs::read_dir(directory).ok())
         .flatten()
-        .filter_map(|manifest| library(&manifest.ok()?.path()))
+        .filter_map(|manifest| Some(manifest.ok()?.path()))
+        .filter(|manifest| manifest.extension().is_some_and(|extension| extension == "json"))
+        .filter_map(|manifest| library(&manifest))
         .collect();
     libraries.sort();
     libraries.dedup();
@@ -366,6 +368,7 @@ mod tests {
             "/usr/lib64/libvulkan_radeon.so",
         );
         manifest(&directory, "intel_icd.json", "../lib/libvulkan_intel.so");
+        manifest(&directory, "radeon_icd.json.disabled", "libdisabled.so");
         fs::write(directory.join("broken_icd.json"), "{").unwrap();
 
         let found = libraries(&[directory.join("missing"), directory.clone()]);
