@@ -1,4 +1,3 @@
-use std::cmp::Ordering;
 use std::fmt;
 use std::time::{Duration, SystemTime};
 
@@ -88,10 +87,9 @@ impl PublicKey {
     }
 
     /// The key with every signature, user ID, photo and subkey that it or `copy`, another copy of it,
-    /// has. For each of those the newest signature counts, whichever copy it came in. The copy signed last
-    /// says when the key expires: where the other one would change that, the signatures in it that name an
-    /// end are left out, and so is a user ID without any other signature. Refused when `copy` is of another
-    /// key or the two are too large together, so that a key can't grow with every copy.
+    /// has, but for a direct key signature whose end for the key the other copy has since overruled. For
+    /// each of those the newest signature counts, whichever copy it came in. Refused when `copy` is of
+    /// another key or the two are too large together, so that a key can't grow with every copy.
     pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
         let (print, other) = (self.fingerprint(), copy.fingerprint());
         if print != other {
@@ -101,11 +99,7 @@ impl PublicKey {
         if key.write_len() + copy.write_len() > 2 * MAX_KEY_BYTES {
             return Err(Error::KeyTooLarge(print.0));
         }
-        let signed_last = match last_signed(&key.details).cmp(&last_signed(&copy.details)) {
-            Ordering::Less => Some(copy.details.clone()),
-            Ordering::Equal => None,
-            Ordering::Greater => Some(key.details.clone()),
-        };
+        let copies = [key.details.clone(), copy.details.clone()];
         let (details, more) = (&mut key.details, copy.details);
         add_signatures(&mut details.revocation_signatures, more.revocation_signatures);
         add_signatures(&mut details.direct_signatures, more.direct_signatures);
@@ -121,9 +115,7 @@ impl PublicKey {
             |photo| photo.attr.to_bytes(),
             |photo| &mut photo.signatures,
         )?;
-        if let Some(signed_last) = signed_last {
-            keep_end_of(details, &signed_last);
-        }
+        drop_overruled_end(details, &copies);
         key.public_subkeys = united(
             key.public_subkeys.into_iter().chain(copy.public_subkeys),
             |subkey| subkey.key.to_bytes(),
@@ -369,33 +361,28 @@ fn add_signatures(signatures: &mut Vec<Signature>, more: Vec<Signature>) {
     }
 }
 
-/// When the primary key last signed itself or a user ID.
-fn last_signed(details: &SignedKeyDetails) -> Option<Timestamp> {
-    primary_signatures(details)
-        .filter(|sig| sig.typ() != Some(SignatureType::CertRevocation))
-        .filter_map(Signature::created)
-        .max()
-}
-
-fn primary_signatures(details: &SignedKeyDetails) -> impl Iterator<Item = &Signature> {
-    let users = details.users.iter().flat_map(|user| &user.signatures);
-    details.direct_signatures.iter().chain(users)
-}
-
-/// Drops the signatures of `merged` that name an end for the key and that `signed_last`, the copy in it
-/// that was signed last, lacks, if the key would otherwise not last as long as that copy says.
-fn keep_end_of(merged: &mut SignedKeyDetails, signed_last: &SignedKeyDetails) {
+/// Drops the direct key signatures of `merged` that name an end for the key when a newer certification says
+/// how long it lasts and came only in the one of the two `copies` without such a signature. They would
+/// count before any certification.
+fn drop_overruled_end(merged: &mut SignedKeyDetails, copies: &[SignedKeyDetails; 2]) {
     // No signature has expired by then, so the answer doesn't change with the day of the merge.
     let at = SystemTime::UNIX_EPOCH;
-    if primary_lifetime(merged, at) == primary_lifetime(signed_last, at) {
+    let Some(certified) = certified_last(merged, at) else {
         return;
-    }
-    let stays = |sig: &Signature| {
-        !names_end(sig) || primary_signatures(signed_last).any(|known| known.signature() == sig.signature())
     };
-    merged.direct_signatures.retain(stays);
-    for user in &mut merged.users {
-        user.signatures.retain(stays);
+    let has = |copy: &SignedKeyDetails| {
+        let mut signatures = copy.users.iter().flat_map(|user| &user.signatures);
+        signatures.any(|sig| sig.signature() == certified.signature())
+    };
+    let overrules = |copy, other| {
+        has(copy) && !has(other) && direct_end(copy, at).is_none() && direct_end(other, at).is_some()
+    };
+    let [one, other] = copies;
+    if overrules(one, other) || overrules(other, one) {
+        let since = certified.created();
+        merged
+            .direct_signatures
+            .retain(|sig| !names_end(sig) || sig.created() >= since);
     }
 }
 
@@ -681,17 +668,34 @@ fn stands_for(
     }
 }
 
-/// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
-/// else from the user ID certified last among those whose newest signature names a lifetime.
+/// How long the primary key lasts: what its newest direct key signature says, or else the certification
+/// that says so last.
 fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<ExpirationDuration> {
-    let users = details
-        .users
-        .iter()
-        .filter_map(|user| newest(&user.signatures, at));
-    newest(&details.direct_signatures, at)
-        .filter(|sig| names_end(sig))
-        .or_else(|| newest(users.filter(|sig| names_end(sig)), at))?
+    direct_end(details, at)
+        .or_else(|| certified_last(details, at))?
         .key_expiration_time()
+}
+
+/// The newest direct key signature, if it names an end for the key.
+fn direct_end(details: &SignedKeyDetails, at: SystemTime) -> Option<&Signature> {
+    newest(&details.direct_signatures, at).filter(|sig| names_end(sig))
+}
+
+/// The certification that says last how long the key lasts, among the newest of each user ID. As in GnuPG,
+/// one without an end says nothing, so that a user ID added later doesn't lift the end the others name.
+/// Unlike there, it does when an older one of the same user ID names an end: the owner took it off, and a
+/// user ID that the renewed copy lacked must not bring it back.
+fn certified_last(details: &SignedKeyDetails, at: SystemTime) -> Option<&Signature> {
+    let says = details.users.iter().filter_map(|user| {
+        let last = newest(&user.signatures, at)?;
+        let took_end_off = last.typ() != Some(SignatureType::CertRevocation)
+            && user
+                .signatures
+                .iter()
+                .any(|sig| names_end(sig) && sig.created() < last.created());
+        (names_end(last) || took_end_off).then_some(last)
+    });
+    says.max_by_key(|sig| (sig.created(), names_end(sig)))
 }
 
 fn names_end(sig: &Signature) -> bool {

@@ -72,13 +72,14 @@ fn the_newest_signature_of_either_copy_says_when_the_key_expires() {
 }
 
 #[test]
-fn the_copy_signed_last_says_when_the_key_expires() {
+fn an_end_that_only_the_older_copy_names_does_not_come_back() {
     let bob = bob();
     let with_work = bob.clone().add_unsigned_user(&format!("<{WORK}>"));
     let old = bob.certify(1, Some(30));
     let renewed = |days| old.clone().certify(20, days);
     for (older, newer, end) in [
         (with_work.certify(1, Some(30)), renewed(None), None),
+        (old.clone().sign_directly(1, Some(30)), renewed(None), None),
         (
             old.clone().sign_directly(1, Some(30)),
             renewed(Some(400)),
@@ -92,6 +93,7 @@ fn the_copy_signed_last_says_when_the_key_expires() {
     ] {
         for merged in both_ways(&older, &newer) {
             assert_eq!(merged.expires(day(25)), end);
+            assert_eq!(merged.emails(), older.public_key().emails());
         }
         for merged in both_ways(&older.revoke(5), &newer) {
             assert_eq!(merged.check_encrypts_for(BOB, day(25)), Err(Unusable::Revoked));
@@ -100,12 +102,28 @@ fn the_copy_signed_last_says_when_the_key_expires() {
 }
 
 #[test]
-fn a_user_id_stays_when_the_end_it_named_goes() {
-    let bob = bob();
-    let with_work = bob.clone().add_unsigned_user(&format!("<{WORK}>"));
-    let older = with_work.certify_plainly(1).certify(2, Some(30));
-    for merged in both_ways(&older, &bob.certify(20, None)) {
-        assert_eq!((merged.expires(day(25)), merged.has_email(WORK)), (None, true));
+fn an_extension_stays_when_the_other_copy_only_gained_a_user_id() {
+    let old = bob().certify(1, Some(30));
+    let with_work = old.clone().add_unsigned_user(&format!("<{WORK}>"));
+    let gained = with_work.certify_user(1, 20, None);
+    assert_eq!(gained.public_key().expires(day(25)), Some(day(30)));
+
+    for extended in [
+        old.clone().certify(10, Some(400)),
+        old.sign_directly(10, Some(400)),
+    ] {
+        for merged in both_ways(&extended, &gained) {
+            assert_eq!(merged.expires(day(25)), Some(day(400)));
+            assert_eq!(merged.emails(), [BOB, WORK]);
+        }
+    }
+}
+
+#[test]
+fn a_direct_end_that_both_copies_name_stays() {
+    let old = bob().sign_directly(1, Some(30));
+    for merged in both_ways(&old, &old.clone().certify(20, None)) {
+        assert_eq!(merged.expires(day(25)), Some(day(30)));
     }
 }
 
