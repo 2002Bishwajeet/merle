@@ -778,6 +778,8 @@ mod tests {
                     "panel"
                 } else if reader.contains_focused(window, cx) {
                     "reader"
+                } else if inbox.folded_focus.contains_focused(window, cx) {
+                    "strip"
                 } else {
                     "list"
                 }
@@ -873,6 +875,36 @@ mod tests {
             (focus, subject.as_deref()),
             (vec!["panel", "list", "reader", "panel"], Some("Lisbon")),
             "back in the field it left"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn f6_goes_to_the_folded_drafts_beside_an_answer_and_the_tab_editor(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |store| {
+            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
+        })
+        .await;
+        opened.compose(cx, "Lunch", "At noon");
+        let round = |cx: &mut TestAppContext| {
+            [(); 4].map(|()| {
+                opened.press(cx, &["f6"]);
+                opened.focus(cx)
+            })
+        };
+        opened.press(cx, &["escape", "r"]);
+        opened.settle(cx);
+        let answers = opened.draft(cx).and_then(|draft| draft.answers);
+        assert!(answers.is_some(), "an answer is open over the folded draft");
+        assert_eq!(opened.focus(cx), "panel", "in the answer");
+        assert_eq!(round(cx), ["strip", "list", "reader", "panel"]);
+        opened.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::inbox_tabs::EditTabs), cx);
+        });
+        opened.settle(cx);
+        assert_eq!(
+            round(cx),
+            ["strip", "list", "strip", "list"],
+            "it hides the answer"
         );
     }
 
@@ -1571,7 +1603,7 @@ mod tests {
                 parts.push(opened.bounds(cx, more).expect("the others are behind it"));
                 for part in parts {
                     assert!(part.left() >= right, "{part:?} starts before {right:?}");
-                    assert!(part.size.width > px(24.), "{part:?} can be hit");
+                    assert!(part.size.width > area(24., 24.).width, "{part:?} can be hit");
                     right = part.right();
                 }
                 assert!(right <= strip.right(), "{right:?} in {strip:?}");

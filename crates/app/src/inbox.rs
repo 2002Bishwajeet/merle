@@ -4229,9 +4229,10 @@ impl Inbox {
         }
     }
 
-    /// Whether the open drafts are folded away, none of them in the panel.
+    /// Whether the strip of the drafts folded away is on screen: none of them is in the panel, and no
+    /// page stands in place of the mail.
     pub(crate) fn folded(&self, cx: &App) -> bool {
-        !self.open_drafts.all().is_empty() && self.panel(cx).is_none()
+        self.no_page_open() && !self.open_drafts.all().is_empty() && self.panel(cx).is_none()
     }
 
     /// Folds the panel away: its draft is kept, and stays open with the others in the strip.
@@ -4374,35 +4375,46 @@ impl Inbox {
             )
     }
 
-    /// Puts the focus in the pane after the one that has it: the list, the reader and the message
-    /// being written or the strip of the drafts folded away, as far as they are on screen.
+    /// Puts the focus in the pane after the one that has it: the list, the reader, the message
+    /// being written and the strip of the drafts folded away, as far as they are on screen.
     fn focus_next_pane(&mut self, _: &FocusNextPane, window: &mut Window, cx: &mut Context<Self>) {
         if self.large(cx) {
             return;
         }
         let reader = self.reader.focus_handle(cx);
-        let writing = self.compose.as_ref().map(|open| open.focus_handle(cx));
+        let writing = self
+            .compose
+            .as_ref()
+            .filter(|open| self.shows_mail() || open.read(cx).floats());
         let shown = [
             !self.shows_mail() || !self.one_pane || !self.reading && !self.covered(cx),
             self.shows_mail()
                 && !self.reader_hidden(cx)
                 && !self.shows_draft(cx)
                 && self.reader.read(cx).shown().is_some(),
-            writing.is_some() || self.shows_mail() && self.folded(cx),
+            writing.is_some(),
+            self.folded(cx),
         ];
-        let writing = writing.unwrap_or_else(|| self.folded_focus.clone());
-        let at = match writing.contains_focused(window, cx) {
-            true => 2,
-            false => usize::from(reader.contains_focused(window, cx)),
-        };
+        let panes = [
+            Some(reader.clone()),
+            writing.map(|open| open.focus_handle(cx)),
+            Some(self.folded_focus.clone()),
+        ];
+        let at = panes
+            .iter()
+            .position(|pane| {
+                pane.as_ref()
+                    .is_some_and(|pane| pane.contains_focused(window, cx))
+            })
+            .map_or(0, |beside_list| beside_list + 1);
         let next = (1..shown.len())
             .map(|step| (at + step) % shown.len())
             .find(|&pane| shown[pane]);
-        match (next, &self.compose) {
+        match (next, writing) {
             (Some(0), _) => self.focus_main(window, cx),
             (Some(1), _) => reader.focus(window, cx),
-            (Some(_), Some(open)) => open.update(cx, |open, cx| open.focus_where_left(window, cx)),
-            (Some(_), None) => self.first_folded.focus(window, cx),
+            (Some(2), Some(open)) => open.update(cx, |open, cx| open.focus_where_left(window, cx)),
+            (Some(_), _) => self.first_folded.focus(window, cx),
             (None, _) => {}
         }
     }
@@ -6380,7 +6392,7 @@ impl Render for Inbox {
             self.dragged_in = None;
             self.carried = CarriedOver::default();
         }
-        let toasts = theme::toast_bottom(self.shows_mail() && self.folded(cx), window);
+        let toasts = theme::toast_bottom(self.folded(cx), window);
         if cx.theme().notification.margins.bottom != toasts {
             gpui_kit::component::Theme::global_mut(cx)
                 .notification
