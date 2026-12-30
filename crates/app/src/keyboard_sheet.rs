@@ -484,7 +484,7 @@ mod tests {
             (TextSize::Largest, 700.),
             (TextSize::Largest, 520.),
         ] {
-            let window = size(px(900.), px(height));
+            let window = size(theme::narrow_window_size().width, px(height));
             cx.simulate_window_resize(demo.window, window);
             demo.mail.update(cx, |mail, cx| {
                 mail.change_settings(|settings| settings.text_size = text_size, cx)
