@@ -2,18 +2,119 @@
 //! the message beside it stays readable. Here are its place and size, its top strip, and Large, the
 //! same message over a scrim in the middle of the window.
 
+use engine::AccountId;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div, ease_out_quint, point, size,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Entity, FontWeight, Global,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, ease_out_quint, point,
+    prelude::FluentBuilder as _, size,
 };
 
 use crate::components::{Hint, Hinted as _};
 use crate::compose::{self, Close, Compose};
-use crate::theme::{self, StyledText as _, TextRole};
+use crate::inbox::Inbox;
+use crate::inbox_tabs::{fit, more_button, more_width};
+use crate::theme::{self, StyledText as _, TextRole, label_width};
+
+/// A new message in the panel's strip.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenDraft {
+    pub(crate) id: u64,
+    pub(crate) account: AccountId,
+    /// As of when it was last in front.
+    pub(crate) name: SharedString,
+    /// Nobody has written in it, so the store doesn't have it.
+    pub(crate) blank: bool,
+    /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
+    pub(crate) protection_chosen: bool,
+}
+
+/// The new messages open in the panel, in the order they were opened: tabs in its strip, or folded
+/// under the list. Only the one in front has an editor. They stay open while the window is closed, until
+/// Merle quits.
+#[derive(Debug, Default)]
+pub(crate) struct OpenDrafts {
+    drafts: Vec<OpenDraft>,
+    /// The one in front, or the last that was.
+    front: Option<u64>,
+}
+
+impl Global for OpenDrafts {}
+
+impl OpenDrafts {
+    pub(crate) fn all(&self) -> &[OpenDraft] {
+        &self.drafts
+    }
+
+    pub(crate) fn get(&self, id: u64) -> Option<&OpenDraft> {
+        self.drafts.iter().find(|draft| draft.id == id)
+    }
+
+    /// Puts `draft` in front, at its place or after the others. What it was if it was among them.
+    pub(crate) fn bring(&mut self, draft: OpenDraft) -> Option<OpenDraft> {
+        self.front = Some(draft.id);
+        let was = self.get(draft.id).cloned();
+        if !self.note(&draft) {
+            self.drafts.push(draft);
+        }
+        was
+    }
+
+    /// Takes over the name and state of `draft`, if it is among them.
+    pub(crate) fn note(&mut self, draft: &OpenDraft) -> bool {
+        let known = self.drafts.iter_mut().find(|open| open.id == draft.id);
+        known.map(|open| open.clone_from(draft)).is_some()
+    }
+
+    /// Takes draft `id` out, and says which one was beside it.
+    pub(crate) fn remove(&mut self, id: u64) -> Option<u64> {
+        let at = self.drafts.iter().position(|draft| draft.id == id)?;
+        self.drafts.remove(at);
+        let beside = self.drafts.get(at).or(self.drafts.last())?;
+        Some(beside.id)
+    }
+
+    pub(crate) fn retain(&mut self, stays: impl FnMut(&OpenDraft) -> bool) {
+        self.drafts.retain(stays);
+    }
+
+    /// The draft after `id`, or with `forward` false the one before it, round from one end to the other.
+    pub(crate) fn beside(&self, id: u64, forward: bool) -> Option<u64> {
+        let at = self.drafts.iter().position(|draft| draft.id == id)?;
+        let steps = if forward { 1 } else { self.drafts.len() - 1 };
+        let beside = &self.drafts[(at + steps) % self.drafts.len()];
+        Some(beside.id)
+    }
+
+    /// The two drafts the folded strip shows, the last one in front among them, and the others.
+    fn folded(&self) -> (Vec<&OpenDraft>, Vec<&OpenDraft>) {
+        let last = self.drafts.iter().position(|draft| Some(draft.id) == self.front);
+        let last = last.unwrap_or_default();
+        let firsts = if last < 2 { 2 } else { 1 };
+        let (shown, others): (Vec<_>, Vec<_>) = self
+            .drafts
+            .iter()
+            .enumerate()
+            .partition(|&(at, _)| at < firsts || at == last);
+        let drafts = |these: Vec<(usize, _)>| these.into_iter().map(|(_, draft)| draft).collect();
+        (drafts(shown), drafts(others))
+    }
+}
+
+/// What the user asks of the strip of the draft in front.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StripEvent {
+    /// The panel folds away, its drafts kept.
+    Fold,
+    /// This draft comes to the front.
+    Show(u64),
+    /// The draft after this one comes to the front, or the one before.
+    Step { forward: bool },
+}
 
 /// Where the panel stands in `window`: at the bottom left over the sidebar and the list, at the
 /// bottom right where one pane is shown, or in Large in the middle.
@@ -47,16 +148,28 @@ pub(crate) fn place(window: &Window, large: bool) -> Bounds<Pixels> {
     Bounds::new(origin, panel)
 }
 
+/// How the panel gets to its place, or leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Motion {
+    Still,
+    /// Opened with the pointer.
+    Rises,
+    /// Folded with the pointer: on its way out, it takes nothing.
+    Sinks,
+}
+
 /// Draws `compose` over `shell`, at `place`.
 pub(crate) fn over<E: ParentElement>(
     shell: E,
     compose: &Entity<Compose>,
     place: Bounds<Pixels>,
+    motion: Motion,
     cx: &App,
 ) -> E {
     let theme = cx.theme();
     let message = compose.read(cx);
-    let scrim = message.is_large().then(|| {
+    let sinks = motion == Motion::Sinks;
+    let scrim = (message.is_large() && !sinks).then(|| {
         div()
             .id("compose-scrim")
             .absolute()
@@ -65,7 +178,7 @@ pub(crate) fn over<E: ParentElement>(
             .occlude()
     });
     let panel = div()
-        .id("compose-panel")
+        .id(if sinks { "compose-sinks" } else { "compose-panel" })
         .test_support()
         .role(Role::Dialog)
         .aria_label(message.name(cx))
@@ -80,27 +193,37 @@ pub(crate) fn over<E: ParentElement>(
         .rounded(theme::sheet_radius())
         .shadow(theme::floating_shadow(theme))
         .occlude()
-        .child(compose.clone());
-    let panel = if message.rises() {
+        .child(compose.clone())
+        .when(sinks, |panel| panel.child(div().absolute().inset_0().occlude()));
+    let panel = if motion == Motion::Still {
+        panel.into_any_element()
+    } else {
         let (rise, duration) = theme::compose_panel_rise();
         let top = place.top();
         panel
             .with_animation(
-                ("compose-rises", message.draft_id()),
+                (if sinks { "sinks" } else { "rises" }, message.draft_id()),
                 Animation::new(duration).with_easing(ease_out_quint()),
-                move |panel, shown| panel.opacity(shown).top(top + rise * (1. - shown)),
+                move |panel, done| {
+                    let shown = if sinks { 1. - done } else { done };
+                    panel.opacity(shown).top(top + rise * (1. - shown))
+                },
             )
             .into_any_element()
-    } else {
-        panel.into_any_element()
     };
     shell.children(scrim).child(panel)
 }
 
-/// The panel's top strip: the message's `name`, then Large, or the way back from it, and Close.
-pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) -> impl IntoElement {
+/// The top strip of `message` in its panel: its name, or a tab for each open draft, then Minimise, Large
+/// or the way back from it, and Close, which with several drafts stands on the tab.
+pub(crate) fn strip(
+    message: &Compose,
+    window: &Window,
+    cx: &mut Context<Compose>,
+) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let space = theme.spacing_tokens();
+    let large = message.is_large();
     let button = |id: &'static str, icon: IconName, label: SharedString| {
         Button::new(id)
             .ghost()
@@ -121,17 +244,37 @@ pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) 
     } else {
         (IconName::Maximize2, text!("compose.large"))
     };
-    let close = text!("compose.close");
-    h_flex()
+    let minimise = text!("compose.minimise");
+    let several = message.tabs().len() > 1;
+    let strip = h_flex()
         .id("compose-strip")
         .test_support()
         .flex_none()
         .h(theme::compose_strip_height())
-        .pl(space.xl)
+        .pl(if several { space.xl - space.md } else { space.xl })
         .pr(space.lg)
         .gap(space.xs)
         .bg(theme.muted)
-        .rounded_t(theme::sheet_radius() - theme::hairline())
+        .rounded_t(theme::sheet_radius() - theme::hairline());
+    let buttons = [
+        button("compose-minimise", IconName::Minus, minimise.clone())
+            .hint(by_escape(minimise, !large), cx)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Fold))),
+        button("compose-large", icon, resize.clone())
+            .hint(by_escape(resize, large), cx)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_large(window, cx))),
+    ];
+    if several {
+        let taken = theme::control_height().to_pixels(window.rem_size()) * 2.
+            + space.xl
+            + space.lg
+            + space.xs * 2.
+            + theme::hairline() * 2.;
+        let room = place(window, large).size.width - taken;
+        return strip.child(tabs(message, room, window, cx)).children(buttons);
+    }
+    let name = message.name(cx);
+    strip
         .child(
             div()
                 .id("compose-name")
@@ -143,16 +286,278 @@ pub(crate) fn strip(name: SharedString, large: bool, cx: &mut Context<Compose>) 
                 .text_role(TextRole::Label)
                 .child(name),
         )
-        .child(
-            button("compose-large", icon, resize.clone())
-                .hint(by_escape(resize, large), cx)
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_large(window, cx))),
+        .children(buttons)
+        .child(close_button(theme::control_height(), cx))
+}
+
+fn close_button(size: gpui_kit::Rems, cx: &mut Context<Compose>) -> Button {
+    let close = text!("compose.close");
+    Button::new("compose-close")
+        .ghost()
+        .size(size)
+        .icon(Icon::new(IconName::Close))
+        .accessibility_label(close.clone())
+        .hint(Hint::new(close), cx)
+        .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx)))
+}
+
+/// A tab for each open draft that has one in `room`, the one of `message` with its Close, and the others
+/// behind "n more".
+fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compose>) -> AnyElement {
+    let space = cx.theme().spacing_tokens();
+    let rem_size = window.rem_size();
+    let widest = theme::compose_tab_max_width().to_pixels(rem_size);
+    let close = theme::tab_button_size();
+    let front = message.draft_id();
+    let drafts: Vec<_> = message
+        .tabs()
+        .iter()
+        .map(|draft| {
+            let name = match draft.id == front {
+                true => message.name(cx),
+                false => draft.name.clone(),
+            };
+            (draft.id, name)
+        })
+        .collect();
+    let whole: Vec<_> = drafts
+        .iter()
+        .map(|(id, name)| {
+            let weight = match *id == front {
+                true => FontWeight::SEMIBOLD,
+                false => FontWeight::MEDIUM,
+            };
+            label_width(name.clone(), weight, window)
+        })
+        .collect();
+    let widths: Vec<_> = drafts
+        .iter()
+        .zip(&whole)
+        .map(|((id, _), &whole)| {
+            let beside = if *id == front {
+                space.xs * 2. + close.to_pixels(rem_size)
+            } else {
+                space.md
+            };
+            whole.min(widest) + space.md + beside
+        })
+        .collect();
+    let at = drafts.iter().position(|&(id, _)| id == front).unwrap_or_default();
+    let more = more_width(drafts.len(), space.xs, window);
+    let (shown, others) = fit(&widths, at, room, more);
+    let others: Vec<_> = others.into_iter().map(|tab| drafts[tab].clone()).collect();
+    let height = theme::compose_tab_height();
+    let tabs: Vec<_> = shown
+        .into_iter()
+        .map(|tab| {
+            let (id, name) = drafts[tab].clone();
+            let theme = cx.theme();
+            if tab != at {
+                return draft_button(("compose-tab", id), name, whole[tab] > widest, cx)
+                    .role(Role::Tab)
+                    .h(height)
+                    .w(widths[tab])
+                    .px(space.md)
+                    .text_color(theme.muted_foreground)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(StripEvent::Show(id))))
+                    .into_any_element();
+            }
+            h_flex()
+                .id(("compose-tab", id))
+                .test_support()
+                .role(Role::Tab)
+                .aria_label(name.clone())
+                .aria_selected(true)
+                .h(height)
+                .w(widths[tab])
+                .min_w_0()
+                .pl(space.md)
+                .pr(space.xs)
+                .gap(space.xs)
+                .bg(theme.background)
+                .rounded_t(theme.radius)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_role(TextRole::Label)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name),
+                )
+                .child(close_button(close, cx))
+                .into_any_element()
+        })
+        .collect();
+    let this = cx.weak_entity();
+    let more = (!others.is_empty()).then(|| {
+        div().h(height).flex().items_center().child(more_drafts(
+            "compose-more",
+            others,
+            move |id, _, cx| {
+                this.update(cx, |_, cx| cx.emit(StripEvent::Show(id))).ok();
+            },
+            cx,
+        ))
+    });
+    h_flex()
+        .id("compose-tabs")
+        .test_support()
+        .role(Role::TabList)
+        .aria_label(text!("compose.open_drafts"))
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .items_end()
+        .children(tabs)
+        .children(more)
+        .into_any_element()
+}
+
+/// A button with the `name` of a draft, which its tooltip has whole when it is `cut`.
+fn draft_button(id: (&'static str, u64), name: SharedString, cut: bool, cx: &App) -> Button {
+    let button = Button::new(id).ghost().accessibility_label(name.clone()).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_role(TextRole::Label)
+            .child(name.clone()),
+    );
+    if cut {
+        button.hint(Hint::new(name), cx)
+    } else {
+        button
+    }
+}
+
+/// "n more", over a menu of the `drafts` without room, each with its name. `show` brings one to the front.
+fn more_drafts(
+    id: &'static str,
+    drafts: Vec<(u64, SharedString)>,
+    show: impl Fn(u64, &mut Window, &mut App) + Clone + 'static,
+    cx: &App,
+) -> AnyElement {
+    let spoken = plural!("compose.more_drafts", drafts.len());
+    more_button(id, drafts.len(), spoken, cx)
+        .dropdown_menu(move |menu, _, _| {
+            drafts.iter().fold(menu.scrollable(true), |menu, (id, name)| {
+                let (id, name, spoken) = (*id, name.clone(), name.clone());
+                let show = show.clone();
+                menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div()
+                            .id(("more-draft", id))
+                            .test_support()
+                            .max_w(theme::folded_drafts_width())
+                            .truncate()
+                            .child(name.clone())
+                    })
+                    .accessibility_label(spoken)
+                    .on_click(move |_, window, cx| show(id, window, cx)),
+                )
+            })
+        })
+        .into_any_element()
+}
+
+/// Cuts names of these `widths` to share `room`: a long one gets what a short one leaves.
+fn share(widths: &[Pixels], room: Pixels) -> Vec<Pixels> {
+    let count = u16::try_from(widths.len()).unwrap_or(u16::MAX).max(1);
+    let each = (room / f32::from(count)).max(Pixels::ZERO);
+    let spare = widths.iter().fold(Pixels::ZERO, |spare, &width| {
+        spare + (each - width).max(Pixels::ZERO)
+    });
+    widths
+        .iter()
+        .map(|&width| width.min(each + spare).floor())
+        .collect()
+}
+
+impl Inbox {
+    /// The drafts folded away, in a strip under what stands in a column `column` wide.
+    pub(crate) fn render_folded(
+        &self,
+        column: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        if !self.folded(cx) {
+            return None;
+        }
+        let theme = cx.theme();
+        let space = theme.spacing_tokens();
+        let (shown, others) = self.open_drafts.folded();
+        let others: Vec<_> = others
+            .into_iter()
+            .map(|draft| (draft.id, draft.name.clone()))
+            .collect();
+        let whole: Vec<_> = shown
+            .iter()
+            .map(|draft| label_width(draft.name.clone(), FontWeight::MEDIUM, window))
+            .collect();
+        let gutter = theme::list_gutter();
+        let around = space.md * 2. + space.xs * 2.;
+        let taken = shown.iter().fold(theme::hairline() * 2., |taken, _| {
+            taken + around + theme::hairline()
+        }) + match others.is_empty() {
+            true => Pixels::ZERO,
+            false => more_width(others.len(), space.xs, window) + space.xs * 2. + theme::hairline(),
+        };
+        let widest = theme::folded_drafts_width()
+            .to_pixels(window.rem_size())
+            .min(column - gutter * 2.);
+        let names = share(&whole, widest - taken);
+        let segment = || h_flex().h_full().px(space.xs).border_color(theme.border);
+        let segments: Vec<_> = shown
+            .iter()
+            .enumerate()
+            .map(|(at, draft)| {
+                let id = draft.id;
+                let button = draft_button(
+                    ("folded-draft", id),
+                    draft.name.clone(),
+                    names[at] < whole[at],
+                    cx,
+                )
+                .h(theme::control_height())
+                .w(names[at] + space.md * 2.)
+                .px(space.md)
+                .when(at == 0, |button| button.track_focus(&self.first_folded))
+                .on_click(cx.listener(move |this, _, window, cx| this.show_draft(id, window, cx)));
+                segment().when(at > 0, gpui_kit::Styled::border_l_1).child(button)
+            })
+            .collect();
+        let this = cx.weak_entity();
+        let more = (!others.is_empty()).then(|| {
+            segment().border_l_1().child(more_drafts(
+                "folded-more",
+                others,
+                move |id, window, cx| {
+                    this.update(cx, |this, cx| this.show_draft(id, window, cx)).ok();
+                },
+                cx,
+            ))
+        });
+        Some(
+            h_flex().flex_none().px(gutter).pb(space.sm).child(
+                h_flex()
+                    .id("folded-drafts")
+                    .test_support()
+                    .role(Role::Group)
+                    .aria_label(text!("compose.open_drafts"))
+                    .track_focus(&self.folded_focus)
+                    .h(theme::compose_strip_height())
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .rounded(theme.radius_lg)
+                    .shadow(theme::floating_shadow(theme))
+                    .children(segments)
+                    .children(more),
+            ),
         )
-        .child(
-            button("compose-close", IconName::Close, close.clone())
-                .hint(by_escape(close, !large), cx)
-                .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx))),
-        )
+    }
 }
 
 #[cfg(test)]
@@ -163,13 +568,13 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, ClipboardItem, Focusable as _, Point, ScrollDelta, Size,
+        AnyWindowHandle, AppContext as _, ClipboardItem, ElementId, Focusable as _, Point, ScrollDelta, Size,
         TestAppContext, WindowBounds, WindowOptions, px,
     };
     use mail_store::Store;
 
     use super::*;
-    use crate::inbox::{COPY_KEY, ImportMail, Inbox, LocalView, OpenSettings};
+    use crate::inbox::{COPY_KEY, ImportMail, Inbox, LocalView, OpenSettings, Place};
     use crate::keys;
     use crate::mail::Mail;
 
@@ -209,6 +614,16 @@ mod tests {
             seed(&mut store);
             drop(store);
             let mail = cx.update(|cx| Mail::open(profile, cx)).unwrap();
+            Self::window(cx, directory, mail, (width, height)).await
+        }
+
+        /// A main window on `mail`, whose profile is in `directory`.
+        async fn window(
+            cx: &mut TestAppContext,
+            directory: tempfile::TempDir,
+            mail: Entity<Mail>,
+            (width, height): (f32, f32),
+        ) -> Self {
             let bounds = Bounds::new(Point::default(), area(width, height));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -250,7 +665,7 @@ mod tests {
             }
         }
 
-        fn click(&self, cx: &mut TestAppContext, id: &'static str) {
+        fn click(&self, cx: &mut TestAppContext, id: impl Into<ElementId>) {
             self.act(cx, |window, cx| window.click(id, cx));
         }
 
@@ -273,7 +688,7 @@ mod tests {
             })
         }
 
-        fn bounds(&self, cx: &mut TestAppContext, id: &'static str) -> Option<Bounds<Pixels>> {
+        fn bounds(&self, cx: &mut TestAppContext, id: impl Into<ElementId>) -> Option<Bounds<Pixels>> {
             self.act(cx, |window, cx| {
                 window.render_frame(cx);
                 window.try_find(id).map(|found| found.bounds())
@@ -282,6 +697,63 @@ mod tests {
 
         fn is_open(&self, cx: &mut TestAppContext) -> bool {
             self.bounds(cx, "compose-panel").is_some()
+        }
+
+        /// Presses `C`, beside the panel if it is open, and writes `subject` and `text` where they say
+        /// something. The draft's id.
+        fn compose(&self, cx: &mut TestAppContext, subject: &str, text: &str) -> u64 {
+            if self.is_open(cx) {
+                self.press(cx, &["f6"]);
+            }
+            self.press(cx, &["c"]);
+            for (field, typed) in [("compose-subject", subject), ("compose-body", text)] {
+                if !typed.is_empty() {
+                    self.click(cx, field);
+                    self.write(cx, typed);
+                }
+            }
+            self.settle(cx);
+            self.draft(cx).expect("a new message is open").id
+        }
+
+        /// The drafts open, in the order of their tabs.
+        fn open(&self, cx: &mut TestAppContext) -> Vec<u64> {
+            let ids = |drafts: &[OpenDraft]| drafts.iter().map(|draft| draft.id).collect();
+            cx.update(|cx| ids(self.inbox.read(cx).open_drafts.all()))
+        }
+
+        /// The draft in front, if the panel is open.
+        fn front(&self, cx: &mut TestAppContext) -> Option<u64> {
+            self.draft(cx).map(|draft| draft.id)
+        }
+
+        /// Those of `drafts` with a tab, or a button in the folded strip, called `kind`.
+        fn seen(&self, cx: &mut TestAppContext, kind: &'static str, drafts: &[u64]) -> Vec<u64> {
+            let seen = |&&id: &&u64| self.bounds(cx, (kind, id)).is_some();
+            drafts.iter().filter(seen).copied().collect()
+        }
+
+        fn kept(&self, cx: &mut TestAppContext, id: u64) -> Option<String> {
+            let draft = cx.update(|cx| self.inbox.read(cx).mail().read(cx).store().draft(id).unwrap());
+            draft.map(|draft| draft.text)
+        }
+
+        /// Opens the first draft listed in Drafts.
+        fn open_from_drafts(&self, cx: &mut TestAppContext) {
+            self.act(cx, |window, cx| {
+                self.inbox.update(cx, |inbox, cx| {
+                    let store = inbox.mail().read(cx).store();
+                    let mailboxes = store.mailboxes(AccountId(1)).unwrap();
+                    let mut drafts = mailboxes
+                        .iter()
+                        .filter(|(_, mailbox)| mailbox.role == Some(MailboxRole::Drafts));
+                    let drafts = drafts.next().expect("the account has Drafts").0;
+                    inbox.select(Place::Mailbox(drafts), window, cx);
+                    inbox.focus_main(window, cx);
+                });
+            });
+            self.settle(cx);
+            self.press(cx, &["down", "enter"]);
         }
 
         /// Which pane has the focus.
@@ -294,6 +766,8 @@ mod tests {
                     "panel"
                 } else if reader.contains_focused(window, cx) {
                     "reader"
+                } else if inbox.folded_focus.contains_focused(window, cx) {
+                    "strip"
                 } else {
                     "list"
                 }
@@ -393,6 +867,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn f6_goes_to_the_folded_drafts_beside_an_answer_and_the_tab_editor(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |store| {
+            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
+        })
+        .await;
+        opened.compose(cx, "Lunch", "At noon");
+        let round = |cx: &mut TestAppContext| {
+            [(); 4].map(|()| {
+                opened.press(cx, &["f6"]);
+                opened.focus(cx)
+            })
+        };
+        opened.press(cx, &["escape", "r"]);
+        opened.settle(cx);
+        let answers = opened.draft(cx).and_then(|draft| draft.answers);
+        assert!(answers.is_some(), "an answer is open over the folded draft");
+        assert_eq!(opened.focus(cx), "panel", "in the answer");
+        assert_eq!(round(cx), ["strip", "list", "reader", "panel"]);
+        opened.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::inbox_tabs::EditTabs), cx);
+        });
+        opened.settle(cx);
+        assert_eq!(
+            round(cx),
+            ["strip", "list", "strip", "list"],
+            "it hides the answer"
+        );
+    }
+
+    #[gpui_kit::test]
     async fn the_lists_keys_are_letters_in_its_fields(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         let message = opened.shown(cx);
@@ -409,7 +913,7 @@ mod tests {
     #[gpui_kit::test]
     async fn esc_and_close_keep_typing_of_the_last_second(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
-        for by_escape in [true, false] {
+        for by_escape in [false, true] {
             opened.press(cx, &["c"]);
             opened.click(cx, "compose-body");
             opened.write(cx, "See you at nine");
@@ -716,5 +1220,444 @@ mod tests {
             [pointer, key, reduced],
             [(true, 320.), (false, 320.), (false, 320.)]
         );
+    }
+
+    #[gpui_kit::test]
+    async fn c_with_a_draft_open_adds_a_tab_and_goes_to_an_untouched_new_message(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "");
+        let second = opened.compose(cx, "", "");
+        assert_eq!(
+            opened.seen(cx, "compose-tab", &[first, second]),
+            [first, second],
+            "a tab for each"
+        );
+        for leave in ["f6", "escape"] {
+            opened.press(cx, &[leave, "c"]);
+            assert_eq!(
+                (opened.front(cx), opened.open(cx)),
+                (Some(second), vec![first, second]),
+                "after {leave}"
+            );
+        }
+        assert_eq!(opened.kept(cx, second), None, "nothing of it is kept");
+        opened.write(cx, "ada@example.org");
+        let to = opened.draft(cx).expect("open").to;
+        assert_eq!(to.len(), 1, "back in its To");
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_already_in_the_strip_is_gone_to_from_drafts_and_by_undo(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "See you there");
+        let second = opened.compose(cx, "", "");
+        for panel_open in [true, false] {
+            if !panel_open {
+                opened.press(cx, &["escape"]);
+            }
+            opened.open_from_drafts(cx);
+            assert_eq!(
+                (opened.front(cx), opened.open(cx), opened.focus(cx)),
+                (Some(first), vec![first, second], "panel"),
+                "from Drafts, over the panel: {panel_open}"
+            );
+        }
+        opened.click(cx, ("compose-tab", second));
+        opened.write(cx, "ada@example.org");
+        opened.click(cx, "compose-subject");
+        opened.write(cx, "Lunch");
+        opened.click(cx, "compose-body");
+        opened.write(cx, "At noon?");
+        opened.press(cx, &[keys::SEND]);
+        opened.settle(cx);
+        assert_eq!((opened.front(cx), opened.open(cx)), (None, vec![first]));
+        cx.executor().advance_clock(Duration::from_millis(500));
+        let undo = opened.bounds(cx, "undo").expect("a toast offers it");
+        let strip = opened.bounds(cx, "folded-drafts").expect("folded");
+        assert!(undo.bottom() < strip.top(), "{undo:?} over {strip:?}");
+        opened.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(crate::inbox::UndoLast), cx);
+        });
+        assert_eq!(
+            (opened.front(cx), opened.open(cx), opened.text(cx).as_deref()),
+            (Some(second), vec![first, second], Some("At noon?")),
+            "taken back beside the other"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn switching_drafts_loses_no_typing_and_keeps_one_editor_with_its_caret_at_the_end(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let editor = |cx: &mut TestAppContext| {
+            cx.update(|cx| opened.inbox.read(cx).compose().expect("open").downgrade())
+        };
+        let long = "A line of a long message.\n".repeat(60);
+        let first = opened.compose(cx, "Lisbon", "");
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(long.clone())));
+        opened.click(cx, "compose-body");
+        opened.press(cx, &[PASTE_KEY]);
+        opened.write(cx, "The end");
+        let before = editor(cx);
+        let second = opened.compose(cx, "Lunch", "At noon");
+        assert!(before.upgrade().is_none(), "the editor of the first is gone");
+        opened.click(cx, "compose-large");
+
+        opened.click(cx, ("compose-tab", first));
+        opened.settle(cx);
+        let place = opened.bounds(cx, "compose-panel").expect("open");
+        assert_eq!(place.size, area(880., 700.), "Large stays so");
+        let scrolled = cx.update(|cx| {
+            let open = opened.inbox.read(cx).compose().expect("open").read(cx);
+            open.body().read(cx).scroll_offset().y
+        });
+        assert!(scrolled < Pixels::ZERO, "the caret is in view");
+        opened.write(cx, ".");
+        opened.click(cx, ("compose-tab", second));
+        opened.write(cx, "?");
+        assert_eq!(opened.text(cx).as_deref(), Some("At noon?"));
+        assert_eq!(opened.kept(cx, first), Some(format!("{long}The end.")));
+        assert_eq!(opened.open(cx), [first, second]);
+    }
+
+    #[gpui_kit::test]
+    async fn switching_folding_and_closing_keep_the_draft_off_the_ui_thread(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        for subject in ["Lisbon", "Lunch", "Tickets"] {
+            opened.compose(cx, subject, subject);
+        }
+        for leave in ["ctrl-tab", "close", "escape"] {
+            opened.write(cx, " later");
+            let (left, typed) = (opened.front(cx).expect("open"), opened.text(cx));
+            cx.update_window(opened.window, |_, window, cx| match leave {
+                "close" => window.click("compose-close", cx),
+                key => window.press(key, cx),
+            })
+            .unwrap();
+            // Nothing off the UI thread has run yet.
+            assert_eq!(opened.front(cx), Some(left), "{leave}: open until it is kept");
+            assert_ne!(opened.kept(cx, left), typed, "{leave}");
+            cx.run_until_parked();
+            assert_ne!(opened.front(cx), Some(left), "{leave}");
+            assert_eq!(opened.kept(cx, left), typed, "{leave}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn typing_while_the_draft_is_kept_for_a_switch_is_kept_too(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        cx.update_window(opened.window, |_, window, cx| window.press("ctrl-tab", cx))
+            .unwrap();
+        cx.update_window(opened.window, |_, window, cx| window.input(" sharp", cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(opened.front(cx), Some(first));
+        assert_eq!(opened.kept(cx, second).as_deref(), Some("At one sharp"));
+    }
+
+    #[gpui_kit::test]
+    async fn ctrl_tab_goes_through_the_drafts_and_closing_one_goes_to_its_neighbour(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let drafts = ["Lisbon", "Lunch", "Tickets"].map(|subject| opened.compose(cx, subject, subject));
+        let [first, second, third] = drafts;
+        opened.click(cx, "compose-body");
+        let mut fronts = Vec::new();
+        for key in [
+            "ctrl-tab",
+            "ctrl-tab",
+            "ctrl-shift-tab",
+            "ctrl-shift-tab",
+            "ctrl-shift-tab",
+        ] {
+            opened.press(cx, &[key]);
+            fronts.push(opened.front(cx).expect("open"));
+        }
+        assert_eq!(fronts, [first, second, first, third, second]);
+        for (beside, left) in [(Some(third), vec![first, third]), (Some(first), vec![first])] {
+            opened.click(cx, "compose-close");
+            assert_eq!(
+                (opened.front(cx), opened.open(cx), opened.focus(cx)),
+                (beside, left, "panel")
+            );
+        }
+        opened.press(cx, &["ctrl-tab"]);
+        assert_eq!(opened.front(cx), Some(first), "alone, it stays");
+        opened.click(cx, "compose-close");
+        assert_eq!((opened.is_open(cx), opened.focus(cx)), (false, "list"));
+        assert_eq!(opened.bounds(cx, "folded-drafts"), None);
+        let kept = drafts.map(|id| opened.kept(cx, id));
+        let written = ["Lisbon", "Lunch", "Tickets"].map(|text| Some(text.to_owned()));
+        assert_eq!(kept, written);
+    }
+
+    #[gpui_kit::test]
+    async fn esc_and_the_button_fold_it_to_two_drafts_and_n_more_and_c_still_writes(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let drafts = ["Lisbon", "Lunch", "Tickets"].map(|subject| opened.compose(cx, subject, subject));
+        let [first, second, third] = drafts;
+        for by_escape in [true, false] {
+            match by_escape {
+                true => opened.press(cx, &["escape"]),
+                false => opened.click(cx, "compose-minimise"),
+            }
+            opened.settle(cx);
+            let sinks = opened.bounds(cx, "compose-sinks").is_some();
+            cx.executor().advance_clock(Duration::from_millis(200));
+            assert_eq!(
+                (sinks, opened.bounds(cx, "compose-sinks").is_some()),
+                (!by_escape, false),
+                "under the pointer it sinks away"
+            );
+            assert_eq!(
+                (opened.is_open(cx), opened.focus(cx)),
+                (false, "list"),
+                "by Esc: {by_escape}"
+            );
+            assert_eq!(
+                opened.seen(cx, "folded-draft", &drafts),
+                [first, third],
+                "the last in front among them"
+            );
+            let more = opened.act(cx, |window, _| {
+                window.find("folded-more").label().map(str::to_owned)
+            });
+            assert_eq!(more.as_deref(), Some("1 more draft"));
+            opened.click(cx, ("folded-draft", third));
+            assert_eq!(opened.front(cx), Some(third), "a click opens one");
+        }
+        opened.press(cx, &["escape", "f6", "f6", "enter"]);
+        assert_eq!(
+            (opened.front(cx), opened.focus(cx)),
+            (Some(first), "panel"),
+            "Return opens the one F6 went to"
+        );
+        opened.press(cx, &["escape"]);
+        opened.click(cx, "folded-more");
+        opened.settle(cx);
+        let other = if opened.bounds(cx, ("more-draft", second)).is_some() {
+            second
+        } else {
+            third
+        };
+        opened.click(cx, ("more-draft", other));
+        assert_eq!((opened.front(cx), opened.focus(cx)), (Some(other), "panel"));
+        opened.press(cx, &["escape", "c"]);
+        let fourth = opened.front(cx).expect("C writes a new one");
+        assert_eq!(opened.open(cx), [first, second, third, fourth]);
+    }
+
+    #[gpui_kit::test]
+    async fn esc_goes_back_to_the_reader_or_the_list_as_c_left_it(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        // The focus is said to come and go only in the active window.
+        opened.act(cx, |window, _| window.activate_window());
+        for (there, left) in [(&["f6"][..], "reader"), (&["f6", "f6"], "list")] {
+            opened.press(cx, there);
+            assert_eq!(opened.focus(cx), left);
+            opened.press(cx, &["c"]);
+            assert_eq!(opened.focus(cx), "panel", "from the {left}");
+            opened.press(cx, &["escape"]);
+            assert_eq!((opened.is_open(cx), opened.focus(cx)), (false, left));
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_brought_back_follows_its_recipients_keys_until_the_user_chose(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let to_self = |cx: &mut TestAppContext| {
+            let from = opened.draft(cx).expect("open").from;
+            opened.act(cx, |window, cx| {
+                let open = opened.inbox.read(cx).compose().expect("open").clone();
+                open.update(cx, |open, cx| open.edit_recipients(window, cx));
+            });
+            opened.write(cx, &from.email);
+            from
+        };
+        let encrypts = |cx: &mut TestAppContext| opened.draft(cx).expect("open").encrypt;
+        let fold = |cx: &mut TestAppContext| {
+            opened.click(cx, "compose-body");
+            opened.press(cx, &["escape"]);
+            opened.settle(cx);
+        };
+
+        let before_the_key = opened.compose(cx, "Lunch", "");
+        let from = to_self(cx);
+        assert!(!encrypts(cx), "there is no key yet");
+        fold(cx);
+        cx.update(|cx| {
+            let mail = opened.inbox.read(cx).mail().clone();
+            mail.update(cx, |mail, cx| {
+                mail.generate_key(&from).unwrap();
+                mail.change_settings(|settings| settings.auto_encrypt = true, cx)
+                    .unwrap();
+            });
+        });
+        opened.click(cx, ("folded-draft", before_the_key));
+        assert!(encrypts(cx), "the key came while it was folded");
+
+        let after_the_key = opened.compose(cx, "Lisbon", "");
+        fold(cx);
+        opened.click(cx, ("folded-draft", after_the_key));
+        to_self(cx);
+        assert!(encrypts(cx), "the recipient came after it was folded");
+        opened.click(cx, "compose-encrypt");
+        assert!(!encrypts(cx));
+        fold(cx);
+        opened.click(cx, ("folded-draft", after_the_key));
+        assert!(!encrypts(cx), "the user turned it off");
+    }
+
+    #[gpui_kit::test]
+    async fn the_list_ends_above_the_folded_drafts_and_its_last_row_can_be_chosen(cx: &mut TestAppContext) {
+        for size in [SIZES[0], SIZES[1]] {
+            let opened = Opened::new(cx, size, |store| {
+                for number in 0..30 {
+                    let raw =
+                        format!("From: Nora <nora@example.net>\r\nSubject: Letter {number}\r\n\r\nHello\r\n");
+                    crate::demo::deliver(store, raw.as_bytes()).unwrap().unwrap();
+                }
+            })
+            .await;
+            opened.compose(cx, "Lisbon", "");
+            opened.press(cx, &["escape"]);
+            // Up from the first row goes round to the last.
+            opened.press(cx, &["k"]);
+            opened.settle(cx);
+            let last = opened.shown(cx).expect("the last message is chosen");
+            let strip = opened.bounds(cx, "folded-drafts").expect("folded");
+            let row = opened.bounds(cx, ("message", last.0)).expect("the row is listed");
+            assert!(row.bottom() <= strip.top(), "{size:?}: {row:?} over {strip:?}");
+            assert!(strip.bottom() < px(size.1), "{strip:?}");
+            opened.press(cx, &["k"]);
+            assert_ne!(opened.shown(cx), Some(last));
+            opened.click(cx, ("message", last.0));
+            opened.settle(cx);
+            assert_eq!(opened.shown(cx), Some(last), "{size:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_draft_sent_discarded_or_deleted_elsewhere_leaves_the_strip(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let elsewhere = |cx: &mut TestAppContext, act: fn(&mut Mail, u64, &mut Context<Mail>), id: u64| {
+            opened.act(cx, |_, cx| {
+                let mail = opened.inbox.read(cx).mail().clone();
+                mail.update(cx, |mail, cx| act(mail, id, cx));
+            });
+            opened.settle(cx);
+        };
+        let discard = |mail: &mut Mail, id: u64, cx: &mut Context<Mail>| {
+            mail.discard_draft(AccountId(1), id, cx);
+        };
+        let send = |mail: &mut Mail, id: u64, cx: &mut Context<Mail>| {
+            let draft = mail.store().draft(id).unwrap().expect("kept");
+            mail.send(draft, cx).unwrap();
+        };
+        let drafts = ["Lisbon", "Lunch", "Tickets", "Dinner", "Keys"]
+            .map(|subject| opened.compose(cx, subject, subject));
+        let [first, second, third, fourth, fifth] = drafts;
+        elsewhere(cx, discard, first);
+        elsewhere(cx, send, second);
+        assert_eq!(
+            (opened.front(cx), opened.open(cx)),
+            (Some(fifth), vec![third, fourth, fifth]),
+            "the one in front stays"
+        );
+        opened.press(cx, &["escape"]);
+        elsewhere(cx, discard, fifth);
+        assert_eq!(opened.open(cx), [third, fourth]);
+        assert_eq!(
+            opened.seen(cx, "folded-draft", &drafts),
+            [third, fourth],
+            "folded, they go too"
+        );
+
+        opened.click(cx, ("folded-draft", third));
+        opened.press(cx, &[keys::DISCARD]);
+        opened.settle(cx);
+        opened.press(cx, &["enter"]);
+        opened.settle(cx);
+        assert_eq!(
+            (opened.front(cx), opened.open(cx)),
+            (Some(fourth), vec![fourth]),
+            "discarded here, its neighbour comes to the front"
+        );
+        elsewhere(cx, discard, fourth);
+        assert_eq!((opened.is_open(cx), opened.open(cx)), (false, vec![]));
+    }
+
+    #[gpui_kit::test]
+    async fn the_open_drafts_wait_folded_for_the_next_window(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "See you there");
+        let second = opened.compose(cx, "Lunch", "At noon");
+        let mail = cx.update(|cx| opened.inbox.read(cx).mail().clone());
+        let Opened {
+            _directory: directory,
+            window,
+            inbox,
+        } = opened;
+        drop(inbox);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let again = Opened::window(cx, directory, mail, SIZES[0]).await;
+        assert_eq!(again.seen(cx, "folded-draft", &[first, second]), [first, second]);
+        again.click(cx, ("folded-draft", second));
+        assert_eq!(again.text(cx).as_deref(), Some("At noon"));
+    }
+
+    #[gpui_kit::test]
+    async fn ten_drafts_with_long_subjects_or_none_fit_in_every_window(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let long = "The minutes of the harbour committee, with every correction asked for since the spring";
+        let subjects = [long, "", "Lisbon", long, "", "Tickets", long, "", "Rent", long];
+        let drafts = subjects.map(|subject| opened.compose(cx, subject, "Hello"));
+        let within =
+            |cx: &mut TestAppContext, strip: &'static str, kind: &'static str, more: &'static str| {
+                let strip = opened.bounds(cx, strip).expect("the strip is there");
+                let mut right = strip.left();
+                let shown = opened.seen(cx, kind, &drafts);
+                let mut parts: Vec<_> = shown
+                    .iter()
+                    .map(|&id| opened.bounds(cx, (kind, id)).expect("seen"))
+                    .collect();
+                parts.push(opened.bounds(cx, more).expect("the others are behind it"));
+                for part in parts {
+                    assert!(part.left() >= right, "{part:?} starts before {right:?}");
+                    assert!(part.size.width > area(24., 24.).width, "{part:?} can be hit");
+                    right = part.right();
+                }
+                assert!(right <= strip.right(), "{right:?} in {strip:?}");
+                opened.click(cx, more);
+                opened.settle(cx);
+                let listed = opened.seen(cx, "more-draft", &drafts);
+                opened.press(cx, &["escape"]);
+                opened.settle(cx);
+                assert_eq!(shown.len() + listed.len(), drafts.len());
+                shown
+            };
+        for (width, height) in SIZES.into_iter().chain([(500., 400.)]) {
+            cx.simulate_window_resize(opened.window, area(width, height));
+            opened.settle(cx);
+            let tabs = within(cx, "compose-tabs", "compose-tab", "compose-more");
+            assert!(tabs.contains(&drafts[9]), "the one in front has its tab");
+            let panel = opened.bounds(cx, "compose-panel").expect("open");
+            let large = opened.bounds(cx, "compose-large").expect("in the strip");
+            assert!(large.right() < panel.right(), "{large:?} in {panel:?}");
+            opened.press(cx, &["escape"]);
+            opened.settle(cx);
+            let strip = opened.bounds(cx, "folded-drafts").expect("folded");
+            assert!(
+                strip.left() >= Pixels::ZERO && strip.right() <= px(width),
+                "{strip:?}"
+            );
+            let shown = within(cx, "folded-drafts", "folded-draft", "folded-more");
+            assert_eq!(shown, [drafts[0], drafts[9]]);
+            opened.click(cx, ("folded-draft", drafts[9]));
+        }
     }
 }

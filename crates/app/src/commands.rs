@@ -249,6 +249,8 @@ pub(crate) fn commands() -> Vec<Command> {
         command(compose::Send, &[(keys::SEND, COMPOSE)]).listed(Write, 4, "keyboard.send"),
         command(compose::SendLater, &[(keys::SEND_LATER, COMPOSE)]),
         command(compose::Close, &[("escape", COMPOSE)]),
+        command(compose::NextDraft, &[(keys::NEXT_DRAFT, COMPOSE)]),
+        command(compose::PreviousDraft, &[(keys::PREVIOUS_DRAFT, COMPOSE)]),
         command(compose::AttachFiles, &[(keys::ATTACH, COMPOSE)]).listed(Write, 5, "keyboard.attach"),
         command(compose::Discard, &[(keys::DISCARD, COMPOSE)]),
         command(compose::EditRecipients, &[(keys::EDIT_RECIPIENTS, COMPOSE)]),
