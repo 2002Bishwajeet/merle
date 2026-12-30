@@ -38,17 +38,11 @@ extension XCUIApplication {
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
         field.tap()
-        // A simulator that is far behind loses the tap.
-        if !field.wait(for: \.hasKeyboardFocus, toEqual: true, timeout: 5) { field.tap() }
         if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
         }
         field.typeText(text)
     }
-}
-
-private extension XCUIElement {
-    var hasKeyboardFocus: Bool { value(forKey: "hasKeyboardFocus") as? Bool ?? false }
 }
 
 extension XCTestCase {
