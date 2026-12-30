@@ -19,6 +19,8 @@ pub(crate) const WINDOW_KEY_CONTEXT: &str = "Inbox";
 /// Single-letter keys must not fire while a text input, the compose pane or Settings has focus:
 /// gpui-kit's inputs set the "Input" key context.
 const TYPING_FREE: &str = "Inbox && !Input && !Compose && !Settings && !AccountPage && !TabEditor";
+/// Anywhere in the main window but a text field, for the keyboard sheet's `?`.
+const OUTSIDE_TEXT: &str = "Inbox && !Input";
 
 /// Each format of a message's text: its key, toolbar button, label and icon.
 pub(crate) const FORMATS: [(Format, &str, &str, &str, IconName); 5] = [
@@ -68,17 +70,53 @@ pub(crate) enum When {
     SettingsClosed,
 }
 
+/// The headings of the keyboard sheet, in the order it shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Group {
+    MoveAround,
+    Anywhere,
+    WithMessage,
+    Write,
+}
+
+/// Where the keyboard sheet lists a command. Commands with the same place share its row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Listed {
+    pub(crate) group: Group,
+    /// The row's position under its heading.
+    pub(crate) place: u8,
+    /// The key of the row's text.
+    pub(crate) label: &'static str,
+}
+
+/// Keys a component handles itself, which the sheet names too: the list opens its row on Enter.
+pub(crate) const COMPONENT_KEYS: [(Listed, &str); 1] = [(
+    Listed {
+        group: Group::MoveAround,
+        place: 1,
+        label: "keyboard.open",
+    },
+    "enter",
+)];
+
 pub(crate) struct Command {
     pub(crate) action: Box<dyn Action>,
     /// The palette's names for it. The first whose time it is counts, and with none of them the
     /// palette leaves the command out.
     pub(crate) names: Vec<(When, SharedString)>,
-    keys: Vec<KeyBinding>,
+    pub(crate) keys: Vec<KeyBinding>,
+    /// Its row in the keyboard sheet, if it has one.
+    pub(crate) listed: Option<Listed>,
 }
 
 impl Command {
     fn named(mut self, when: When, name: impl Into<SharedString>) -> Self {
         self.names.push((when, name.into()));
+        self
+    }
+
+    fn listed(mut self, group: Group, place: u8, label: &'static str) -> Self {
+        self.listed = Some(Listed { group, place, label });
         self
     }
 }
@@ -92,26 +130,42 @@ fn command(action: impl Action + Clone, keys: &[(&'static str, &str)]) -> Comman
             .collect(),
         action: Box::new(action),
         names: Vec::new(),
+        listed: None,
     }
 }
 
 /// Every command, those of the palette in its order.
 pub(crate) fn commands() -> Vec<Command> {
+    use Group::{Anywhere, MoveAround, WithMessage, Write};
     use When::{Always, Invitation, Mail, Meeting, Notifying, OwnFolder, Paused, SettingsClosed, Trash};
 
     let mut commands = vec![
-        command(inbox::Archive, &[("e", TYPING_FREE)]).named(Mail, "Archive"),
-        command(inbox::Delete, &[("#", TYPING_FREE)]).named(Mail, "Delete"),
-        command(inbox::Junk, &[("!", TYPING_FREE)]).named(Mail, "Mark as junk"),
+        command(inbox::Archive, &[("e", TYPING_FREE)])
+            .named(Mail, "Archive")
+            .listed(WithMessage, 0, "keyboard.archive"),
+        command(inbox::Delete, &[("#", TYPING_FREE)])
+            .named(Mail, "Delete")
+            .listed(WithMessage, 1, "keyboard.delete"),
+        command(inbox::Junk, &[("!", TYPING_FREE)])
+            .named(Mail, "Mark as junk")
+            .listed(WithMessage, 2, "keyboard.junk"),
         command(inbox::NotJunk, &[("shift-j", TYPING_FREE)]).named(Mail, "Mark as not junk"),
-        command(inbox::MoveTo, &[("v", TYPING_FREE)]).named(Mail, "Move to a mailbox"),
+        command(inbox::MoveTo, &[("v", TYPING_FREE)])
+            .named(Mail, "Move to a mailbox")
+            .listed(WithMessage, 4, "keyboard.move"),
         command(inbox::ToggleCheck, &[("x", TYPING_FREE)]).named(Mail, "Select or unselect"),
         command(inbox::SelectAll, &[(keys::SELECT_ALL, LIST)]).named(Mail, "Select all"),
         command(inbox::MarkAllRead, &[]).named(Mail, "Mark all as read"),
         command(inbox::NewFolder, &[]).named(Mail, "New folder"),
-        command(inbox::ToggleFlag, &[("s", TYPING_FREE)]).named(Mail, "Flag or unflag"),
-        command(inbox::ToggleRead, &[("u", TYPING_FREE)]).named(Mail, "Mark as read or unread"),
-        command(inbox::Snooze, &[("b", TYPING_FREE)]).named(Mail, "Snooze"),
+        command(inbox::ToggleFlag, &[("s", TYPING_FREE)])
+            .named(Mail, "Flag or unflag")
+            .listed(WithMessage, 5, "keyboard.star"),
+        command(inbox::ToggleRead, &[("u", TYPING_FREE)])
+            .named(Mail, "Mark as read or unread")
+            .listed(WithMessage, 6, "keyboard.read"),
+        command(inbox::Snooze, &[("b", TYPING_FREE)])
+            .named(Mail, "Snooze")
+            .listed(WithMessage, 3, "keyboard.snooze"),
         command(inbox::Unsnooze, &[("shift-b", TYPING_FREE)]).named(Mail, "Unsnooze"),
         command(inbox::ShowSnoozed, &[]).named(Mail, "Go to Snoozed"),
         command(inbox::ShowScheduled, &[]).named(Mail, "Go to Scheduled"),
@@ -120,10 +174,18 @@ pub(crate) fn commands() -> Vec<Command> {
             &[(keys::SERVER_SEARCH, WINDOW_KEY_CONTEXT)],
         )
         .named(Mail, "Search on server"),
-        command(inbox::NewMessage, &[("c", TYPING_FREE)]).named(Mail, "New message"),
-        command(inbox::Reply, &[("r", TYPING_FREE)]).named(Mail, "Reply"),
-        command(inbox::ReplyAll, &[("a", TYPING_FREE)]).named(Mail, "Reply all"),
-        command(inbox::Forward, &[("f", TYPING_FREE)]).named(Mail, "Forward"),
+        command(inbox::NewMessage, &[("c", TYPING_FREE)])
+            .named(Mail, "New message")
+            .listed(Write, 0, "keyboard.new_message"),
+        command(inbox::Reply, &[("r", TYPING_FREE)])
+            .named(Mail, "Reply")
+            .listed(Write, 1, "keyboard.reply"),
+        command(inbox::ReplyAll, &[("a", TYPING_FREE)])
+            .named(Mail, "Reply all")
+            .listed(Write, 2, "keyboard.reply_all"),
+        command(inbox::Forward, &[("f", TYPING_FREE)])
+            .named(Mail, "Forward")
+            .listed(Write, 3, "keyboard.forward"),
         command(inbox::EditDraft, &[("shift-e", TYPING_FREE)]).named(Mail, "Edit draft"),
         command(inbox::PrintMessage, &[(keys::PRINT, TYPING_FREE)]).named(Mail, "Print…"),
         command(inbox::PrintConversation, &[]).named(Mail, "Print conversation…"),
@@ -139,9 +201,13 @@ pub(crate) fn commands() -> Vec<Command> {
         command(reader::LoadAllRemoteContent, &[("shift-l", TYPING_FREE)])
             .named(Mail, "Load all remote content in this message"),
         command(reader::ToggleQuoted, &[("q", TYPING_FREE)]).named(Mail, "Show or hide quoted text"),
-        command(reader::FindInMessage, &[(keys::FIND, TYPING_FREE)]).named(Mail, "Find in message"),
+        command(reader::FindInMessage, &[(keys::FIND, TYPING_FREE)])
+            .named(Mail, "Find in message")
+            .listed(MoveAround, 4, "keyboard.find"),
         command(reader::Unsubscribe, &[]).named(Mail, "Unsubscribe"),
-        command(inbox::UndoLast, &[(keys::UNDO, TYPING_FREE)]).named(Mail, "Undo"),
+        command(inbox::UndoLast, &[(keys::UNDO, TYPING_FREE)])
+            .named(Mail, "Undo")
+            .listed(WithMessage, 7, "keyboard.undo"),
         command(inbox::RenameFolder, &[]).named(OwnFolder, "Rename this folder"),
         command(inbox::DeleteFolder, &[]).named(OwnFolder, "Delete this folder"),
         command(inbox::EmptyTrash, &[]).named(Trash, "Empty Trash"),
@@ -149,9 +215,12 @@ pub(crate) fn commands() -> Vec<Command> {
         command(reader::MaybeInvitation, &[]).named(Invitation, "Answer the invitation with maybe"),
         command(reader::DeclineInvitation, &[]).named(Invitation, "Decline the invitation"),
         command(reader::OpenInCalendar, &[]).named(Meeting, "Open in calendar"),
-        command(inbox::FocusSearch, &[("/", TYPING_FREE)]).named(Always, "Search"),
+        command(inbox::FocusSearch, &[("/", TYPING_FREE)])
+            .named(Always, "Search")
+            .listed(MoveAround, 3, "keyboard.search"),
         command(inbox::CheckForMail, &[(keys::CHECK_MAIL, WINDOW_KEY_CONTEXT)])
-            .named(Always, "Check for new mail"),
+            .named(Always, "Check for new mail")
+            .listed(Anywhere, 2, "keyboard.check_mail"),
         command(inbox::ToggleDoNotDisturb, &[("shift-d", TYPING_FREE)])
             .named(Notifying(true), "Turn on do not disturb")
             .named(Notifying(false), "Turn off do not disturb"),
@@ -160,14 +229,26 @@ pub(crate) fn commands() -> Vec<Command> {
         command(inbox::AddAccount, &[]).named(Always, "Add an account"),
         command(inbox::ImportMail, &[]).named(Always, "Import mail from another app"),
         command(inbox::OpenSettings, &[(keys::SETTINGS, WINDOW_KEY_CONTEXT)])
-            .named(SettingsClosed, "Settings"),
-        command(inbox::OpenPalette, &[(keys::PALETTE, WINDOW_KEY_CONTEXT)]),
-        command(inbox::FocusMessageList, &[("escape", WINDOW_KEY_CONTEXT)]),
+            .named(SettingsClosed, "Settings")
+            .listed(Anywhere, 1, "keyboard.settings"),
+        command(inbox::ShowKeyboard, &[("?", OUTSIDE_TEXT)])
+            .named(Always, "Keyboard")
+            .listed(Anywhere, 3, "keyboard.this_sheet"),
+        command(inbox::OpenPalette, &[(keys::PALETTE, WINDOW_KEY_CONTEXT)]).listed(
+            Anywhere,
+            0,
+            "keyboard.palette",
+        ),
+        command(inbox::FocusMessageList, &[("escape", WINDOW_KEY_CONTEXT)]).listed(
+            MoveAround,
+            2,
+            "keyboard.back",
+        ),
         command(inbox::FocusNextPane, &[("f6", WINDOW_KEY_CONTEXT)]),
         command(inbox::ApproveAgentSend, &[(keys::APPROVE, TYPING_FREE)]),
         command(inbox::RejectAgentSend, &[(keys::REJECT, TYPING_FREE)]),
-        command(SelectDown, &[("j", LIST)]),
-        command(SelectUp, &[("k", LIST)]),
+        command(SelectDown, &[("j", LIST)]).listed(MoveAround, 0, "keyboard.next_previous"),
+        command(SelectUp, &[("k", LIST)]).listed(MoveAround, 0, "keyboard.next_previous"),
         command(reader::RetryRemoteContent, &[("shift-i", TYPING_FREE)]),
         command(reader::CopySelection, &[(keys::COPY, READER)]),
         command(reader::LineUp, &[("up", READER)]),
@@ -179,10 +260,10 @@ pub(crate) fn commands() -> Vec<Command> {
         command(reader::NextMessage, &[("j", READER)]),
         command(reader::PreviousMessage, &[("k", READER)]),
         command(reader::NewestMessage, &[("enter", READER)]),
-        command(compose::Send, &[(keys::SEND, COMPOSE)]),
+        command(compose::Send, &[(keys::SEND, COMPOSE)]).listed(Write, 4, "keyboard.send"),
         command(compose::SendLater, &[(keys::SEND_LATER, COMPOSE)]),
         command(compose::Close, &[("escape", COMPOSE)]),
-        command(compose::AttachFiles, &[(keys::ATTACH, COMPOSE)]),
+        command(compose::AttachFiles, &[(keys::ATTACH, COMPOSE)]).listed(Write, 5, "keyboard.attach"),
         command(compose::Discard, &[(keys::DISCARD, COMPOSE)]),
         command(compose::EditRecipients, &[(keys::EDIT_RECIPIENTS, COMPOSE)]),
         command(compose::ChooseFrom, &[(keys::CHOOSE_FROM, COMPOSE)]),

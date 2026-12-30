@@ -1,9 +1,9 @@
 //! The menu bar, which GPUI shows on macOS only: the app menu with About, Check for
-//! Updates, Settings, Hide and Quit, then File and Window.
+//! Updates, Settings, Hide and Quit, then File, Window and Help.
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
-use crate::inbox::{CheckForMail, NewMessage, OpenSettings, PrintMessage, SavePdf};
+use crate::inbox::{CheckForMail, NewMessage, OpenSettings, PrintMessage, SavePdf, ShowKeyboard};
 use crate::keys;
 
 actions!(
@@ -37,6 +37,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
     // As above, but for a closed window: sync goes on without one.
     cx.on_action(|_: &CheckForMail, cx| crate::check_for_mail(cx));
+    // As New Message: the window takes it first.
+    cx.on_action(|_: &ShowKeyboard, cx| cx.defer(crate::show_keyboard));
     cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
     cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
@@ -87,8 +89,8 @@ fn bindings() -> [KeyBinding; 5] {
     ]
 }
 
-fn menus() -> [Menu; 3] {
-    [app_menu(), file_menu(), window_menu()]
+fn menus() -> [Menu; 4] {
+    [app_menu(), file_menu(), window_menu(), help_menu()]
 }
 
 /// macOS names the first menu after the app, whatever its name here.
@@ -122,8 +124,13 @@ fn window_menu() -> Menu {
     ])
 }
 
+fn help_menu() -> Menu {
+    Menu::new("Help").items([MenuItem::action("Keyboard", ShowKeyboard)])
+}
+
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Keystroke, TestAppContext};
 
@@ -316,6 +323,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_help_menu_has_keyboard(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, false);
+        let help = menus().into_iter().last().unwrap();
+        let named: Vec<_> = help
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        // With the window closed it opens one, with the sheet over it.
+        pick(&ShowKeyboard, cx);
+        let window = cx.windows()[0];
+        let sheet = cx
+            .update_window(window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert_eq!(
+            (help.name.as_ref(), named, sheet),
+            ("Help", vec!["Keyboard".to_owned()], true)
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_menus_show_the_usual_macos_keys(cx: &mut TestAppContext) {
         let shown = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -354,6 +385,7 @@ mod tests {
                 key("cmd-w"),
                 key("cmd-m"),
                 None,
+                key("?"),
             ]
         );
     }

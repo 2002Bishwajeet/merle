@@ -152,14 +152,17 @@ impl SettingsScreen {
     /// Why the last change of the control `id` wasn't saved, to go under it.
     pub(super) fn failed(&self, id: &str, cx: &App) -> Option<AnyElement> {
         let (_, reason) = self.failed.as_ref().filter(|(control, _)| control == id)?;
-        Some(
-            error_line(reason.clone(), cx)
-                .id(SharedString::from(format!("failed/{id}")))
-                .test_support()
-                .aria_label(reason.clone())
-                .into_any_element(),
-        )
+        Some(failed_line(id, reason, cx))
     }
+}
+
+/// Why the last change of the control `id` wasn't saved.
+pub(crate) fn failed_line(id: &str, reason: &SharedString, cx: &App) -> AnyElement {
+    error_line(reason.clone(), cx)
+        .id(SharedString::from(format!("failed/{id}")))
+        .test_support()
+        .aria_label(reason.clone())
+        .into_any_element()
 }
 
 /// A view's title, with "Saved" beside it for a while after a change.
