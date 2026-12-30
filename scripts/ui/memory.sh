@@ -11,6 +11,9 @@ set -uo pipefail
 cd "$(git rev-parse --show-toplevel)"
 bin=$1 messages=10000
 synced_budget=219 closed_budget=108 restart_budget=145 started_budget=207
+# The targets of docs/SPEC.md, and the code of a real graphics driver (Mesa's for Radeon) in the readings of
+# docs/BENCHMARKS.md, which CI's software renderer stands in for.
+spec_open=100 spec_closed=50 driver_open=31 driver_closed=16
 tray_cpu=0.0042 tray_wakes=0.6 open_cpu=0.2 open_wakes=12
 work=$(mktemp -d)
 export RUST_MAIL_HOME=$work/profile RENDERER_HEAP=$work/renderer-heap
@@ -34,6 +37,8 @@ measure() {
   scripts/rss.sh "$pid" "$1" "$2" >"$work/$2" || { echo "FAIL memory over budget $2"; fail=1; }
   cat "$work/$2"
 }
+# spec <driver MB> <target MB> <when>: holds that reading to the target of docs/SPEC.md.
+spec() { scripts/rss.sh spec "$work/$3" "$1" "$2" "$3" || fail=1; }
 # rest <CPU budget> <wake-ups budget> <when>: watches the app at rest, then has a message arrive, which shows within
 # seconds only when the account was connected and in IDLE: without it, sync looks for mail every 5 minutes.
 rest() {
@@ -55,6 +60,7 @@ measure $synced_budget "after a first sync"
 [[ $(title) = *"($messages unread)"* ]] || stop "the sync didn't bring all $messages messages: $(title)"
 app close
 measure $closed_budget "with the window closed"
+spec $driver_closed $spec_closed "with the window closed"
 rest $tray_cpu $tray_wakes "with the window closed"
 kill "$pid"; wait "$pid"
 start
@@ -63,6 +69,7 @@ start
 measure $started_budget "after a restart"
 sleep 60
 measure $restart_budget "after a restart, at rest"
+spec $driver_open $spec_open "after a restart, at rest"
 rest $open_cpu $open_wakes "with the window open"
 scripts/rss.sh growth "$work/after a first sync" "$work/after a restart" 25 || { echo "FAIL memory left over from a first sync"; fail=1; }
 exit $fail
