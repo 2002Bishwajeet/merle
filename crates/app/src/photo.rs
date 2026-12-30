@@ -566,7 +566,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_senders_picture_is_decoded_within_4_mb() {
+    fn perf_a_senders_picture_is_decoded_within_4_mb() {
         let baseline = encoded(&wide(900, 225), ImageFormat::Jpeg);
         let extended_xmp = [&b"http://ns.adobe.com/xmp/extension/\0"[..], &[0; 40]].concat();
         for (what, side, picture) in [

@@ -11,6 +11,10 @@ use engine::{
 use mail_store::{Order, Store};
 use tempfile::TempDir;
 
+#[path = "../../engine/tests/shared/uid.rs"]
+mod shared_uid;
+use shared_uid::uid;
+
 const ACCOUNT: AccountId = AccountId(1);
 
 fn pop3_account(delete_after_days: Option<u32>) -> Account {
@@ -67,10 +71,6 @@ fn subjects(store: &Store, role: MailboxRole) -> Vec<String> {
             message.envelope.subject.unwrap()
         })
         .collect()
-}
-
-fn uid(n: u32) -> Uid {
-    Uid::new(n).unwrap()
 }
 
 fn in_mailbox(name: &str, uids: &[u32]) -> Messages {

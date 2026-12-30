@@ -370,7 +370,7 @@ fn mail_the_sender_stopped_on_after_its_data_ended_is_reported_and_not_sent_agai
 }
 
 #[test]
-fn quitting_stops_waiting_once_a_worker_without_a_store_ends_its_round_or_a_worker_is_gone() {
+fn perf_quitting_stops_waiting_once_a_worker_without_a_store_ends_its_round_or_a_worker_is_gone() {
     let (directory, profile, _store, submission) = handed_over();
     let login = login(&submission.account, &profile);
     let wake = Notify::new();
