@@ -4053,7 +4053,9 @@ impl Inbox {
 
     /// Takes a new message in Large back to its panel, for what is behind it to be used.
     fn leave_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(panel) = self.panel(cx).filter(|panel| panel.read(cx).is_large()).cloned() {
+        if self.large(cx)
+            && let Some(panel) = self.compose.clone()
+        {
             panel.update(cx, |panel, cx| panel.toggle_large(window, cx));
         }
     }
@@ -6261,7 +6263,7 @@ impl Render for Inbox {
         self.one_pane = one_pane;
         let panel = self.panel(cx).cloned().map(|panel| {
             let large = panel.read(cx).is_large();
-            let place = compose_panel::place(window.viewport_size(), window.rem_size(), large);
+            let place = compose_panel::place(window, large);
             (panel, place)
         });
         self.panel_place = panel.as_ref().map(|&(_, place)| place);

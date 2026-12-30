@@ -7,18 +7,19 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
     Animation, AnimationExt as _, App, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, ease_out_quint, point, size,
+    ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, ease_out_quint, point, size,
 };
 
 use crate::components::{Hint, Hinted as _};
 use crate::compose::{self, Close, Compose};
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// Where the panel stands in a window of `viewport`: at the bottom left over the sidebar and the
-/// list, at the bottom right where one pane is shown, or in Large in the middle.
-pub(crate) fn place(viewport: Size<Pixels>, rem_size: Pixels, large: bool) -> Bounds<Pixels> {
-    let one_pane = viewport.width < theme::one_pane_below().to_pixels(rem_size);
+/// Where the panel stands in `window`: at the bottom left over the sidebar and the list, at the
+/// bottom right where one pane is shown, or in Large in the middle.
+pub(crate) fn place(window: &Window, large: bool) -> Bounds<Pixels> {
+    let (viewport, rem_size) = (window.viewport_size(), window.rem_size());
+    let one_pane = theme::one_pane(window);
     let (most, inset) = if large {
         (theme::compose_large_size(), theme::compose_large_inset())
     } else {
@@ -162,8 +163,8 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, ClipboardItem, Focusable as _, Point, ScrollDelta, TestAppContext,
-        Window, WindowBounds, WindowOptions, px,
+        AnyWindowHandle, AppContext as _, ClipboardItem, Focusable as _, Point, ScrollDelta, Size,
+        TestAppContext, WindowBounds, WindowOptions, px,
     };
     use mail_store::Store;
 
