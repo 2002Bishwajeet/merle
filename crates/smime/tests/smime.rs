@@ -326,6 +326,20 @@ fn a_message_wrapped_in_one_from_another_sender_is_neither_signed_nor_opened() {
 }
 
 #[test]
+fn the_signed_message_in_the_corpus_is_as_its_signer_wrote_it() {
+    let raw = include_bytes!("../../mime/tests/corpus/37-smime-signed.eml");
+    let opened = open(raw, &[], &[], SystemTime::now()).unwrap();
+    let signature = opened.signature.unwrap();
+    assert_eq!(
+        (signature.status, signature.signer.unwrap().emails()),
+        (
+            SignatureStatus::Unverified(Distrust::Untrusted),
+            vec!["dave@example.net".to_owned()]
+        )
+    );
+}
+
+#[test]
 fn a_signature_signs_the_subject_only_when_its_protected_headers_name_that_one() {
     let ca = Ca::new("Test CA");
     let ann = ca.issue(ANN);
