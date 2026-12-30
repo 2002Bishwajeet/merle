@@ -25,11 +25,11 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{TakenBy, ThreadRow};
 
-use crate::components::{Hint, Hinted as _, error_line, muted_line, page_field, small_button};
+use crate::components::{Hint, Hinted as _, muted_line, page_field, small_button};
 use crate::format;
 use crate::mail::{Mail, MailEvent, TabsHold};
 use crate::reasons::said;
-use crate::settings::controls::{open_button, rows, saved_stamp};
+use crate::settings::controls::{failed_line, open_button, rows, saved_stamp};
 use crate::settings::{SAVED_FOR, category_label, category_name};
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, Previewed, Rows, ThreadList};
@@ -794,7 +794,7 @@ impl TabEditor {
 
     fn render_failed(&self, id: &str, cx: &App) -> Option<AnyElement> {
         let (_, reason) = self.failed.as_ref().filter(|(control, _)| control == id)?;
-        Some(said_wrong(id, reason, cx))
+        Some(failed_line(id, reason, cx))
     }
 
     fn render_row(
@@ -999,7 +999,7 @@ impl TabEditor {
             .then(|| self.summary(cx).map(|summary| summary_line(summary, cx)))
             .flatten();
         let refused = open.refused(cx);
-        let refused = refused.map(|refused| said_wrong(&name_id(tab), refused, cx));
+        let refused = refused.map(|refused| failed_line(&name_id(tab), refused, cx));
         let body = v_flex()
             .w_full()
             .pl(theme::tab_grip_width())
@@ -1049,15 +1049,6 @@ impl TabEditor {
             }));
         Some(body.into_any_element())
     }
-}
-
-/// `reason` under the control `id`, whose last change wasn't saved.
-fn said_wrong(id: &str, reason: &SharedString, cx: &App) -> AnyElement {
-    error_line(reason.clone(), cx)
-        .id(SharedString::from(format!("failed/{id}")))
-        .test_support()
-        .aria_label(reason.clone())
-        .into_any_element()
 }
 
 fn summary_line(summary: SharedString, cx: &App) -> impl gpui_kit::Styled + IntoElement + use<> {

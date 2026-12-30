@@ -20,7 +20,6 @@ use crate::settings::controls::{Row, failed_line};
 use crate::texts;
 use crate::theme::{self, StyledText as _, TextRole};
 
-/// The switch at the foot.
 const SHOW_KEYS: &str = "sheet-show-keys";
 
 /// The headings of each column.
@@ -102,6 +101,7 @@ pub(crate) fn open(mail: Entity<Mail>, window: &mut Window, cx: &mut App) {
 
 struct KeyboardSheet {
     mail: Entity<Mail>,
+    rows: Vec<SheetRow>,
     /// So that the arrow keys scroll the columns.
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -115,6 +115,7 @@ impl KeyboardSheet {
         let _mail_changes = cx.observe(&mail, |_, _, cx| cx.notify());
         Self {
             mail,
+            rows: rows(),
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             failed: None,
@@ -225,7 +226,6 @@ impl Render for KeyboardSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let space = cx.theme().spacing_tokens();
         let height = theme::keyboard_sheet_height(window.viewport_size().height, space.xl, window.rem_size());
-        let rows = rows();
         let columns: Vec<AnyElement> = COLUMNS
             .iter()
             .map(|headings| {
@@ -236,7 +236,7 @@ impl Render for KeyboardSheet {
                     .children(
                         headings
                             .iter()
-                            .map(|&(group, heading)| section(group, heading, &rows, cx)),
+                            .map(|&(group, heading)| section(group, heading, &self.rows, cx)),
                     )
                     .into_any_element()
             })
