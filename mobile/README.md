@@ -10,7 +10,7 @@ Two native apps, SwiftUI for iPhone and Jetpack Compose for Android, on the engi
 | `icons.py` | Copies the desktop's icons into both apps. |
 | `SCREENS.md` | Every desktop screen, and where its phone form stands. |
 
-Today both apps open an encrypted store on the phone, page through 10,000 made-up conversations, and open, decrypt and check email, plain or HTML. There is no account and no sync yet: see [#393](https://github.com/2002Bishwajeet/merle/issues/393).
+Today both apps open an encrypted store on the phone, page through 10,000 made-up conversations, and open, decrypt and check email, plain or HTML. The Rust side also signs in to a mail server and syncs, tested from both phones, but no screen adds an account yet: see [#907](https://github.com/2002Bishwajeet/merle/issues/907), and [#906](https://github.com/2002Bishwajeet/merle/issues/906) for the rest.
 
 ## iPhone
 
@@ -43,3 +43,12 @@ adb shell am start -n email.merle.android/.DarkActivity
 ```
 
 Test on a phone. The emulator `merle` is for what an older phone doesn't have, such as 16 KB memory pages: `emulator -avd merle`.
+
+## Sync
+
+Both apps have a test that syncs the test mail server on the computer, and skip it when that isn't running. Debug builds take its self-signed certificate, on `127.0.0.1` only.
+
+```sh
+scripts/fixture/up.sh && scripts/fixture/seed.sh
+adb reverse tcp:31993 tcp:31993 && adb reverse tcp:31465 tcp:31465   # Android only
+```

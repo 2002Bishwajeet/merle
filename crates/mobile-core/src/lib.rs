@@ -7,8 +7,9 @@ mod protection;
 mod reader;
 #[cfg(feature = "sample")]
 mod sample;
+mod sync;
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -22,6 +23,7 @@ pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone}
 pub use reader::{
     AttachedFile, Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages,
 };
+pub use sync::Servers;
 
 uniffi::setup_scaffolding!("merle");
 
@@ -44,6 +46,16 @@ pub enum MailError {
     Gone,
     #[error("They sent a different key since. Compare the new one.")]
     KeyChanged,
+    #[error("The server refused the login. Check the username and app password.")]
+    SignInRefused,
+    #[error("Can't reach {host}:{port}. Check the server and port.")]
+    Unreachable { host: String, port: u16 },
+    #[error("{host} can't prove who it is, so Merle stopped before signing in.")]
+    Untrusted { host: String },
+    #[error("{host} couldn't do that: {reason}.")]
+    Server { host: String, reason: String },
+    #[error("This email is too large to download on a phone.")]
+    TooLarge,
 }
 
 impl From<mail_store::Error> for MailError {
@@ -161,6 +173,8 @@ pub struct ThreadSummary {
 #[derive(uniffi::Object)]
 pub struct MailStore {
     store: Mutex<Store>,
+    /// Where it is, for the connections a sync opens beside it.
+    place: (PathBuf, Key),
 }
 
 #[uniffi::export]
@@ -174,9 +188,11 @@ impl MailStore {
         let bytes = bytes.map_err(|_| MailError::KeyLength {
             length: u64::try_from(key.len()).unwrap_or(u64::MAX),
         })?;
-        let store = Store::open(Path::new(path), &Key::from_bytes(*bytes))?;
+        let place = (PathBuf::from(path), Key::from_bytes(*bytes));
+        let store = Store::open(&place.0, &place.1)?;
         Ok(Self {
             store: Mutex::new(store),
+            place,
         })
     }
 

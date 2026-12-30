@@ -13,7 +13,8 @@ crate-type = ["lib", "staticlib", "cdylib"]
 # The program that writes the Swift and Kotlin sides of this crate (mobile/build-ios.sh, mobile/build-android.sh).
 bindgen = ["uniffi/cli"]
 # `MailStore::add_sample_mail`, for debug builds of the apps and the tests, with keys made on the spot.
-sample = ["mail-pgp/testing"]
+# It also signs in to the test server on this machine (scripts/fixture/), whose certificate is self-signed.
+sample = ["dep:fixture", "mail-pgp/testing", "mail-smtp/testing"]
 
 [[bin]]
 name = "uniffi-bindgen"
@@ -23,15 +24,21 @@ required-features = ["bindgen"]
 # Inline images as `data:` URLs; the version rPGP already builds.
 base64 = "0.22"
 engine = { path = "../engine" }
+fixture = { path = "../fixture", optional = true }
+imap = { path = "../imap" }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-service = { path = "../service" }
+mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 thiserror = "2"
+tokio = { version = "1", features = ["sync", "time"] }
 uniffi = "0.33"
 zeroize = "1"
 
 [dev-dependencies]
+fixture = { path = "../fixture" }
 mobile-core = { path = ".", features = ["sample"] }
 tempfile = "3"
 
