@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Answer, AttachedFile, INLINE_TYPES, Identities, Identity, InlineImage, LARGE_ATTACHMENTS,
-    LocalDraft, MessageId,
+    AccountId, Answer, AttachedFile, ComposeCorner, INLINE_TYPES, Identities, Identity, InlineImage,
+    LARGE_ATTACHMENTS, LocalDraft, MessageId,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -43,7 +43,7 @@ use mail_store::Store;
 
 use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
-use crate::compose_panel::{self, OpenDraft, StripEvent};
+use crate::compose_panel::{self, OpenDraft, Stands, StripEvent};
 use crate::format;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
@@ -323,8 +323,7 @@ pub struct Compose {
     /// The recipients not to look up online: those the draft opened with, and those added since
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
-    /// The panel stands large in the middle of the window.
-    large: bool,
+    stands: Stands,
     /// Where the text stood before that, unless the draft was brought to the front in Large.
     in_panel: Option<InPanel>,
     /// The drafts in the panel's strip, this one among them.
@@ -422,7 +421,7 @@ impl Compose {
                 |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => this.typed(window, cx),
                     InputEvent::Focus => {
-                        this.expanded = this.floats();
+                        this.expanded = this.is_new();
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } | InputEvent::Blur => {}
@@ -458,6 +457,10 @@ impl Compose {
                 saving.await;
             }
         });
+        let stands = match draft.answers {
+            None => Stands::Panel(ComposeCorner::default()),
+            Some(_) => Stands::Reader,
+        };
         let answering =
             matches!(draft.answers, Some((_, Answer::Reply | Answer::ReplyAll))) && !draft.to.is_empty();
         let looked_up = draft
@@ -495,7 +498,7 @@ impl Compose {
             keys: KeyStatus::default(),
             protection_chosen,
             looked_up,
-            large: false,
+            stands,
             in_panel: None,
             tabs: Vec::new(),
             left_at: None,
@@ -689,7 +692,7 @@ impl Compose {
             self.left_at = window.focused(cx);
         }
         if self.body.focus_handle(cx).is_focused(window) {
-            self.expanded = self.floats();
+            self.expanded = self.is_new();
         } else if self.from.is_focused(window)
             || self.subject.focus_handle(cx).is_focused(window)
             || [&self.to, &self.cc, &self.bcc]
@@ -709,17 +712,30 @@ impl Compose {
         self.draft.answers.map(|(message, _)| message)
     }
 
-    /// Whether the message stands in the panel over the window: a new one does, while an answer
-    /// opens under its original.
-    pub(crate) fn floats(&self) -> bool {
+    /// It answers and forwards nothing, so it is one of the drafts of the strip.
+    pub(crate) fn is_new(&self) -> bool {
         self.draft.answers.is_none()
     }
 
-    pub(crate) fn is_large(&self) -> bool {
-        self.large
+    pub(crate) fn stands(&self) -> Stands {
+        self.stands
     }
 
-    /// The drafts in the panel's strip, as of its last render.
+    /// Has it stand elsewhere. The caller draws it there.
+    pub(crate) fn stand(&mut self, stands: Stands) {
+        self.stands = stands;
+    }
+
+    /// Whether the message stands in the panel over the window, and not in the sheet.
+    pub(crate) fn floats(&self) -> bool {
+        self.stands != Stands::Reader
+    }
+
+    pub(crate) fn is_large(&self) -> bool {
+        matches!(self.stands, Stands::Large(_))
+    }
+
+    /// The drafts in the strip, as of its last render.
     pub(crate) fn tabs(&self) -> &[OpenDraft] {
         &self.tabs
     }
@@ -728,7 +744,7 @@ impl Compose {
         self.tabs = tabs;
     }
 
-    /// What the panel calls the message: its subject, once it has one.
+    /// What the strip calls the message: its subject, once it has one.
     pub(crate) fn name(&self, cx: &App) -> SharedString {
         let subject = self.subject.read(cx).value();
         if subject.trim().is_empty() {
@@ -763,17 +779,9 @@ impl Compose {
         }
     }
 
-    /// Goes on with a draft brought back to the front as it `was`, `large` if the one it takes the
-    /// place of was: its recipients decide on Encrypt and Sign unless the user had, and the caret is at
-    /// the end of its text.
-    pub(crate) fn resume(
-        &mut self,
-        was: &OpenDraft,
-        large: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.large = large;
+    /// Goes on with a draft brought back to the front as it `was`: its recipients decide on Encrypt and
+    /// Sign unless the user had, and the caret is at the end of its text.
+    pub(crate) fn resume(&mut self, was: &OpenDraft, window: &mut Window, cx: &mut Context<Self>) {
         self.protection_chosen = was.protection_chosen;
         self.refresh_keys(cx);
         if self.is_blank() {
@@ -789,10 +797,14 @@ impl Compose {
     /// Takes the panel to Large, or back. The text wraps at another width in Large, so what was in
     /// view is put back there, unless the caret has moved: then the text keeps that in view.
     pub(crate) fn toggle_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.large = !self.large;
+        self.stands = match self.stands {
+            Stands::Panel(corner) => Stands::Large(corner),
+            Stands::Large(corner) => Stands::Panel(corner),
+            Stands::Reader => return,
+        };
         let body = self.body.read(cx);
         let selected = body.selected_range();
-        if self.large {
+        if self.is_large() {
             self.in_panel = Some(InPanel {
                 scroll: body.scroll_offset(),
                 selected,
@@ -813,7 +825,7 @@ impl Compose {
     fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_large() {
             self.toggle_large(window, cx);
-        } else if self.floats() {
+        } else if self.is_new() {
             cx.emit(StripEvent::Fold);
         } else {
             self.ask_close(window, cx);
@@ -821,7 +833,7 @@ impl Compose {
     }
 
     fn step_draft(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.floats() {
+        if self.is_new() {
             cx.emit(StripEvent::Step { forward });
         }
     }
@@ -843,7 +855,7 @@ impl Compose {
 
     /// A new message of `account` nobody has written in.
     pub fn is_untouched_new(&self, account: AccountId) -> bool {
-        self.draft.account == account && self.floats() && self.is_blank()
+        self.draft.account == account && self.is_new() && self.is_blank()
     }
 
     /// Shows the quoted message under the text, or leaves it to the original in view above.
@@ -1400,9 +1412,9 @@ impl Compose {
         }
     }
 
-    /// The panel's strip, or the pane's title with Close alone at its right.
+    /// The strip of a new message, or an answer's title with Close alone at its right.
     fn render_title(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.floats() {
+        if self.is_new() {
             return compose_panel::strip(self, window, cx).into_any_element();
         }
         let space = cx.theme().spacing_tokens();
@@ -2117,7 +2129,7 @@ impl Render for Compose {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
-            .when(!self.floats(), |pane| pane.gap(space.md))
+            .when(!self.is_new(), |pane| pane.gap(space.md))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
             .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {

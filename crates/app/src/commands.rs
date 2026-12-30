@@ -55,6 +55,8 @@ pub(crate) enum When {
     /// The notifications are paused, or not.
     Paused(bool),
     SettingsClosed,
+    /// The panel of a new message stands in a corner, and there is another.
+    ComposeMoves,
 }
 
 /// The headings of the keyboard sheet, in the order it shows them.
@@ -124,7 +126,9 @@ fn command(action: impl Action + Clone, keys: &[(&'static str, &str)]) -> Comman
 /// Every command, those of the palette in its order.
 pub(crate) fn commands() -> Vec<Command> {
     use Group::{Anywhere, MoveAround, WithMessage, Write};
-    use When::{Always, Invitation, Mail, Meeting, Notifying, OwnFolder, Paused, SettingsClosed, Trash};
+    use When::{
+        Always, ComposeMoves, Invitation, Mail, Meeting, Notifying, OwnFolder, Paused, SettingsClosed, Trash,
+    };
 
     let mut commands = vec![
         command(inbox::Archive, &[("e", TYPING_FREE)])
@@ -164,6 +168,7 @@ pub(crate) fn commands() -> Vec<Command> {
         command(inbox::NewMessage, &[("c", TYPING_FREE)])
             .named(Mail, text!("palette.new_message"))
             .listed(Write, 0, "keyboard.new_message"),
+        command(inbox::MoveCompose, &[]).named(ComposeMoves, text!("palette.move_compose")),
         command(inbox::Reply, &[("r", TYPING_FREE)])
             .named(Mail, text!("action.reply"))
             .listed(Write, 1, "keyboard.reply"),
@@ -288,11 +293,12 @@ mod tests {
 
     #[test]
     fn every_command_of_the_palette_has_a_key_or_is_deliberately_keyless() {
-        let keyless: [&dyn Action; 19] = [
+        let keyless: [&dyn Action; 20] = [
             &inbox::MarkAllRead,
             &inbox::NewFolder,
             &inbox::ShowSnoozed,
             &inbox::ShowScheduled,
+            &inbox::MoveCompose,
             &inbox::PrintConversation,
             &inbox::SavePdf,
             &reader::AlwaysLoadRemoteContent,

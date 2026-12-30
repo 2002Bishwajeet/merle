@@ -1,7 +1,8 @@
-//! The drawings Appearance picks by (docs/DESIGN.md, "Settings"): a small window in each theme's
-//! colours, rows of each density and the accents' discs. In rems, so they grow with the text size.
+//! The drawings Appearance and Compose pick by (docs/DESIGN.md, "Settings"): a small window in each theme's
+//! colours, rows of each density, the accents' discs, and the places a new message opens in. In rems, so they
+//! grow with the text size.
 
-use engine::{Accent, Appearance, Density};
+use engine::{Accent, Appearance, ComposePlace, Density};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, Div, Hsla, IntoElement as _, ParentElement as _, PathBuilder, Rems, Styled as _, canvas,
@@ -121,6 +122,54 @@ pub fn rows_picture(density: Density, cx: &App) -> AnyElement {
             .collect(),
     };
     div().absolute().inset_0().children(rows).into_any_element()
+}
+
+/// The mail window with a new message at `place` over it, in the theme that is on.
+pub fn compose_picture(place: ComposePlace, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (ink, mute) = (theme.foreground, theme.muted_foreground.opacity(0.5));
+    // Across, all is a part of the tile's width, which the window decides.
+    let across = |pixels: f32| relative(pixels / 168.);
+    let line =
+        |inset: f32, top: f32, part: f32, colour: Hsla| mark(inset, top, 0., 3., colour).w(relative(part));
+    let sheet = |left: f32, width: f32, top: f32, bottom: f32| {
+        div()
+            .absolute()
+            .left(across(left))
+            .w(across(width))
+            .top(at(top))
+            .bottom(at(bottom))
+            .rounded(at(6.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+    };
+    let reader = || sheet(67., 94., 11., 7.);
+    let message = match place {
+        ComposePlace::Beside => sheet(7., 56., 43., 7.),
+        ComposePlace::RightCorner => sheet(95., 62., 43., 11.),
+        ComposePlace::Large => sheet(27., 114., 15., 15.),
+        ComposePlace::InReader => reader(),
+    };
+    let list = [14., 23., 32., 41.].map(|top| line(0., top, 0.27, mute).left(across(11.)));
+    div()
+        .absolute()
+        .inset_0()
+        .children(list)
+        .child(
+            reader()
+                .child(line(9., 10., 0.55, ink))
+                .child(line(9., 19., 0.8, mute))
+                .child(line(9., 28., 0.8, mute)),
+        )
+        .child(
+            message
+                .border_color(theme.primary)
+                .child(line(7., 9., 0.55, ink))
+                .child(line(7., 19., 0.75, mute))
+                .child(mark(7., 0., 16., 7., theme.primary).top_auto().bottom(at(6.))),
+        )
+        .into_any_element()
 }
 
 /// The accent's own colour in the set that is on.

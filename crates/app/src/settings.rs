@@ -600,7 +600,7 @@ impl Render for SettingsScreen {
             Area::Inbox => self.inbox(cx),
             Area::Rules => self.rules(cx),
             Area::Notifications => self.notifications(window, cx),
-            Area::Compose => self.compose(cx),
+            Area::Compose => self.compose(window, cx),
             Area::Encryption => self.encryption(window, cx),
             Area::Agents => self.agents(cx),
             Area::About => return self.about(view, window, cx).into_any_element(),
@@ -1673,6 +1673,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn compose_says_where_replies_open_and_has_plain_text(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Compose, cx);
+        assert_eq!(
+            opened.says("reply-place", cx).as_deref(),
+            Some("Replies: Under the message")
+        );
+        opened.click("reply-place", cx);
+        let offered = ["under_message", "panel"]
+            .map(|place| opened.find(&format!("reply-place-{place}"), cx).is_some());
+        assert_eq!(offered, [true, false], "one choice until a reply can move");
+        opened.press("escape", cx);
+        opened.click("plain-text-default", cx);
+        assert!(opened.stored(cx).compose_plain);
+    }
+
+    #[gpui_kit::test]
     async fn a_language_is_picked_by_its_own_name_and_shows_at_once(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         opened.show(Area::Appearance, cx);
@@ -1721,6 +1738,7 @@ mod tests {
             (Area::Inbox, &["category-on-social"]),
             (Area::Inbox, &["junk-filter-1"]),
             (Area::Notifications, &["notify-new-mail"]),
+            (Area::Compose, &["compose-place-large"]),
             (Area::Compose, &["plain-text-default"]),
             (Area::Encryption, &["find-keys"]),
             (Area::Agents, &["agents-enabled"]),
@@ -1733,7 +1751,7 @@ mod tests {
             }
             stamped.push((before, opened.find("settings-saved", cx).is_some()));
         }
-        assert_eq!(stamped, [(false, true); 9]);
+        assert_eq!(stamped, [(false, true); 10]);
     }
 
     #[gpui_kit::test]
