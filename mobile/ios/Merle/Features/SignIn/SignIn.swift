@@ -75,7 +75,7 @@ final class SignIn {
             }
             password = ""
             try await signedIn()
-            path = [.getting]
+            path.append(.getting)
         }
     }
 

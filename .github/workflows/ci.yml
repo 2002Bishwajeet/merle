@@ -336,7 +336,7 @@ jobs:
           if ! changed=$(git diff --name-only "$(git merge-base HEAD origin/main)" HEAD); then
             echo "diff failed; running"; echo run=true >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if grep -qE '^(mobile/(ios/|build-ios\.sh$)|scripts/mobile-ios\.sh$|crates/(mobile-core|service|engine|store|imap|pop3|smtp|mime|pgp|smime|homebase|fixture|app/assets/quiet)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
+          if grep -qE '^(mobile/(ios/|build-ios\.sh$|fake-mail-server\.py$)|scripts/mobile-ios\.sh$|crates/(mobile-core|service|engine|store|imap|pop3|smtp|mime|pgp|smime|homebase|fixture|app/assets/quiet)/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.github/workflows/ci\.yml$)' <<<"$changed"; then
             echo run=true >> "$GITHUB_OUTPUT"
           else echo "no change to the iPhone app; skipping"; fi
       - if: steps.scope.outputs.run == 'true'

@@ -13,7 +13,7 @@ struct MailListView: View {
     var body: some View {
         List {
             SyncNotice(link: session.link) { signsInAgain = true }.plainRow()
-            if list.lines.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
+            if list.isRead, list.lines.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
                 QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
             }
             ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
@@ -21,11 +21,6 @@ struct MailListView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if list.folder?.role == .inbox, list.tabs.count > 1 {
-                TabStrip(tabs: list.tabs, selected: list.tab) { tab in Task { await list.choose(tab) } }
-            }
-        }
         .refreshable { await session.checkNow() }
         .foregroundStyle(Color.ink)
         .background(Color.frame)
@@ -33,6 +28,12 @@ struct MailListView: View {
         .navigationSubtitle(session.link.progress ?? list.folder?.status ?? "")
         .toolbarTitleDisplayMode(.large)
         .toolbar { MailListToolbar(list: list, zoom: zoom) { choosesMailbox = true } }
+        // After the title and the toolbar: before them it is placed too low when the inbox follows the sign-in.
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if list.folder?.role == .inbox, list.tabs.count > 1 {
+                TabStrip(tabs: list.tabs, selected: list.tab) { tab in Task { await list.choose(tab) } }
+            }
+        }
         .sheet(isPresented: $choosesMailbox) {
             MailboxesView(list: list).navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
         }

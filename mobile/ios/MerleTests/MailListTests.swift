@@ -149,6 +149,8 @@ struct MailListTests {
         let reader = Reader(thread: thread, folder: folder, mail: list.mail)
         await reader.load()
         #expect(reader.newest?.body == .notDownloaded)
+        // The sample mail came without a password.
+        #expect(reader.failure == "This phone no longer has the password of bea@example.org.")
         #expect(reader.fetching.isEmpty)
         #expect(try await list.mail.conversation(thread, in: folder).messages.last?.unread == true)
     }

@@ -120,7 +120,7 @@ struct SignInTests {
         await signIn.signIn()
         #expect(entered == ["bea@example.org", "secret", "127.0.0.1"])
         #expect(isSignedIn)
-        #expect(signIn.path == [.getting])
+        #expect(signIn.path == [.address, .password, .getting])
         #expect(signIn.password.isEmpty)
     }
 

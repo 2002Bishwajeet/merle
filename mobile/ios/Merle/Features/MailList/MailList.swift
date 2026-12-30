@@ -15,6 +15,8 @@ final class MailList {
     private(set) var tabs: [InboxTab] = []
     private(set) var folder: Folder?
     private(set) var tab: InboxTab?
+    /// False until `lines` are this mailbox's own.
+    private(set) var isRead = false
     private(set) var lines: [Line] = []
     private(set) var rows: [UInt64: ThreadSummary] = [:]
     var toast: Toast?
@@ -37,6 +39,7 @@ final class MailList {
     }
 
     private func startOver() async {
+        isRead = false
         lines = []
         rows = [:]
         await refresh()
@@ -87,6 +90,7 @@ final class MailList {
             self.folder = folder
             self.tab = tab
             self.lines = lines
+            isRead = true
             for id in held { rows[id] = nil }
             for row in found { rows[row.id] = row }
         } catch {

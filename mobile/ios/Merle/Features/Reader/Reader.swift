@@ -78,7 +78,12 @@ final class Reader {
         guard opened[message.id]?.body == .notDownloaded, !fetching.contains(message.id) else { return }
         fetching.insert(message.id)
         defer { fetching.remove(message.id) }
-        if try await mail.download(message.id, of: folder.account) { try await show(message) }
+        if try await mail.download(message.id, of: folder.account) {
+            try await show(message)
+        } else {
+            let email = try await mail.accounts().first { $0.id == folder.account }?.person.email ?? ""
+            failure = String(localized: "This phone no longer has the password of \(email).")
+        }
     }
 
     /// Tries again to get the text of an open email.

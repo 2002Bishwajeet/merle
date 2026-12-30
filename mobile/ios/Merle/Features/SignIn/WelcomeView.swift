@@ -3,7 +3,11 @@ import SwiftUI
 struct WelcomeView: View {
     let start: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var height
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 40.0
+
+    /// The words lie over the etching when they are large or the phone is on its side.
+    private var isUnderWords: Bool { textSize.isAccessibilitySize || height == .compact }
 
     var body: some View {
         ScrollView {
@@ -14,7 +18,7 @@ struct WelcomeView: View {
                     .padding(.top, 40)
                     .accessibilityAddTraits(.isHeader)
                 Text("All your mail in one fast inbox, encrypted on this iPhone.")
-                    .frame(maxWidth: 320, alignment: .leading)
+                    .frame(maxWidth: height == .compact ? 560 : 320, alignment: .leading)
                     .padding(.top, 16)
             }
             .padding(EdgeInsets(top: 40, leading: 24, bottom: 24, trailing: 24))
@@ -31,7 +35,7 @@ struct WelcomeView: View {
                     Image(.welcome)
                         .resizable()
                         .scaledToFill()
-                        .opacity(textSize.isAccessibilitySize ? 0.25 : 1)
+                        .opacity(isUnderWords ? 0.25 : 1)
                         .accessibilityHidden(true)
                 }
                 .clipped()
