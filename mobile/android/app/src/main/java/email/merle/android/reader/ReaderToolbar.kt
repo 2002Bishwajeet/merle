@@ -23,8 +23,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.list.canArchive
-import email.merle.android.list.canTrash
 
 /** What to do with a conversation, floating over it: filing it, and answering it as the main thing. */
 @Composable

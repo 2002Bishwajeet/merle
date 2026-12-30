@@ -16,7 +16,7 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 | Selecting several | Hold a row (Select) | Drawn |
 | Editing tabs | Tabsedit, Tab | Drawn |
 | Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Drawn |
-| Account menu, refused password | A sheet, a notice above the list (Accounts, Refused) | Drawn |
+| Account menu | A sheet (Accounts) | Drawn |
 | Search | Search, Results, Nothing | Drawn |
 
 ## Writing
@@ -33,7 +33,8 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 
 | Desktop | On a phone | State |
 |---|---|---|
-| Welcome, address, servers, Google, key, first sync | Welcome, Address, Signin, Google, Seal, Getting | Drawn |
+| Welcome, address, servers, first sync, refused password | Welcome, Address, Signin, Servers, Getting | Built |
+| Google in the browser, the key | Google, Seal | Drawn; Google takes an app password until then |
 | Accounts, photo, servers | Settings, Account, Servers | Drawn |
 | Appearance | Appearance; text size is the phone's own | Drawn |
 | Inbox, rules | Inboxset, Rules, Rule | Drawn |

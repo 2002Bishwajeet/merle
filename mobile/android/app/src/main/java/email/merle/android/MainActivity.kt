@@ -5,12 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import email.merle.android.design.MerleTheme
-import email.merle.android.navigation.MerleNavHost
 
 open class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { MerleTheme { MerleNavHost() } }
+        val mail = (application as MerleApplication).mail(intent)
+        setContent { MerleTheme { MerleApp(mail) } }
     }
 }

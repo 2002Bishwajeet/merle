@@ -11,9 +11,6 @@ import email.merle.core.FolderRole
 import java.time.LocalDate
 import java.time.ZoneId
 
-val Folder.canArchive get() = role !in setOf(FolderRole.ARCHIVE, FolderRole.TRASH, FolderRole.JUNK, FolderRole.DRAFTS)
-val Folder.canTrash get() = role != FolderRole.TRASH
-
 val Folder.title: String
     @Composable get() = when (role) {
         FolderRole.INBOX -> stringResource(R.string.inbox)

@@ -2,9 +2,14 @@ package email.merle.android.list
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,7 +31,7 @@ import email.merle.core.MailAccount
 @Composable
 fun MailListTopBar(account: MailAccount?, search: () -> Unit) = Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
     Row(
-        Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.statusBarsPadding().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(horizontal = 16.dp, vertical = 8.dp),
         Arrangement.spacedBy(12.dp),
         Alignment.CenterVertically,
     ) {

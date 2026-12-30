@@ -79,6 +79,9 @@ dependencies {
     implementation(libs.serialization.core)
     implementation(libs.jna) { artifact { type = "aar" } }
 
+    debugImplementation(libs.compose.ui.test.manifest)
+    androidTestImplementation(platform(libs.compose.bom))
+    androidTestImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.test.junit)
     androidTestImplementation(libs.test.runner)
 }

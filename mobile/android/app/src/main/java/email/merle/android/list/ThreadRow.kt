@@ -62,7 +62,7 @@ fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Un
 /** What TalkBack says for a row. */
 @Composable
 private fun spokenOf(thread: ThreadSummary?): String {
-    if (thread == null) return ""
+    if (thread == null) return stringResource(R.string.loading)
     val messages = thread.messages.toInt()
     return listOfNotNull(
         stringResource(R.string.unread).takeIf { thread.unread },

@@ -15,7 +15,8 @@ rm -rf "$libraries" "$bindings"
 mkdir -p "$libraries" "$bindings"
 # Phones with 16 KB memory pages load only libraries aligned to them.
 # Built for size, as the download may be 12 MB: decrypting takes 8.0 ms instead of 7.4 on a Redmi Note 5 Pro.
-CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=symbols \
+# The bindings are read from the library's symbols, which Gradle strips from the app.
+CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_STRIP=debuginfo \
 CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=android+relr" \
   cargo ndk -t arm64-v8a --platform 28 -o "$libraries" build --locked -p mobile-core --lib "${flags[@]}"
 cargo run --locked -q -p mobile-core --features bindgen --bin uniffi-bindgen -- \

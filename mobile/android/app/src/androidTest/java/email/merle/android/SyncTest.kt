@@ -29,7 +29,7 @@ class SyncTest {
         directory.deleteRecursively()
         directory.mkdirs()
         MailStore.open(File(directory, "mail.db").path, ByteArray(32) { 1 }).use { store ->
-            val servers = Servers(HOST, IMAP.toUShort(), false, ALICE, HOST, 31465.toUShort(), false, ALICE)
+            val servers = Servers(HOST, IMAP.toUShort(), ALICE, HOST, 31465.toUShort(), false, ALICE)
             val account = store.addAccount(ALICE, PASSWORD, servers)
             store.sync(account, PASSWORD)
 

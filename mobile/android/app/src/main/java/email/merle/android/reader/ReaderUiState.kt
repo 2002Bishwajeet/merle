@@ -1,9 +1,9 @@
 package email.merle.android.reader
 
 import androidx.compose.runtime.Immutable
+import email.merle.android.data.Words
 import email.merle.core.Conversation
 import email.merle.core.Folder
-import email.merle.core.MailStore
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.RemoteImages
@@ -14,8 +14,10 @@ data class ReaderUiState(
     val folder: Folder? = null,
     val conversation: Conversation? = null,
     val opened: Map<ULong, OpenedMessage> = emptyMap(),
+    /** Those whose text is on its way. */
+    val fetching: Set<ULong> = emptySet(),
     val showsAll: Boolean = false,
-    val failure: String? = null,
+    val failure: Words? = null,
 ) {
     sealed interface Part {
         data class Folded(val message: MessageSummary) : Part
@@ -44,19 +46,6 @@ data class ReaderUiState(
     /** The newest email that is in the mailbox itself, not an answer in Sent. */
     val newestHere: MessageSummary?
         get() = conversation?.messages?.lastOrNull { it.folder == folder?.id }
-}
-
-private const val OPENS_AT_ONCE = 5
-
-/** The emails a conversation opens with: the newest, and of the unread ones as many as fit in memory. */
-fun opensWith(messages: List<MessageSummary>): List<MessageSummary> =
-    messages.dropLast(1).filter(MessageSummary::unread).takeLast(OPENS_AT_ONCE - 1) + messages.takeLast(1)
-
-/** Opens an email, which is then read. */
-fun MailStore.read(message: MessageSummary): OpenedMessage {
-    val shown = openMessage(message.id, false)
-    if (message.unread) markRead(message.folder, message.id, true)
-    return shown
 }
 
 val RemoteImages.areLoaded get() = this == RemoteImages.LOADED

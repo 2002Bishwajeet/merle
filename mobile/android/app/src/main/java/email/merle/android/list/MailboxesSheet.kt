@@ -17,16 +17,11 @@ import email.merle.android.R
 import email.merle.android.design.BottomSheet
 import email.merle.android.design.Mark
 import email.merle.core.Folder
-import email.merle.core.FolderRole
-
-/** The desktop's order; the user's own folders come last, as the store has them. */
-private val order =
-    listOf(FolderRole.INBOX, FolderRole.SENT, FolderRole.DRAFTS, FolderRole.ARCHIVE, FolderRole.JUNK, FolderRole.TRASH, FolderRole.OTHER)
 
 @Composable
 fun MailboxesSheet(folders: List<Folder>, selected: Folder?, close: () -> Unit, choose: (Folder) -> Unit) = BottomSheet(stringResource(R.string.mailboxes), close) {
     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-        folders.sortedBy { order.indexOf(it.role) }.forEachIndexed { position, folder ->
+        folders.forEachIndexed { position, folder ->
             val unread = stringResource(R.string.unread_count, folder.unread.toString())
             SegmentedListItem(
                 selected = folder.id == selected?.id,

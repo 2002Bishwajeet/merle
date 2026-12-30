@@ -10,7 +10,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -24,13 +23,10 @@ import email.merle.android.design.reading
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val paragraph = Regex("\\r?\\n[ \\t]*\\r?\\n\\s*")
-
 /** Text as it was written, a paragraph at a time, with its web addresses as links. */
 @Composable
-fun PlainText(text: String) = SelectionContainer {
+fun PlainText(plain: List<String>) = SelectionContainer {
     val link = TextLinkStyles(SpanStyle(MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
-    val plain = remember(text) { text.trim().split(paragraph) }
     // Looking for addresses in a long email takes longer than a frame, so its text shows first.
     val paragraphs by produceState(plain.map(::AnnotatedString), plain, link) {
         value = withContext(Dispatchers.Default) { plain.map { linked(it, link) } }

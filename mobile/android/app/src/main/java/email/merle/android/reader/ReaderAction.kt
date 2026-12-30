@@ -9,6 +9,9 @@ import email.merle.core.SenderKey
 sealed interface ReaderAction {
     data class Open(val message: MessageSummary) : ReaderAction
 
+    /** Gets the text of an email that isn't here yet. */
+    data class GetText(val message: OpenedMessage) : ReaderAction
+
     data object ShowAll : ReaderAction
 
     data class LoadImages(val message: OpenedMessage) : ReaderAction

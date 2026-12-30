@@ -1,20 +1,23 @@
 package email.merle.android.list
 
-import android.app.Application
 import androidx.annotation.StringRes
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import email.merle.android.MerleApplication
 import email.merle.android.R
+import email.merle.android.data.MailRepository
+import email.merle.android.data.Words
 import email.merle.android.data.words
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 import email.merle.core.InboxTab
+import email.merle.core.MailAccount
 import email.merle.core.MailStore
 import email.merle.core.ThreadSummary
 import email.merle.core.Undoable
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,62 +26,65 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+private const val FOLDER = "folder"
+private const val TAB = "tab"
+private const val BETWEEN_READS = 300L
+private const val CHECKING_SHOWS = 600L
+
 /** The mailbox on screen, and what is filed out of it, from the list or from the reader over it. */
-class MailListViewModel(application: Application) : AndroidViewModel(application) {
-    private val mail = (application as MerleApplication).mail
-    private val _uiState = MutableStateFlow(MailListUiState())
+class MailListViewModel(private val mail: MailRepository, account: MailAccount, private val saved: SavedStateHandle) : ViewModel() {
+    private val _uiState = MutableStateFlow(MailListUiState(account))
     val uiState: StateFlow<MailListUiState> = _uiState.asStateFlow()
 
     private val refreshing = Mutex()
     private val loading = mutableSetOf<ULong>()
 
     init {
-        attempt({ failure -> _uiState.update { it.copy(isOpening = false, failure = failure) } }) {
-            _uiState.value = mail.read { store ->
-                val folders = store.folders()
-                val tabs = store.tabs()
-                MailListUiState(
-                    account = store.accounts().firstOrNull(),
-                    folders = folders,
-                    tabs = tabs,
-                    folder = folders.firstOrNull { it.role == FolderRole.INBOX } ?: folders.firstOrNull(),
-                    tab = tabs.firstOrNull(),
-                )
+        attempt { refresh() }
+        viewModelScope.launch { mail.told.collect { say(Notice(it)) } }
+        viewModelScope.launch {
+            // A first sync changes the list with every message: a few reads a second keep up with it.
+            mail.changed.collect {
+                attempt { refresh() }.join()
+                delay(BETWEEN_READS)
             }
-            refresh()
-            _uiState.update { it.copy(isOpening = false) }
         }
-        viewModelScope.launch { mail.changed.collect { thread -> attempt { refresh(thread) } } }
     }
 
-    fun choose(folder: Folder) {
-        _uiState.update { it.copy(folder = folder, lines = emptyList(), rows = emptyMap()) }
+    fun choose(folder: Folder) = startOver(FOLDER, folder.id.toLong()) { it.copy(folder = folder) }
+
+    fun choose(tab: InboxTab) = startOver(TAB, tab.id) { it.copy(tab = tab) }
+
+    private fun startOver(key: String, chosen: Any, change: (MailListUiState) -> MailListUiState) {
+        saved[key] = chosen
+        loading.clear()
+        _uiState.update { change(it).copy(isRead = false, lines = emptyList(), rows = emptyMap()) }
         attempt { refresh() }
     }
 
-    fun choose(tab: InboxTab) {
-        _uiState.update { it.copy(tab = tab, lines = emptyList(), rows = emptyMap()) }
-        attempt { refresh() }
-    }
-
-    /** Reads the folders and the list again, and the row of [thread], which something changed. */
-    private suspend fun refresh(thread: ULong? = null) = refreshing.withLock {
-        val folder = _uiState.value.folder ?: return@withLock
-        val tab = _uiState.value.tab.takeIf { folder.role == FolderRole.INBOX }
-        mail.read { store ->
+    /** Reads everything shown again: the mailboxes, the list and the rows held. Opens on the Inbox. */
+    private suspend fun refresh(): Unit = refreshing.withLock {
+        val (wanted, wantedTab) = saved.get<Long>(FOLDER)?.toULong() to saved.get<String>(TAB)
+        val held = _uiState.value.rows.keys
+        val read = mail.read { store ->
             val folders = store.folders()
-            val lines = linesOf(store.conversations(folder.id, tab?.id), ZoneId.systemDefault())
-            val changed = thread?.let { store.threads(folder.id, listOf(it)) }.orEmpty()
-            _uiState.update { now ->
-                if (now.folder?.id != folder.id || (tab != null && now.tab != tab)) return@update now
-                val kept = if (thread == null) now.rows else now.rows - thread
-                now.copy(
-                    folders = folders,
-                    folder = folders.firstOrNull { it.id == folder.id },
-                    lines = lines,
-                    rows = kept + changed.associateBy(ThreadSummary::id),
-                )
-            }
+            val tabs = store.tabs()
+            val folder = folders.firstOrNull { it.id == wanted } ?: folders.firstOrNull { it.role == FolderRole.INBOX } ?: folders.firstOrNull() ?: return@read null
+            val tab = tabs.firstOrNull { it.id == wantedTab } ?: tabs.firstOrNull()
+            val listed = store.conversations(folder.id, tab?.id?.takeIf { folder.role == FolderRole.INBOX })
+            MailListUiState(
+                folders = folders,
+                tabs = tabs,
+                folder = folder,
+                tab = tab,
+                lines = linesOf(listed, ZoneId.systemDefault()),
+                rows = store.threads(folder.id, held.toList()).associateBy(ThreadSummary::id),
+            )
+        }
+        // Another mailbox was chosen meanwhile, which reads its own.
+        if (read == null || wanted != saved.get<Long>(FOLDER)?.toULong() || wantedTab != saved.get<String>(TAB)) return@withLock
+        _uiState.update {
+            it.copy(folders = read.folders, tabs = read.tabs, folder = read.folder, tab = read.tab, isRead = true, lines = read.lines, rows = it.rows - held + read.rows)
         }
     }
 
@@ -99,40 +105,47 @@ class MailListViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun archive(thread: ULong) = move(thread, R.string.archived) { store, folder -> store.archive(folder, thread) }
+    /** Files [thread] of [folder], which is the reader's own when it is done there. */
+    fun archive(thread: ULong, folder: ULong) = move(R.string.archived) { it.archive(folder, thread) }
 
-    fun trash(thread: ULong) = move(thread, R.string.moved_to_trash) { store, folder -> store.trash(folder, thread) }
+    fun trash(thread: ULong, folder: ULong) = move(R.string.moved_to_trash) { it.trash(folder, thread) }
 
-    private fun move(thread: ULong, @StringRes done: Int, move: (MailStore, ULong) -> Undoable) {
-        val folder = _uiState.value.folder ?: return
-        attempt { say(string(done), mail.change(thread) { move(it, folder.id) }) }
-    }
-
-    fun undo(change: Undoable) = attempt {
-        mail.read { it.undo(change) }
+    private fun move(@StringRes done: Int, move: (MailStore) -> Undoable) = attempt {
+        val change = mail.change(move)
+        say(Notice(Words.Own(done), change))
         refresh()
     }
 
-    /** Marks [message] of [thread] unread, which the reader can't do itself: it closes with it. */
-    fun markUnread(thread: ULong, folder: ULong, message: ULong) = attempt { mail.change(thread) { it.markRead(folder, message, false) } }
+    fun undo(change: Undoable) = attempt {
+        mail.change { it.undo(change) }
+        refresh()
+    }
 
-    fun sayNotBuilt(@StringRes feature: Int) = say(string(R.string.not_built, string(feature)))
+    /** Marks [message] of [folder] unread, which the reader can't do itself: it closes with it. */
+    fun markUnread(folder: ULong, message: ULong) = attempt { mail.change { it.markRead(folder, message, false) } }
 
-    private fun say(text: String, change: Undoable? = null) = _uiState.update { it.copy(notice = Notice(text, change)) }
+    /** Shows that new mail is asked for. What comes is heard of from the sync. */
+    fun showChecking() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isChecking = true) }
+            delay(CHECKING_SHOWS)
+            _uiState.update { it.copy(isChecking = false) }
+        }
+    }
+
+    fun sayNotBuilt(@StringRes feature: Int) = say(Notice(Words.Own(R.string.not_built, Words.Own(feature))))
+
+    private fun say(notice: Notice) = _uiState.update { it.copy(notice = notice) }
 
     fun heard(notice: Notice) = _uiState.update { if (it.notice === notice) it.copy(notice = null) else it }
 
-    private fun string(@StringRes id: Int, vararg values: Any) = getApplication<Application>().getString(id, *values)
-
-    private fun attempt(fail: (String) -> Unit = ::say, work: suspend () -> Unit) {
-        viewModelScope.launch {
-            try {
-                work()
-            } catch (stopped: CancellationException) {
-                throw stopped
-            } catch (error: Exception) {
-                fail(error.words)
-            }
+    private fun attempt(work: suspend () -> Unit) = viewModelScope.launch {
+        try {
+            work()
+        } catch (stopped: CancellationException) {
+            throw stopped
+        } catch (error: Exception) {
+            say(Notice(error.words))
         }
     }
 }

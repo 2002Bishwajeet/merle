@@ -6,28 +6,31 @@ import email.merle.core.InboxTab
 import email.merle.core.Listed
 import email.merle.core.MailAccount
 import email.merle.core.ThreadSummary
-import email.merle.core.Undoable
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** How many rows are asked for at once, and how far from the row on screen they are kept. */
+/**
+ * How many rows are asked for at once, and how far from the row on screen they are kept: 200 at most, which is also the
+ * most a store answers at once.
+ */
 const val PAGE = 50
-const val KEPT = 150
+const val KEPT = 100
 
 /** A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen. */
 @Immutable
 data class MailListUiState(
-    val isOpening: Boolean = true,
-    val failure: String? = null,
     val account: MailAccount? = null,
     val folders: List<Folder> = emptyList(),
     val tabs: List<InboxTab> = emptyList(),
     val folder: Folder? = null,
     val tab: InboxTab? = null,
+    /** False until [lines] are this mailbox's own. */
+    val isRead: Boolean = false,
     val lines: List<Line> = emptyList(),
     val rows: Map<ULong, ThreadSummary> = emptyMap(),
     val notice: Notice? = null,
+    val isChecking: Boolean = false,
 ) {
     /** The conversations of the page around the line at [position]. */
     fun pageAt(position: Int): List<ULong> = threads(position / PAGE * PAGE, position / PAGE * PAGE + PAGE)
@@ -43,9 +46,6 @@ data class MailListUiState(
     private fun threads(from: Int, to: Int): List<ULong> =
         lines.subList(from.coerceIn(0, lines.size), to.coerceIn(0, lines.size)).mapNotNull { (it as? Line.Thread)?.id }
 }
-
-/** What the app just did, and the change to take back where there is one. */
-class Notice(val text: String, val change: Undoable? = null)
 
 sealed interface Line {
     data class Day(val date: LocalDate) : Line

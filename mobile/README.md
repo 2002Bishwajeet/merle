@@ -12,7 +12,7 @@ The iPhone app is built on the system's bars and Liquid Glass, the Android app o
 | `icons.py` | Copies the desktop's icons into both apps. |
 | `SCREENS.md` | Every desktop screen, and where its phone form stands. |
 
-Today both apps open an encrypted store on the phone, page through 10,000 made-up conversations, and open, decrypt and check email, plain or HTML. The Rust side also signs in to a mail server and syncs, tested from both phones, but no screen adds an account yet: see [#907](https://github.com/2002Bishwajeet/merle/issues/907), and [#906](https://github.com/2002Bishwajeet/merle/issues/906) for the rest.
+Today both apps look up a mail provider's servers, sign in with a password or an app password, keep the inbox in step with the server, and open, decrypt and check email, plain or HTML. The rest is in [#906](https://github.com/2002Bishwajeet/merle/issues/906).
 
 ## iPhone
 
@@ -25,7 +25,11 @@ xcodebuild test -project mobile/ios/Merle.xcodeproj -scheme Merle -destination '
 
 `Merle` is a simulator of its own: `xcrun simctl create Merle "iPhone 18 Pro"`.
 
-Run `mobile/build-ios.sh` again after a change in Rust or in `project.yml`.
+Run `mobile/build-ios.sh` again after a change in Rust or in `project.yml`. `scripts/mobile-ios.sh` does both steps, as CI does.
+
+The app starts at its welcome. Debug builds take two launch arguments: `-samples 10000` for that many made-up conversations, and `-store name` for a store of its own, which the UI tests use.
+
+`mobile/release-ios.sh check` makes the archive for the App Store without signing it; `upload` sends one to TestFlight. The script says what it needs.
 
 ## Android
 

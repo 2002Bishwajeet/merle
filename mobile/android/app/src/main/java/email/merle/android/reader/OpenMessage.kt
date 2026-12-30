@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -17,11 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import email.merle.android.R
 import email.merle.android.design.color
-import email.merle.android.design.reading
 import email.merle.android.protection.ProtectionPage
 import email.merle.android.protection.ProtectionSheet
 import email.merle.core.Body
@@ -29,7 +25,7 @@ import email.merle.core.OpenedMessage
 
 /** An open email: who it is from, how it is protected, and its text. */
 @Composable
-fun OpenMessage(message: OpenedMessage, onAction: (ReaderAction) -> Unit) {
+fun OpenMessage(message: OpenedMessage, isFetching: Boolean, onAction: (ReaderAction) -> Unit) {
     var sheet by rememberSaveable { mutableStateOf<ProtectionPage?>(null) }
     val protection = message.protection
     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)) {
@@ -38,8 +34,8 @@ fun OpenMessage(message: OpenedMessage, onAction: (ReaderAction) -> Unit) {
         ImagesNotice(message.images, { onAction(ReaderAction.LoadImages(message)) }, { onAction(ReaderAction.AlwaysLoadImages(message)) })
         Box(Modifier.padding(top = 12.dp)) {
             when (val body = message.body) {
-                is Body.NotDownloaded -> Text(stringResource(R.string.not_downloaded), style = reading, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                is Body.Text -> PlainText(body.text)
+                is Body.NotDownloaded -> MissingText(isFetching) { onAction(ReaderAction.GetText(message)) }
+                is Body.Text -> PlainText(body.paragraphs)
                 is Body.Html -> {
                     // Mail is written for white paper, so in the dark it keeps a white page of its own.
                     val page = when {

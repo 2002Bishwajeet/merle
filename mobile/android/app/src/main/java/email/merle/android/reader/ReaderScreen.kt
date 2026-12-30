@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -31,35 +32,44 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
+import email.merle.android.data.shown
+import email.merle.android.design.FailureLine
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title
 
 /** A conversation over [list], which does what takes the conversation out of it. */
 @Composable
-fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, close: () -> Unit) {
+fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Boolean, close: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    // Android's own Back closes the reader too, which then stays until its animation ends.
+    LaunchedEffect(isLeft) { if (isLeft) viewModel.leave() }
+    val leave = {
+        viewModel.leave()
+        close()
+    }
     ReaderContent(state) { action ->
         when (action) {
             is ReaderAction.Open -> viewModel.open(action.message)
             is ReaderAction.LoadImages -> viewModel.loadImages(action.message)
             is ReaderAction.AlwaysLoadImages -> viewModel.alwaysLoadImages(action.message)
             is ReaderAction.Decide -> viewModel.decide(action.key, action.decision)
+            is ReaderAction.GetText -> viewModel.fetchAgain(action.message.id)
             ReaderAction.ShowAll -> viewModel.showAll()
             ReaderAction.Star -> viewModel.star()
             ReaderAction.Reply -> list.sayNotBuilt(R.string.reply)
             ReaderAction.ReplyAll -> list.sayNotBuilt(R.string.reply_all)
-            ReaderAction.Back -> close()
+            ReaderAction.Back -> leave()
             ReaderAction.Archive -> {
-                close()
-                list.archive(viewModel.thread)
+                leave()
+                list.archive(viewModel.thread, viewModel.folder)
             }
             ReaderAction.Trash -> {
-                close()
-                list.trash(viewModel.thread)
+                leave()
+                list.trash(viewModel.thread, viewModel.folder)
             }
             ReaderAction.MarkUnread -> {
-                close()
-                state.newestHere?.let { list.markUnread(viewModel.thread, it.folder, it.id) }
+                leave()
+                state.newestHere?.let { list.markUnread(it.folder, it.id) }
             }
         }
     }
@@ -73,7 +83,7 @@ fun ReaderContent(state: ReaderUiState, onAction: (ReaderAction) -> Unit) = Scaf
 ) { bars ->
     Box(Modifier.fillMaxSize().padding(top = bars.calculateTopPadding())) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = bars.calculateBottomPadding() + 104.dp)) {
-            state.failure?.let { Text(it, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error) }
+            state.failure?.let { FailureLine(it, Modifier.padding(16.dp)) }
             if (state.conversation != null) {
                 Surface(Modifier.fillMaxWidth(), MaterialTheme.shapes.extraLarge) {
                     Column(Modifier.padding(top = 20.dp)) {
@@ -86,7 +96,7 @@ fun ReaderContent(state: ReaderUiState, onAction: (ReaderAction) -> Unit) = Scaf
                             when (part) {
                                 is ReaderUiState.Part.Folded -> FoldedMessage(part.message) { onAction(ReaderAction.Open(part.message)) }
                                 is ReaderUiState.Part.More -> MoreMessages(part.count) { onAction(ReaderAction.ShowAll) }
-                                is ReaderUiState.Part.Open -> key(part.message.id) { OpenMessage(part.message, onAction) }
+                                is ReaderUiState.Part.Open -> key(part.message.id) { OpenMessage(part.message, part.message.id in state.fetching, onAction) }
                             }
                             if (part !is ReaderUiState.Part.Open || part.message.id != state.newest?.id) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         }
