@@ -1327,6 +1327,21 @@ fn the_users_own_words_are_kept_once_each() {
 }
 
 #[test]
+fn the_last_five_searches_are_kept_and_forgotten_one_by_one_or_all() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    assert!(store.recent_searches().unwrap().is_empty());
+    for search in ["a", "b", " c\r\n d ", "e", "f", "g", "b"] {
+        store.remember_search(search).unwrap();
+    }
+    assert_eq!(store.recent_searches().unwrap(), ["b", "g", "f", "e", "c d"]);
+    store.forget_search("f").unwrap();
+    assert_eq!(store.recent_searches().unwrap(), ["b", "g", "e", "c d"]);
+    store.forget_searches().unwrap();
+    assert!(store.recent_searches().unwrap().is_empty());
+}
+
+#[test]
 fn the_sender_photos_question_is_taken_once() {
     let mut fixture = open();
     let first = fixture.store.take_sender_photos_question().unwrap();

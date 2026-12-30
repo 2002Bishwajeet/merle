@@ -4,8 +4,10 @@ import email.merle.android.R
 import email.merle.core.AnswerKind
 import email.merle.core.MailAccount
 import email.merle.core.MailException
+import email.merle.core.MailSearch
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
+import email.merle.core.SearchResults
 import email.merle.core.Servers
 import email.merle.core.SyncNews
 import email.merle.core.SyncWatcher
@@ -13,10 +15,16 @@ import email.merle.core.Syncing
 import email.merle.core.Writing
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +35,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -160,6 +169,36 @@ open class MailRepository(
         // Before the sync hears of it: its "Sent" comes after this.
         tell(Words.Own(R.string.sending))
     }
+
+    /**
+     * Searches for [text] in [folder], or else in every folder, and hands the search to [use] with the scope for every
+     * call on it. It goes on until it is cancelled, which ends what a server is being asked. False when nothing typed
+     * yet can be searched for.
+     */
+    open suspend fun search(text: String, folder: ULong?, use: suspend CoroutineScope.(MailSearch) -> Unit): Boolean {
+        // Not lost when it is cancelled over this: the search is let go of below.
+        val search = withContext(NonCancellable) { read { it.search(text, folder) } }
+        try {
+            currentCoroutineContext().ensureActive()
+            if (search != null) coroutineScope {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable + Dispatchers.IO) { search.stop() }
+                    }
+                }
+                use(search)
+            }
+        } finally {
+            // No call on it is running any more: the scope waited for them.
+            withContext(NonCancellable + Dispatchers.IO) { search?.close() }
+        }
+        return search != null
+    }
+
+    /** Asks the server of [account] for more of what [search] looks for, which can take minutes. */
+    open suspend fun askServer(search: MailSearch, account: ULong): SearchResults = read { search.askServer(account, passwords.load(account)) }
 
     /** Forgets how the sending of [draft] went, and gives why it came back if it did. */
     fun forget(draft: ULong): String? {

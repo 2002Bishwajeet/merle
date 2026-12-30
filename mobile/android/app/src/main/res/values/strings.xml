@@ -4,7 +4,6 @@
     <string name="undo">Undo</string>
     <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
-    <string name="not_built">%1$s isn\'t built yet</string>
 
     <string name="cannot_open">Merle can\'t open your mail</string>
     <string name="back">Back</string>
@@ -48,7 +47,6 @@
     <string name="loading">Loading</string>
     <string name="getting_count">Getting mail, %1$s of %2$s</string>
     <string name="search_mail">Search mail</string>
-    <string name="search">Search</string>
     <string name="compose">Compose</string>
     <string name="mailboxes">Mailboxes</string>
     <string name="choose_mailbox">Choose a mailbox</string>
@@ -74,6 +72,34 @@
     <string name="only_on_this_phone">Only on this phone</string>
     <string name="not_sent">A message wasn\'t sent. %1$s</string>
     <string name="open_unsent">Open message</string>
+
+    <!-- Searching -->
+    <string name="search">Search</string>
+    <string name="recent">Recent</string>
+    <string name="clear_all">Clear all</string>
+    <string name="clear_recent">Clear all recent searches</string>
+    <string name="clear">Clear</string>
+    <string name="every_folder">Every folder</string>
+    <plurals name="found_here">
+        <item quantity="one">%1$d message on this phone</item>
+        <item quantity="other">%1$d messages on this phone</item>
+    </plurals>
+    <string name="none_here">Nothing on this phone</string>
+    <string name="any_word">No message here has all of these words. Showing messages with any of them.</string>
+    <plurals name="found_on_server">
+        <item quantity="one">%1$d message from the server</item>
+        <item quantity="other">%1$d messages from the server</item>
+    </plurals>
+    <string name="from_server">From the server</string>
+    <string name="not_here_yet">Not on this phone yet</string>
+    <string name="opens_later">This message is only on the server. It opens once its folder is on this phone.</string>
+    <string name="searching_server">Searching the server</string>
+    <string name="only_here">Only mail on this phone was searched.</string>
+    <string name="search_server">Search on server</string>
+    <string name="nothing_for">Nothing for “%1$s”</string>
+    <string name="only_folder">Only %1$s was searched.</string>
+    <string name="try_other_words">Check the spelling, or try fewer words.</string>
+    <string name="search_every_folder">Search every folder</string>
 
     <!-- Writing -->
     <string name="close">Close</string>

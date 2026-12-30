@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The mailboxes and the account above the list; below it, search and Compose under the thumb.
+/// The mailboxes and the account above the list; below it, the system's search field and Compose under the thumb.
 struct MailListToolbar: ToolbarContent {
     static let mailboxes = "mailboxes"
 
@@ -16,17 +16,8 @@ struct MailListToolbar: ToolbarContent {
         .matchedTransitionSource(id: Self.mailboxes, in: zoom)
         ToolbarItem(placement: .topBarTrailing) { Avatar(list.account.person, size: 36) }
             .sharedBackgroundVisibility(.hidden)
-        ToolbarItem(placement: .bottomBar) {
-            Button { list.notBuilt("Search") } label: {
-                HStack(spacing: 8) {
-                    Icon(.search, size: 20)
-                    Text("Search mail")
-                }
-                .foregroundStyle(Color.ink)
-                .padding(.horizontal, 8)
-            }
-        }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
+        DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        ToolbarSpacer(.fixed, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {
             Button(action: compose) {
                 Label("Compose", image: .squarePen).foregroundStyle(Color.ctaInk)

@@ -60,6 +60,7 @@ impl MailStore {
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
         let (account, login) = self.login(AccountId(account), password)?;
+        self.wake_snoozed()?;
         save_owed(&mut self.lock(), &account)?;
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();
@@ -101,8 +102,14 @@ impl MailStore {
     }
 
     /// Takes the account and its mail off this phone; the server keeps its own. Its sync is stopped first.
+    /// With the last account, the recent searches go too.
     pub fn remove_account(&self, account: u64) -> Result<(), MailError> {
-        Ok(self.lock().remove_account(AccountId(account))?)
+        let mut store = self.lock();
+        store.remove_account(AccountId(account))?;
+        if store.accounts()?.is_empty() {
+            store.forget_searches()?;
+        }
+        Ok(())
     }
 }
 

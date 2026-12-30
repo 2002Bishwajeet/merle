@@ -81,7 +81,7 @@ impl MailStore {
         let mut conversations = sample_conversations(&mut store)?;
         conversations.truncate(usize::try_from(count).unwrap_or(usize::MAX));
         let older = count.saturating_sub(u32::try_from(conversations.len()).unwrap_or(u32::MAX));
-        let mut letters = HashMap::from([("Junk", vec![junk()]), ("Drafts", vec![unfinished()])]);
+        let mut letters = HashMap::from([("Junk", vec![junk()]), ("Drafts", unfinished())]);
         for (folder, letter) in conversations.into_iter().flatten() {
             letters.entry(folder).or_default().push(letter);
         }
@@ -456,19 +456,31 @@ fn html_letter(from: &str, subject: &str, html: &str) -> Vec<u8> {
     .into_bytes()
 }
 
-fn unfinished() -> Letter {
-    let raw = build_message(&draft(
-        BEA,
-        CAROL,
-        "Questions about the lease",
-        "Hello Carol,\n\nTwo things before I sign:",
-    ));
-    Letter {
-        raw,
-        minutes: 6 * HOUR,
+/// A conversation of two, neither of them sent.
+fn unfinished() -> Vec<Letter> {
+    let written = |minutes, subject, text, references| Letter {
+        raw: build_message(&Draft {
+            references,
+            ..draft(BEA, CAROL, subject, text)
+        }),
+        minutes,
         flags: Flags {
             draft: true,
             ..read()
         },
-    }
+    };
+    let first = written(
+        7 * HOUR,
+        "The list of furniture",
+        "Hello Carol,\n\nCould you send me the inventory",
+        Vec::new(),
+    );
+    let its = mail_mime::parse(&first.raw).envelope.message_id;
+    let second = written(
+        6 * HOUR,
+        "Questions about the lease",
+        "Hello Carol,\n\nTwo things before I sign:",
+        its.into_iter().collect(),
+    );
+    vec![first, second]
 }
