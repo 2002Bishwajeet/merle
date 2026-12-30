@@ -191,6 +191,8 @@ icon_assets!(
         Pencil,
         Camera,
         Save,
+        Maximize2,
+        Minimize2,
         Ban,
         GripVertical
     ]
@@ -306,6 +308,8 @@ mod tests {
             MARK_WAVE_PATH,
             WORDMARK_PATH,
             "icons/trash.svg",
+            "icons/maximize-2.svg",
+            "icons/minimize-2.svg",
             "icons/inbox.svg",
         ] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path}");
