@@ -3865,9 +3865,10 @@ impl Inbox {
         sends.or(accounts.first()).map(|state| state.account.id)
     }
 
-    /// Opens a new message beside those already open, but not over the first launch. The message in the reader stays; Settings, the account page, the tab editor and
-    /// an answer being written are left for it. That account's new message nobody has written in yet is
-    /// gone to instead, and another account's makes way: there is never more than one.
+    /// Opens a new message beside those already open, but not over the first launch. Settings, the
+    /// account page, the tab editor and an answer being written are left for it. That account's new
+    /// message nobody has written in yet is gone to instead, and another account's makes way: there is
+    /// never more than one.
     pub(crate) fn new_message(&mut self, _: &NewMessage, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.is_some() {
             return;

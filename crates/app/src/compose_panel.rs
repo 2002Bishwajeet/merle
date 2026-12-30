@@ -1965,7 +1965,6 @@ mod tests {
             ("compose-place-right_corner", LEFT, RIGHT),
             ("compose-place-beside", RIGHT, LEFT),
             ("compose-place-large", LEFT, LARGE),
-            // Settings take a message in Large back to its panel.
             ("compose-place-in_reader", LEFT, None),
             ("compose-place-beside", None, LEFT),
         ] {
