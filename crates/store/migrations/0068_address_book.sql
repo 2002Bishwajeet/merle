@@ -44,3 +44,12 @@ CREATE TABLE contacts_servers (
     -- Whether the contacts kept only here were given to it, which happens once.
     given INTEGER NOT NULL DEFAULT 0
 );
+
+-- The cards on that server that Merle can't keep or show, in the version it looked at, so that they aren't downloaded
+-- again until they change. A Merle that shows more of them has to empty it.
+CREATE TABLE passed_over_cards (
+    account_id INTEGER NOT NULL REFERENCES contacts_servers (account_id) ON DELETE CASCADE,
+    href TEXT NOT NULL,
+    etag TEXT NOT NULL,
+    PRIMARY KEY (account_id, href)
+) WITHOUT ROWID;

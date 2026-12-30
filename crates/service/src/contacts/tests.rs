@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 use engine::{Account, BookContact, Identities, Identity, Protocol, SmtpServer, TlsMode};
 use fixture::HttpServer;
@@ -211,22 +213,37 @@ fn cards_with_large_photos_all_arrive_and_hold_up_nothing() {
         .iter()
         .map(|name| (format!("/book/{name}.vcf"), card(name, 3 << 19)))
         .collect();
+    let group = "BEGIN:VCARD\nVERSION:4.0\nKIND:group\nFN:Friends\nEND:VCARD\n";
     cards.insert("/book/15-too-long.vcf".to_owned(), card("Too long", 9 << 20));
+    cards.insert("/book/16-not-kept.vcf".to_owned(), card("Not kept", 5 << 20));
+    cards.insert("/book/17-group.vcf".to_owned(), group.to_owned());
+    let multigets = Arc::new(AtomicUsize::new(0));
+    let asked_for = multigets.clone();
+    let shrunk = Arc::new(AtomicBool::new(false));
+    let shrinks = shrunk.clone();
+    let small = card("35", 1);
     let server = HttpServer::answering(move |path, body| {
         if path != "/book/" {
             cards.insert(path.to_owned(), body.to_owned());
             return (201, Vec::new());
         }
-        let etag = "<getetag>\"1\"</getetag>";
+        if shrinks.load(Relaxed) {
+            cards.insert("/book/15-too-long.vcf".to_owned(), small.clone());
+        }
+        let etag = |card: &str| format!("<getetag>\"{}\"</getetag>", card.len());
         let answers: String = if body.contains("addressbook-multiget") {
+            asked_for.fetch_add(1, Relaxed);
             let asked = cards
                 .iter()
                 .filter(|(path, _)| body.contains(&format!(">{path}<")));
             asked
-                .map(|(path, card)| response(path, &format!("{etag}<C:address-data>{card}</C:address-data>")))
+                .map(|(path, card)| {
+                    let etag = etag(card);
+                    response(path, &format!("{etag}<C:address-data>{card}</C:address-data>"))
+                })
                 .collect()
         } else {
-            let listed = cards.keys().map(|path| response(path, etag));
+            let listed = cards.iter().map(|(path, card)| response(path, &etag(card)));
             std::iter::once(response("/book/", BOOK)).chain(listed).collect()
         };
         (207, multistatus(&answers))
@@ -238,10 +255,24 @@ fn cards_with_large_photos_all_arrive_and_hold_up_nothing() {
     store.add_to_book(&contact("Ada")).unwrap();
 
     assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
-    let kept: Vec<String> = store.book("").unwrap().into_iter().map(|row| row.name).collect();
+    let kept =
+        |store: &Store| -> Vec<String> { store.book("").unwrap().into_iter().map(|row| row.name).collect() };
     names.push("Ada".to_owned());
-    assert_eq!(kept, names);
+    assert_eq!(kept(&store), names);
     assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
+
+    multigets.store(0, Relaxed);
+    assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+    assert_eq!(
+        multigets.load(Relaxed),
+        0,
+        "nothing changed, so no card is asked for"
+    );
+
+    shrunk.store(true, Relaxed);
+    assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+    names.insert(names.len() - 1, "35".to_owned());
+    assert_eq!((multigets.load(Relaxed), kept(&store)), (1, names));
 }
 
 #[test]

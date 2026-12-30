@@ -278,10 +278,13 @@ impl Store {
         Ok(())
     }
 
-    /// The version kept of each of `account`'s cards on its server, by its href.
+    /// The version last looked at of each of `account`'s cards on its server, by its href, passed over or kept.
     pub fn served_versions(&self, account: AccountId) -> Result<Vec<(String, Option<String>)>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT href, etag FROM address_book WHERE account_id = ?1 AND href IS NOT NULL",
+            "SELECT href, etag FROM passed_over_cards WHERE account_id = ?1
+             UNION ALL
+             SELECT href, etag FROM address_book b WHERE account_id = ?1 AND href IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM passed_over_cards p WHERE p.account_id = ?1 AND p.href = b.href)",
         )?;
         let rows = stmt.query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -296,7 +299,11 @@ impl Store {
             return Ok(());
         }
         for ServedCard { href, etag, card } in cards {
-            let Some(theirs) = vcard::read(card) else { continue };
+            let Some(theirs) = vcard::read(card) else {
+                pass_over(&tx, account, href, etag)?;
+                continue;
+            };
+            no_longer_passed_over(&tx, account, href)?;
             let had = tx
                 .prepare_cached(HAD_CARD)?
                 .query_row(params![account.0, href, vcard::uid(card)], Had::read)
@@ -347,6 +354,16 @@ impl Store {
         Ok(())
     }
 
+    /// Notes that the card at `href` in `account`'s address book at `url` can't be kept, in its version `etag`.
+    pub fn pass_over_card(&mut self, account: AccountId, url: &str, href: &str, etag: &str) -> Result<()> {
+        let tx = self.write()?;
+        if syncs_with(&tx, account, url)? {
+            pass_over(&tx, account, href, etag)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// `account`'s address book at `url` no longer has the cards at `hrefs`. Their contacts go, but one with an edit
     /// is sent again as a new one. Nothing goes once the account's contacts no longer sync with `url`.
     pub fn drop_served(&mut self, account: AccountId, url: &str, hrefs: &[String]) -> Result<()> {
@@ -355,6 +372,7 @@ impl Store {
             return Ok(());
         }
         for href in hrefs {
+            no_longer_passed_over(&tx, account, href)?;
             tx.execute(
                 "UPDATE address_book SET href = NULL, etag = NULL, served = NULL
                  WHERE account_id = ?1 AND href = ?2 AND waiting = 1",
@@ -509,6 +527,20 @@ fn syncs_with(tx: &Transaction, account: AccountId, url: &str) -> Result<bool> {
     Ok(tx
         .prepare_cached("SELECT 1 FROM contacts_servers WHERE account_id = ?1 AND url = ?2")?
         .exists(params![account.0, url])?)
+}
+
+fn pass_over(tx: &Transaction, account: AccountId, href: &str, etag: &str) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT OR REPLACE INTO passed_over_cards (account_id, href, etag) VALUES (?1, ?2, ?3)",
+    )?
+    .execute(params![account.0, href, etag])?;
+    Ok(())
+}
+
+fn no_longer_passed_over(tx: &Transaction, account: AccountId, href: &str) -> Result<()> {
+    tx.prepare_cached("DELETE FROM passed_over_cards WHERE account_id = ?1 AND href = ?2")?
+        .execute(params![account.0, href])?;
+    Ok(())
 }
 
 /// The contacts `account` synced stay, now only here.
@@ -939,6 +971,38 @@ mod tests {
         assert_eq!(book.names(""), ["Bea"]);
         let waiting = book.waiting();
         assert_eq!((waiting.len(), waiting[0].href.as_deref()), (1, None));
+    }
+
+    #[test]
+    fn a_card_that_says_nothing_is_passed_over_until_it_changes() {
+        let mut book = Book::syncing();
+        let group = card("Friends", "1").replace("BDAY:1988", "KIND:group");
+        let versions = |book: &Book| {
+            let mut versions = book.store.served_versions(ACCOUNT).unwrap();
+            versions.sort();
+            versions
+        };
+        let at = |href: &str, etag: &str| (href.to_owned(), Some(etag.to_owned()));
+        book.serve("/a.vcf", "1", &card("Ada", "1"));
+        book.serve("/a.vcf", "2", &group);
+        book.serve("/b.vcf", "1", &group);
+        assert_eq!(book.names(""), ["Ada"]);
+        assert_eq!(versions(&book), [at("/a.vcf", "2"), at("/b.vcf", "1")]);
+
+        book.serve("/a.vcf", "3", &card("Ada", "1"));
+        assert_eq!(versions(&book), [at("/a.vcf", "3"), at("/b.vcf", "1")]);
+        book.store
+            .drop_served(ACCOUNT, BOOK, &["/b.vcf".to_owned()])
+            .unwrap();
+        assert_eq!(versions(&book), [at("/a.vcf", "3")]);
+
+        book.store.pass_over_card(ACCOUNT, BOOK, "/b.vcf", "2").unwrap();
+        assert_eq!(versions(&book), [at("/a.vcf", "3"), at("/b.vcf", "2")]);
+        book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
+        assert!(
+            versions(&book).is_empty(),
+            "a sync that starts again looks at all"
+        );
     }
 
     #[test]

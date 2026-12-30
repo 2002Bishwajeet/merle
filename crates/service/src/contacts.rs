@@ -79,17 +79,18 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
     let mut had: HashMap<String, Option<String>> = store.served_versions(account)?.into_iter().collect();
     let mut changed = dav.versions()?;
     changed.retain(|(href, etag)| had.remove(href).flatten().as_ref() != Some(etag));
-    let changed: Vec<String> = changed.into_iter().map(|(href, _)| href).collect();
-    let mut batches: Vec<&[String]> = changed.chunks(BATCH).collect();
+    let mut batches: Vec<&[(String, String)]> = changed.chunks(BATCH).collect();
     while let Some(batch) = batches.pop() {
-        if let Some(cards) = dav.cards(batch)? {
+        if let Some(cards) = dav.cards(batch.iter().map(|(href, _)| href))? {
             // One the server failed on is asked for again at the next sync.
             store.keep_served(account, book, &cards.served)?;
-        } else if batch.len() > 1 {
+        } else if let [(href, etag)] = batch {
+            // It is longer than any card that can be kept, and mustn't hold up the rest.
+            store.pass_over_card(account, book, href, etag)?;
+        } else {
             let (some, others) = batch.split_at(batch.len() / 2);
             batches.extend([some, others]);
         }
-        // Else a card longer than any that can be kept, which mustn't hold up the rest.
     }
     let gone: Vec<String> = had.into_keys().collect();
     Ok(store.drop_served(account, book, &gone)?)
@@ -145,7 +146,7 @@ fn tell(
                 store.card_sent(waiting.id, &waiting.card)?;
             }
             if let Some(href) = store.card_href(waiting.id)? {
-                match dav.cards(std::slice::from_ref(&href))? {
+                match dav.cards([&href])? {
                     Some(cards) if cards.missing => store.drop_served(account, book, &[href])?,
                     Some(cards) => store.keep_served(account, book, &cards.served)?,
                     None => {}

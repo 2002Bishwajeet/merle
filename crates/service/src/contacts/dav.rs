@@ -145,7 +145,10 @@ impl Dav {
     }
 
     /// The cards at `hrefs`, or `None` if they are too long for one answer.
-    pub(super) fn cards(&self, hrefs: &[String]) -> Result<Option<Cards>, Error> {
+    pub(super) fn cards<'a>(
+        &self,
+        hrefs: impl IntoIterator<Item = &'a String>,
+    ) -> Result<Option<Cards>, Error> {
         let mut body = String::from(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
