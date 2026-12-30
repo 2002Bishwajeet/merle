@@ -79,6 +79,7 @@ impl SenderCard {
                         div()
                             .id("sender-card-name")
                             .test_support()
+                            .aria_label(self.name.clone())
                             .line_clamp(2)
                             .text_ellipsis()
                             .text_role(TextRole::PaneTitle)
@@ -121,11 +122,9 @@ fn came_from(source: PhotoSource) -> Option<SharedString> {
 mod tests {
     use std::rc::Rc;
 
-    use gpui_kit::base::test_support::{snapshots, texts};
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        AnyWindowHandle, AppContext as _, Bounds, Entity, Focusable as _, Pixels, TestAppContext,
-    };
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, ElementId, Entity, Focusable as _, TestAppContext};
     use image::{Rgba, RgbaImage};
 
     use super::*;
@@ -237,68 +236,61 @@ mod tests {
         for (source, expected) in sources {
             let (window, _) = open(cx, source, Signature::None).await;
             click_avatar(cx, window);
-            let (said, words) = cx
+            let mut said = cx
                 .update_window(window, |_, window, _| {
-                    let said = window.try_find("sender-photo-source");
-                    let card = window.find("sender-card").bounds();
-                    let words = texts(window)
-                        .into_iter()
-                        .filter(|text| card.contains(&text.bounds().center()))
-                        .map(|text| text.text().to_owned())
-                        .collect::<Vec<_>>();
-                    (said.and_then(|said| said.label().map(str::to_owned)), words)
+                    let card = ElementId::from("sender-card");
+                    let drawn = snapshots(window).into_iter();
+                    let in_card = drawn.filter(|found| found.path().contains(&card));
+                    in_card
+                        .filter_map(|found| found.label().map(str::to_owned))
+                        .collect::<Vec<_>>()
                 })
                 .unwrap();
-            assert_eq!(said.as_deref(), expected, "{source:?}");
-            assert!(words.iter().any(|word| word == "Example News"), "{words:?}");
-            assert_no_proof(&words);
+            said.sort();
+            let mut words = vec!["About Example News", "Example News", "news@example.com"];
+            words.extend(expected);
+            words.sort_unstable();
+            assert_eq!(said, words, "{source:?}");
+            said.iter().for_each(|words| assert_no_proof(words));
         }
     }
 
-    fn assert_no_proof(words: &[String]) {
-        for word in words {
-            let word = word.to_lowercase();
-            let proof = ["verified", "checked", "trusted"]
-                .iter()
-                .find(|proof| word.contains(**proof));
-            assert_eq!(proof, None, "{word:?}");
+    fn assert_no_proof(words: &str) {
+        for proof in ["verified", "checked", "trusted"] {
+            assert!(!words.to_lowercase().contains(proof), "{words:?}");
         }
     }
 
     #[gpui_kit::test]
     async fn a_failed_signature_looks_the_same_with_and_without_a_photo(cx: &mut TestAppContext) {
         start(cx);
-        type Drawn = (Vec<(String, Option<String>, Bounds<Pixels>)>, Vec<String>);
-        let mut drawn: Vec<Drawn> = Vec::new();
+        let mut drawn = Vec::new();
         for source in [None, Some(PhotoSource::Key), Some(PhotoSource::Gravatar)] {
             let (window, _) = open(cx, source, Signature::Bad).await;
-            drawn.push(
-                cx.update_window(window, |_, window, _| {
-                    window.find("trust-line");
-                    let elements = snapshots(window).into_iter().map(|found| {
-                        // Each window has views of its own.
-                        let path = found.path().iter().map(ToString::to_string);
-                        let path: Vec<_> = path.filter(|id| !id.starts_with("view-")).collect();
-                        (
-                            path.join("/").replace("avatar-photo", "avatar-letter"),
-                            found.label().map(str::to_owned),
-                            found.bounds(),
-                        )
-                    });
-                    let words = texts(window).into_iter().map(|text| text.text().to_owned());
-                    // The letter itself.
-                    (elements.collect(), words.filter(|word| word != "E").collect())
+            let shown = |found: ElementSnapshot| {
+                // Each window has views of its own, so the path would differ.
+                let id = found.path().last().map_or_default(ToString::to_string);
+                let id = id.replace("avatar-photo", "avatar-letter");
+                format!("{id} {:?} {:?}", found.label(), found.bounds())
+            };
+            let (trust, mut elements) = cx
+                .update_window(window, |_, window, _| {
+                    let trust = window.find("trust-line").label().map(str::to_owned);
+                    let elements = snapshots(window).into_iter().map(shown);
+                    (trust.unwrap(), elements.collect::<Vec<_>>())
                 })
-                .unwrap(),
-            );
+                .unwrap();
+            assert!(trust.starts_with("Signature failed"), "{trust:?}");
+            assert_no_proof(&trust);
+            elements.sort();
+            drawn.push(elements);
         }
-        let [letter, photos @ ..] = &drawn[..] else {
-            unreachable!()
-        };
-        assert!(letter.1.iter().any(|word| word.starts_with("Signature failed")));
-        assert_no_proof(&letter.1);
-        for photo in photos {
-            assert_eq!(photo, letter);
-        }
+        assert!(
+            drawn[0]
+                .iter()
+                .any(|element| element.starts_with("avatar-letter"))
+        );
+        assert_eq!(drawn[1], drawn[0]);
+        assert_eq!(drawn[2], drawn[0]);
     }
 }

@@ -3,10 +3,12 @@
 
 use engine::{Categories, Category, DEFAULT_MAX_BODY, LEARN_FROM, SenderPhotos};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div};
+use gpui_kit::{
+    AnyElement, Context, Div, IntoElement, ParentElement as _, Rems, SharedString, Styled as _, div,
+};
 
 use super::SettingsScreen;
-use super::controls::{Choice, Group, Row, radios, rows};
+use super::controls::{Choice, Group, Row, radios, reveal, rows};
 use super::photo_sample::PhotoSample;
 use crate::components::muted_line;
 use crate::mail::AccountState;
@@ -91,6 +93,11 @@ impl SettingsScreen {
             ],
             |settings, load| settings.load_pictures = load,
             cx,
+        )
+        .children(
+            self.pictures_in_view
+                .as_ref()
+                .map(|in_view| reveal(&self.scroll, in_view, Rems::default(), cx)),
         )
     }
 

@@ -241,6 +241,7 @@ wait 300
 # A choice saved draws the window in the appearance saved.
 click sender-photos-everyone
 wait 300
+appearance light
 screenshot settings-900x700-photos-light.png
 appearance dark
 screenshot settings-900x700-photos-dark.png

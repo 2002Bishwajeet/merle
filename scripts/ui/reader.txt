@@ -14,7 +14,7 @@ screenshot reader-01-original.png
 appearance dark
 screenshot reader-01-original-dark.png
 click pictures-setting
-expect-label settings-title Inbox
+wait 300
 expect pictures-ask
 expect pictures-always
 screenshot reader-01-pictures-setting-dark.png

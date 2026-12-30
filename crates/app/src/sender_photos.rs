@@ -992,7 +992,10 @@ mod tests {
                     found.bounds(),
                 )
             });
-            placed.collect::<Vec<_>>()
+            // The elements come in no order of their own.
+            let mut placed: Vec<_> = placed.collect();
+            placed.sort_by(|(one, _), (other, _)| one.cmp(other));
+            placed
         };
         pass(cx, LOOK_AGAIN.as_secs());
         let letters = drawn(&demo, cx);

@@ -2268,7 +2268,12 @@ impl Inbox {
                 }
             }
             ReaderEvent::ReviewKey => self.show_settings_at(Area::Encryption, window, cx),
-            ReaderEvent::PicturesSetting => self.show_settings_at(Area::Inbox, window, cx),
+            ReaderEvent::PicturesSetting => {
+                self.show_settings(window, cx);
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| settings.show_pictures(window, cx));
+                }
+            }
         }
     }
 
@@ -10960,6 +10965,7 @@ pub(crate) mod tests {
             );
             assert_eq!(opened(cx), loads, "always is {always}");
         }
+        cx.simulate_window_resize(demo.window, theme::window_size());
         click(&demo, cx, "pictures-setting");
         click(&demo, cx, "pictures-always");
         let area = cx.update(|cx| {

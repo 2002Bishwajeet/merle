@@ -19,7 +19,9 @@ mod photo_sample;
 mod preview;
 mod rules;
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{AccountId, Appearance, Category, Density, Settings, TextSize, UpdateChannel};
@@ -202,6 +204,8 @@ pub struct SettingsScreen {
     focus: FocusHandle,
     area: Area,
     scroll: ScrollHandle,
+    /// Whether `Pictures in mail` has come into view, once the reader led there.
+    pictures_in_view: Option<Rc<Cell<bool>>>,
     /// Clears the "Saved" stamp a while after the last control saved.
     saved: Option<Task<()>>,
     /// The control whose last change wasn't saved, and why.
@@ -311,6 +315,7 @@ impl SettingsScreen {
             focus,
             area: Area::default(),
             scroll: ScrollHandle::new(),
+            pictures_in_view: None,
             saved: None,
             failed: None,
             opened: None,
@@ -366,6 +371,7 @@ impl SettingsScreen {
         self.close_account(window, cx);
         self.area = area;
         self.scroll = ScrollHandle::new();
+        self.pictures_in_view = None;
         self.saved = None;
         self.failed = None;
         self.opened = None;
@@ -393,6 +399,12 @@ impl SettingsScreen {
         }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Shows Inbox with `Pictures in mail` in view.
+    pub(crate) fn show_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Area::Inbox, window, cx);
+        self.pictures_in_view = Some(Rc::default());
     }
 
     /// Applies `change` to the settings, keeps it in the store and stamps the view "Saved", or says
@@ -617,8 +629,6 @@ impl Render for SettingsScreen {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};

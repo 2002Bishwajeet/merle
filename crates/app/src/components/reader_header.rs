@@ -5,7 +5,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mail_mime::ProtectedPart;
 
@@ -344,6 +345,7 @@ impl RenderOnce for ReaderHeader {
             h_flex()
                 .id("trust-line")
                 .test_support()
+                .aria_label(line.text.clone())
                 .items_start()
                 .gap(space.xs)
                 .text_role(TextRole::Chrome)
