@@ -194,7 +194,10 @@ impl TabEditor {
                 }
             }
         });
-        cx.on_release(Self::finish).detach();
+        cx.on_release(|editor, cx| {
+            editor.finish(cx);
+        })
+        .detach();
         let mut editor = Self {
             mail,
             focus: cx.focus_handle(),
@@ -402,9 +405,10 @@ impl TabEditor {
         cx.notify();
     }
 
-    /// Closes the open row, saving what is typed in it. A new tab without a name and rules is gone.
-    pub(crate) fn finish(&mut self, cx: &mut App) {
-        let Some(open) = &self.open else { return };
+    /// Closes the open row, saving what is typed in it. A new tab without a name and rules is deleted: that
+    /// is the one returned, still listed until its delete is done.
+    pub(crate) fn finish(&mut self, cx: &mut App) -> Option<Category> {
+        let open = self.open.as_ref()?;
         let (tab, own) = (open.category, matches!(open.category, Category::Own(_)));
         let rules = open.rules(cx);
         if own && self.rules.get(&tab) != Some(&rules) {
@@ -419,16 +423,21 @@ impl TabEditor {
             log::warn!("the name of a tab wasn't saved: {error}");
         }
         let unnamed = self.open.take().is_some_and(|open| open.fresh);
-        if unnamed && rules.is_empty() {
-            let gone = self.mail.update(cx, |mail, cx| mail.discard_tab(tab, cx));
-            if let Err(error) = gone {
-                log::warn!("a tab without a name wasn't deleted: {error}");
-            }
+        let discarded = (unnamed && rules.is_empty()).then_some(tab);
+        if let Some(tab) = discarded {
+            let deleting = self.mail.update(cx, |mail, cx| mail.delete_tab(tab, cx));
+            cx.spawn(async move |_| {
+                if let Err(error) = deleting.await {
+                    log::warn!("a tab without a name wasn't deleted: {error}");
+                }
+            })
+            .detach();
         }
         self.list.update(cx, |list, _| {
             list.delegate_mut().set_rows(Rows::Nothing, Vec::new());
         });
         self.held.preview = None;
+        discarded
     }
 
     fn on_name(
@@ -611,9 +620,8 @@ impl TabEditor {
     }
 
     fn delete(&mut self, tab: Category, name: SharedString, cx: &mut Context<Self>) {
-        self.finish(cx);
-        // A new tab without a name and rules is gone by now.
-        if self.tabs(cx).contains(&tab) {
+        let discarded = self.finish(cx);
+        if discarded != Some(tab) && self.tabs(cx).contains(&tab) {
             cx.emit(TabEditorEvent::Delete(tab, name));
         }
     }

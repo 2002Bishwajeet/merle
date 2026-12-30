@@ -62,12 +62,6 @@ impl Mail {
         self.tabs_changed(cx)
     }
 
-    /// Takes back a tab that has yet to hold any mail.
-    pub(crate) fn discard_tab(&mut self, tab: Category, cx: &mut Context<Self>) -> Result<(), String> {
-        self.store.delete_tab(tab).map_err(said)?;
-        self.tabs_changed(cx)
-    }
-
     /// Deletes `tab`, off the UI thread as it writes to each of its messages, and returns what
     /// [`Mail::restore_tab`] brings back.
     pub(crate) fn delete_tab(

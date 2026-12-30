@@ -1,6 +1,6 @@
 use engine::{Category, MailboxRole, TabRule};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, TestAppContext};
+use gpui_kit::{ClipboardItem, ElementId, TestAppContext};
 
 use super::*;
 use crate::inbox::tests::{Demo, click, menu_items, right_click, settings_area, sorted_demo, tabs, undo};
@@ -178,6 +178,31 @@ async fn a_new_tab_left_without_a_name_and_rules_is_gone_again(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn a_new_tab_is_discarded_off_the_ui_thread_and_only_once(cx: &mut TestAppContext) {
+    let demo = sorted_demo(cx, 1).await;
+    let before = kept(&demo, cx);
+    click(&demo, cx, "new-tab");
+    let toasts = |cx: &mut TestAppContext| {
+        cx.update_window(demo.window, |_, window, cx| window.notifications(cx).len())
+            .unwrap()
+    };
+    let said = toasts(cx);
+    let editor = editor(&demo, cx).unwrap();
+    cx.update_window(demo.window, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.focus.focus(window, cx);
+            let tab = editor.opened().unwrap();
+            editor.delete(tab, "New tab".into(), cx);
+        });
+    })
+    .unwrap();
+    let under_way = kept(&demo, cx).len();
+    cx.run_until_parked();
+    assert_eq!(under_way, before.len() + 1);
+    assert_eq!((kept(&demo, cx), toasts(cx)), (before, said));
+}
+
+#[gpui_kit::test]
 async fn return_and_comma_add_a_rule_and_backspace_removes_the_last(cx: &mut TestAppContext) {
     let (demo, made) = choir(cx, &["Choir"]).await;
     edit(&demo, cx, made[0]);
@@ -224,6 +249,33 @@ async fn from_offers_contacts_and_takes_a_bare_domain(cx: &mut TestAppContext) {
     assert_eq!(both, [from("mara@choir.example"), from("reed.example")]);
     assert_eq!(rules(&demo, cx, made[0]), both, "a name is no sender");
     assert!(says(&demo, cx, "failed/rule-from").is_some());
+}
+
+#[gpui_kit::test]
+async fn a_list_pasted_over_a_name_adds_its_rules_and_not_the_contact_offered_for_the_name(
+    cx: &mut TestAppContext,
+) {
+    let (demo, made) = choir(cx, &["Choir"]).await;
+    edit(&demo, cx, made[0]);
+    click(&demo, cx, "rule-from");
+    let paste = |cx: &mut TestAppContext, text: &str| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        demo.press(cx, "ctrl-v");
+    };
+    type_in(&demo, cx, "Mar");
+    demo.press(cx, "ctrl-a");
+    paste(cx, "reed.example, park.example");
+    let domains = [from("reed.example"), from("park.example")];
+    assert_eq!(rules(&demo, cx, made[0]), domains);
+
+    type_in(&demo, cx, "Mar");
+    paste(cx, ", lindqvist.example");
+    let [reed, park] = domains;
+    assert_eq!(
+        rules(&demo, cx, made[0]),
+        [reed, park, from("mara@choir.example"), from("lindqvist.example")],
+        "the contact offered for the name before the comma, and what follows it"
+    );
 }
 
 #[gpui_kit::test]
