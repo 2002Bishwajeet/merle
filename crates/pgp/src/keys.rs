@@ -15,6 +15,7 @@ use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, PublicParams, SigningKey, Timestamp};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use crate::wkd::MAX_KEY_BYTES;
 use crate::{Error, Result, leading_zeros};
 
 /// Upper-case hex fingerprint of an OpenPGP key.
@@ -83,6 +84,41 @@ impl PublicKey {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(self.0.to_bytes()?)
+    }
+
+    /// The key with every signature, user ID, photo and subkey that it or `copy`, another copy of it,
+    /// has: what the newest signatures say counts, whichever copy they came in. Refused when `copy` is
+    /// of another key or the two are too large together, so that a key can't grow with every copy.
+    pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
+        let (PublicKey(mut key), PublicKey(copy)) = (self, copy);
+        if key.fingerprint() != copy.fingerprint() {
+            let [key, copy] = [key.fingerprint(), copy.fingerprint()].map(|print| Fingerprint::from(print).0);
+            return Err(Error::OtherKey(copy, key));
+        }
+        if key.write_len() + copy.write_len() > 2 * MAX_KEY_BYTES {
+            return Err(Error::KeyTooLarge(Fingerprint::from(key.fingerprint()).0));
+        }
+        let (details, more) = (&mut key.details, copy.details);
+        add_signatures(&mut details.revocation_signatures, more.revocation_signatures);
+        add_signatures(&mut details.direct_signatures, more.direct_signatures);
+        details.users = united(
+            std::mem::take(&mut details.users).into_iter().chain(more.users),
+            |user| user.id.to_bytes(),
+            |user| &mut user.signatures,
+        )?;
+        details.user_attributes = united(
+            std::mem::take(&mut details.user_attributes)
+                .into_iter()
+                .chain(more.user_attributes),
+            |photo| photo.attr.to_bytes(),
+            |photo| &mut photo.signatures,
+        )?;
+        key.public_subkeys = united(
+            key.public_subkeys.into_iter().chain(copy.public_subkeys),
+            |subkey| subkey.key.to_bytes(),
+            |subkey| &mut subkey.signatures,
+        )?;
+        PublicKey::checked(key)
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -289,6 +325,37 @@ fn drop_foreign_certifications(primary: &impl KeyDetails, details: &mut SignedKe
         photo.signatures.retain(own);
         !photo.signatures.is_empty()
     });
+}
+
+/// `components` with those of the same `content` as one, which has the `signatures` of them all. A copy
+/// may list a user ID twice, its revocation at only one of them.
+fn united<T>(
+    components: impl IntoIterator<Item = T>,
+    content: impl Fn(&T) -> pgp::errors::Result<Vec<u8>>,
+    signatures: impl Fn(&mut T) -> &mut Vec<Signature>,
+) -> Result<Vec<T>> {
+    let mut united: Vec<(Vec<u8>, T)> = Vec::new();
+    for mut component in components {
+        let content = content(&component)?;
+        match united.iter_mut().find(|(known, _)| *known == content) {
+            Some((_, known)) => add_signatures(signatures(known), std::mem::take(signatures(&mut component))),
+            None => united.push((content, component)),
+        }
+    }
+    Ok(united.into_iter().map(|(_, component)| component).collect())
+}
+
+/// Adds those of `more` that `signatures` lacks. Anyone can change what a signature doesn't cover, so
+/// two are the same when what was computed is.
+fn add_signatures(signatures: &mut Vec<Signature>, more: Vec<Signature>) {
+    for signature in more {
+        if signatures
+            .iter()
+            .all(|known| known.signature() != signature.signature())
+        {
+            signatures.push(signature);
+        }
+    }
 }
 
 /// Whether `signature` names `key` as its issuer, by fingerprint or key ID.

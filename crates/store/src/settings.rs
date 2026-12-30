@@ -586,6 +586,17 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps `renewed`, a later state of the key `kept` for `address`, in its place: what the user decided
+    /// about it stays, and so does the key pending. Says whether it did: not when another key is kept by
+    /// now, or none.
+    pub fn update_public_key(&mut self, address: &str, kept: &[u8], renewed: &[u8]) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE public_keys SET key = ?3 WHERE address = ?1 AND key = ?2",
+            params![address.to_lowercase(), kept, renewed],
+        )?;
+        Ok(changed == 1)
+    }
+
     /// Uses `pending` in place of the key kept for `address`, verified now: the user compared it. Says
     /// whether it did: not when another key is pending by now, or none.
     pub fn use_pending_key(&mut self, address: &str, pending: &[u8]) -> Result<bool> {
