@@ -35,8 +35,9 @@ pub enum Error {
     Refused,
     #[error("couldn't reach the contacts server")]
     Unreachable,
-    /// The password isn't sent there unless the user names it as the server.
-    #[error("the contacts are on another server, {0}")]
+    /// The password isn't sent to this URL unless the user names it as the server. It can hold their address, and
+    /// errors are logged, so the message leaves it out.
+    #[error("the contacts are on another server")]
     Elsewhere(String),
     #[error("the server has no address book that can be changed")]
     NoBook,

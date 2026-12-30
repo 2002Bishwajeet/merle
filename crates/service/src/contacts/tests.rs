@@ -133,6 +133,12 @@ fn the_password_goes_only_to_the_server_named() {
 }
 
 #[test]
+fn what_is_logged_of_an_error_leaves_out_the_url_it_was_sent_to() {
+    let error = Error::Elsewhere("https://dav.example/books/alice@example.org/".to_owned());
+    assert_eq!(error.to_string(), "the contacts are on another server");
+}
+
+#[test]
 fn an_incomplete_answer_removes_no_contact() {
     let card = "BEGIN:VCARD\nVERSION:3.0\nUID:ada\nFN:Ada &amp; Co\nEND:VCARD\n";
     let listed = [
