@@ -15,6 +15,8 @@ use jiff::civil::{Date, DateTime, Weekday};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{Span, SpanRelativeTo, Timestamp};
 
+use crate::{ParsedMessage, with_part_contents};
+
 /// The most bytes read of a calendar part; a larger one is only an attachment.
 pub(crate) const MAX_CALENDAR_BYTES: usize = 1 << 20;
 /// The most characters shown of a title, a place or a name.
@@ -62,6 +64,61 @@ impl Repeats {
         every: Every::Somehow,
         until: None,
     };
+}
+
+/// In English: "Every 2 weeks on Monday and Wednesday, until 29 June 2027".
+impl fmt::Display for Repeats {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let every = |count: u32, unit: &str| match count {
+            1 => format!("Every {unit}"),
+            _ => format!("Every {count} {unit}s"),
+        };
+        match &self.every {
+            Every::Somehow => f.write_str("Repeats")?,
+            Every::Days(days) => f.write_str(&every(*days, "day"))?,
+            Every::WorkingDay => f.write_str("Every weekday")?,
+            Every::Weeks(weeks, days) => {
+                f.write_str(&every(*weeks, "week"))?;
+                let names: Vec<_> = days.iter().map(|&day| day_name(day)).collect();
+                match names.split_last() {
+                    None => {}
+                    Some((day, [])) => write!(f, " on {day}")?,
+                    Some((last, others)) => write!(f, " on {} and {last}", others.join(", "))?,
+                }
+            }
+            Every::Months(months, None) => f.write_str(&every(*months, "month"))?,
+            Every::Months(months, Some((nth, day))) => {
+                let nth = match nth {
+                    1 => "first",
+                    2 => "second",
+                    3 => "third",
+                    4 => "fourth",
+                    5 => "fifth",
+                    _ => "last",
+                };
+                write!(f, "{} on the {nth} {}", every(*months, "month"), day_name(*day))?;
+            }
+            Every::Years(years) => f.write_str(&every(*years, "year"))?,
+        }
+        match self.until {
+            None => Ok(()),
+            Some(Until::Times(1)) => f.write_str(", once"),
+            Some(Until::Times(times)) => write!(f, ", {times} times"),
+            Some(Until::Day(day)) => write!(f, ", until {}", day.strftime("%-d %B %Y")),
+        }
+    }
+}
+
+fn day_name(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
+    }
 }
 
 /// What lies between one time of a meeting and the next.
@@ -761,6 +818,34 @@ pub(crate) fn folded(line: &str) -> String {
     out
 }
 
+/// Where the calendar with the invitation of `message` is, and each attached copy of it, as Google sends one.
+pub fn invitation_parts<'m>(raw: &[u8], message: &'m ParsedMessage) -> Vec<&'m [u32]> {
+    let Some(invitation) = &message.invitation else {
+        return Vec::new();
+    };
+    let copies = message.attachments.iter().filter(|file| {
+        file.stored
+            && file.part != invitation.part
+            && matches!(file.content_type.as_str(), "text/calendar" | "application/ics")
+    });
+    let own = message
+        .attachments
+        .iter()
+        .filter(|file| file.part == invitation.part);
+    let parts: Vec<&[u32]> = own.chain(copies).map(|file| file.part.as_slice()).collect();
+    let mut calendar = None;
+    let mut same = Vec::with_capacity(parts.len());
+    with_part_contents(raw, &parts, |content| {
+        let content = content.unwrap_or_default();
+        same.push(calendar.get_or_insert_with(|| content.clone().into_owned()) == content.as_ref());
+    });
+    parts
+        .into_iter()
+        .zip(same)
+        .filter_map(|(part, same)| same.then_some(part))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
@@ -798,6 +883,28 @@ mod tests {
 
     fn event(lines: &str) -> Invitation {
         read(&calendar("", lines)).unwrap()
+    }
+
+    #[test]
+    fn the_calendar_of_an_invitation_and_its_copy_are_told_from_other_files() {
+        let told = |raw: &[u8]| -> Vec<bool> {
+            let message = parse(raw);
+            let parts = invitation_parts(raw, &message);
+            let files = message.attachments.iter();
+            files.map(|file| parts.contains(&file.part.as_slice())).collect()
+        };
+        assert_eq!(told(GOOGLE), [true, true]);
+        let (invitation, attached) = std::str::from_utf8(GOOGLE)
+            .unwrap()
+            .split_once("name=\"invite.ics\"")
+            .unwrap();
+        let without_event = |part: &str| part.replacen("QkVHSU46VkVWRU5U", "QkVHSU46VkVWRU5V", 1);
+        let another_attached = format!("{invitation}name=\"invite.ics\"{}", without_event(attached));
+        let unreadable = format!("{}name=\"invite.ics\"{attached}", without_event(invitation));
+        assert_eq!(
+            [another_attached, unreadable].map(|raw| told(raw.as_bytes())),
+            [vec![true, false], vec![false, false]]
+        );
     }
 
     #[test]
@@ -967,6 +1074,40 @@ mod tests {
                 }),
                 "{starts}"
             );
+        }
+    }
+
+    #[test]
+    fn a_repeat_is_said_in_words() {
+        use Weekday::{Friday, Monday, Saturday, Tuesday, Wednesday};
+
+        for (every, until, words) in [
+            (Every::Days(1), None, "Every day"),
+            (Every::Days(1), Some(Until::Times(5)), "Every day, 5 times"),
+            (Every::Days(2), Some(Until::Times(1)), "Every 2 days, once"),
+            (Every::Weeks(1, Vec::new()), None, "Every week"),
+            (Every::Weeks(2, vec![Friday]), None, "Every 2 weeks on Friday"),
+            (Every::WorkingDay, None, "Every weekday"),
+            (
+                Every::Weeks(3, vec![Monday, Wednesday, Saturday]),
+                Some(Until::Day(date(2027, 3, 3))),
+                "Every 3 weeks on Monday, Wednesday and Saturday, until 3 March 2027",
+            ),
+            (Every::Somehow, None, "Repeats"),
+            (
+                Every::Months(1, Some((2, Tuesday))),
+                None,
+                "Every month on the second Tuesday",
+            ),
+            (
+                Every::Months(2, Some((-1, Friday))),
+                None,
+                "Every 2 months on the last Friday",
+            ),
+            (Every::Months(6, None), None, "Every 6 months"),
+            (Every::Years(1), None, "Every year"),
+        ] {
+            assert_eq!(Repeats { every, until }.to_string(), words);
         }
     }
 

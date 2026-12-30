@@ -22,6 +22,7 @@ use crate::{Login, runtime};
 mod download;
 mod fetch;
 mod inbox;
+mod meeting;
 mod outbox;
 mod worker;
 
