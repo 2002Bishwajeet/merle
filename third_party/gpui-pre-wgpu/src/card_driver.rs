@@ -261,8 +261,8 @@ mod tests {
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{said}");
         let (alone, every) = said.split_once(EVERY_DRIVER).unwrap();
-        assert!(!alone.contains("libother.so"), "{alone}");
-        assert!(every.contains("libother.so"), "{every}");
+        assert!(!alone.contains("other_icd.json"), "{alone}");
+        assert!(every.contains("other_icd.json"), "{every}");
     }
 
     /// The same with the drivers this computer has. CI's test job has none.
@@ -272,7 +272,9 @@ mod tests {
         let loaded = |driver: &Path| {
             // What a link points to has a longer version at its end.
             let file = driver.file_name().unwrap().to_str().unwrap();
-            fs::read_to_string("/proc/self/maps").unwrap().contains(file.split(".so").next().unwrap())
+            fs::read_to_string("/proc/self/maps")
+                .unwrap()
+                .contains(file.split(".so").next().unwrap())
         };
         for driver in &drivers {
             let before: Vec<_> = drivers.iter().map(|other| loaded(other)).collect();

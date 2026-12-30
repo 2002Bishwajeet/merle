@@ -256,30 +256,26 @@ mod tests {
             .map(driver)
             .collect();
         attempts(drivers_for(&installed, window), window.reject_software).find_map(|attempt| {
-                let is_started = |info: &&AdapterInfo| {
-                    let mut only = attempt.only_driver.iter();
-                    attempt.backends.contains(info.backend.into())
-                        && only.all(|only| only == Path::new(driver(info)))
-                };
-                let mut adapters: Vec<_> = computer
-                    .iter()
-                    .filter(is_started)
-                    .cloned()
-                    .collect();
-                adapters.sort_by_key(|info| {
-                    priority(
-                        info,
-                        window.device_id_filter,
-                        window.compositor_gpu.as_ref(),
-                    )
-                });
-                attempt
-                    .software
-                    .adapters_to_test(adapters, AdapterInfo::clone)
-                    .into_iter()
-                    .find(|info| !window.unusable.contains(&info.name.as_str()))
-                    .map(|info| (info.name, attempt))
-            })
+            let is_started = |info: &&AdapterInfo| {
+                let only = attempt.only_driver.as_deref();
+                attempt.backends.contains(info.backend.into())
+                    && only.is_none_or(|only| only == Path::new(driver(info)))
+            };
+            let mut adapters: Vec<_> = computer.iter().filter(is_started).cloned().collect();
+            adapters.sort_by_key(|info| {
+                priority(
+                    info,
+                    window.device_id_filter,
+                    window.compositor_gpu.as_ref(),
+                )
+            });
+            attempt
+                .software
+                .adapters_to_test(adapters, AdapterInfo::clone)
+                .into_iter()
+                .find(|info| !window.unusable.contains(&info.name.as_str()))
+                .map(|info| (info.name, attempt))
+        })
     }
 
     /// The adapter the window gets, and whether OpenGL was started.
@@ -316,7 +312,13 @@ mod tests {
         let intel = vulkan("tiger lake", DeviceType::IntegratedGpu, INTEL, 0x9a49);
         for card in [renoir(), intel, gtx_1650()] {
             let only_its_own = Some((card.name.clone(), Some(driver(&card).into())));
-            let computer = [gtx_1650(), lavapipe(), opengl_gpu(), llvmpipe(), card.clone()];
+            let computer = [
+                gtx_1650(),
+                lavapipe(),
+                opengl_gpu(),
+                llvmpipe(),
+                card.clone(),
+            ];
             assert_eq!(alone(&computer, &on(&card)), only_its_own);
         }
     }
@@ -349,10 +351,7 @@ mod tests {
             unusable: &["renoir"],
             ..on(&renoir())
         };
-        assert_eq!(
-            alone(&computer, &window),
-            Some(("gtx 1650".into(), None))
-        );
+        assert_eq!(alone(&computer, &window), Some(("gtx 1650".into(), None)));
         assert_eq!(chosen(&computer, &window), without_opengl("gtx 1650"));
         let window = Window {
             unusable: &["renoir", "gtx 1650"],
@@ -378,7 +377,11 @@ mod tests {
             (vec![renoir(), lavapipe()], no_card(), ("renoir", None)),
             (vec![renoir(), gtx_1650()], no_card(), ("gtx 1650", None)),
             (vec![gtx_1650()], on(&without_vulkan), ("gtx 1650", None)),
-            (vec![without_vulkan.clone()], on(&without_vulkan), ("opengl gpu", None)),
+            (
+                vec![without_vulkan.clone()],
+                on(&without_vulkan),
+                ("opengl gpu", None),
+            ),
         ] {
             let (name, driver) = gets;
             assert_eq!(alone(&computer, &window), Some((name.into(), driver)));
@@ -393,7 +396,11 @@ mod tests {
                 set: std::slice::from_ref(name),
                 ..on(&renoir())
             };
-            assert_eq!(alone(&computer, &window), Some(("renoir".into(), None)), "{name}");
+            assert_eq!(
+                alone(&computer, &window),
+                Some(("renoir".into(), None)),
+                "{name}"
+            );
         }
     }
 
@@ -410,7 +417,10 @@ mod tests {
         ];
         for (vendor, drivers) in [
             (AMD, vec!["libvulkan_radeon.so", "/usr/lib/amdvlk64.so"]),
-            (INTEL, vec!["libvulkan_intel.so", "libvulkan_intel_hasvk.so"]),
+            (
+                INTEL,
+                vec!["libvulkan_intel.so", "libvulkan_intel_hasvk.so"],
+            ),
             (NVIDIA, vec!["libGLX_nvidia.so.0", "libvulkan_nouveau.so"]),
             (0x1af4, vec![]),
         ] {

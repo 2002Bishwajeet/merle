@@ -1,6 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@344bcda): adapt device queues and sRGB detection to wgpu 30.0.1.
-// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window, and let go
-// of a hidden window's graphics.
+// Modified by Merle (see third_party/README.md): start OpenGL only when no Vulkan GPU can draw to the window, give every
+// surface its display handle, and let go of a hidden window's graphics.
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
