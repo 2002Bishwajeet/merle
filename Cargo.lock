@@ -6720,7 +6720,6 @@ dependencies = [
  "mail-mime",
  "parley",
  "peniko",
- "thiserror 2.0.24",
  "ureq",
 ]
 

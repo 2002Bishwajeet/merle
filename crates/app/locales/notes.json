@@ -397,6 +397,7 @@
     "junk.moves_short": "Over a column of switches, one for each account: Merle moves junk mail out of the Inbox.",
     "junk.title": "The heading over the settings for junk mail.",
     "junk.trusts_short": "Over a column of switches, one for each account: Merle believes the server when it says a message is junk.",
+    "keyboard": "The sheet that lists the keys of the keyboard: its title, its headings and what each key does.",
     "keys": "About encryption keys, not those of a keyboard.",
     "keys.backup": "The heading over whether the key is backed up.",
     "keys.created": "The heading over the day the key was made.",

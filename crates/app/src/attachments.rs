@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gpui_kit::RenderImage;
 use gpui_kit::assets::IconName;
 use image::{Frame, RgbaImage};
-use mail_mime::{Attachment, ParsedMessage, SanitizedHtml, TransferDecoder, TransferEncoding};
+use mail_mime::{Attachment, FileKind, ParsedMessage, SanitizedHtml, TransferDecoder, TransferEncoding};
 use mail_render::Bytes;
 
 use crate::format;
@@ -68,15 +68,11 @@ impl File {
     }
 
     pub fn icon(&self) -> IconName {
-        let content_type = self.attachment.content_type.as_str();
-        if self.is_image() {
-            IconName::FileImage
-        } else if content_type.contains("zip") || content_type.contains("compressed") {
-            IconName::FileArchive
-        } else if content_type.starts_with("text/") || content_type == "application/pdf" {
-            IconName::FileText
-        } else {
-            IconName::File
+        match FileKind::of(&self.attachment.content_type) {
+            FileKind::Image => IconName::FileImage,
+            FileKind::Archive => IconName::FileArchive,
+            FileKind::Text => IconName::FileText,
+            FileKind::Other => IconName::File,
         }
     }
 
@@ -111,7 +107,7 @@ impl Attachments {
                 images[index] = content.map(|content| Bytes::from(content.into_owned()));
             }
         });
-        let invitation = invitation_parts(raw, message);
+        let invitation = mail_mime::invitation_parts(raw, message);
         let (mut files, inline): (Vec<File>, Vec<File>) = message
             .attachments
             .iter()
@@ -339,34 +335,6 @@ fn private_dir() -> tempfile::Builder<'static, 'static> {
     builder
 }
 
-/// Where the calendar with the invitation of `message` is, and each attached copy of it, as Google sends one.
-fn invitation_parts<'m>(raw: &[u8], message: &'m ParsedMessage) -> Vec<&'m [u32]> {
-    let Some(invitation) = &message.invitation else {
-        return Vec::new();
-    };
-    let copies = message.attachments.iter().filter(|file| {
-        file.stored
-            && file.part != invitation.part
-            && matches!(file.content_type.as_str(), "text/calendar" | "application/ics")
-    });
-    let own = message
-        .attachments
-        .iter()
-        .filter(|file| file.part == invitation.part);
-    let parts: Vec<&[u32]> = own.chain(copies).map(|file| file.part.as_slice()).collect();
-    let mut calendar = None;
-    let mut same = Vec::with_capacity(parts.len());
-    mail_mime::with_part_contents(raw, &parts, |content| {
-        let content = content.unwrap_or_default();
-        same.push(calendar.get_or_insert_with(|| content.clone().into_owned()) == content.as_ref());
-    });
-    parts
-        .into_iter()
-        .zip(same)
-        .filter_map(|(part, same)| same.then_some(part))
-        .collect()
-}
-
 /// `name` made safe to save under on this platform, as [`mail_mime::sanitize_filename`] says.
 pub fn sanitize_filename(name: &str) -> String {
     mail_mime::sanitize_filename(name, cfg!(windows))
@@ -392,31 +360,11 @@ mod tests {
 
     #[test]
     fn the_calendar_of_an_invitation_and_its_copy_are_told_from_other_files() {
-        let google = include_bytes!("../../mime/tests/corpus/34-invitation-google.eml");
-        let told = |raw: &[u8]| {
-            let files = read(raw).files;
-            files
-                .iter()
-                .map(|file| (file.name(), file.invitation))
-                .collect::<Vec<_>>()
-        };
+        let files = read(include_bytes!("../../mime/tests/corpus/34-invitation-google.eml")).files;
+        let told: Vec<_> = files.iter().map(|file| (file.name(), file.invitation)).collect();
         assert_eq!(
-            told(google),
+            told,
             [("attachment".to_owned(), true), ("invite.ics".to_owned(), true)]
-        );
-        let (invitation, attached) = std::str::from_utf8(google)
-            .unwrap()
-            .split_once("name=\"invite.ics\"")
-            .unwrap();
-        let without_event = |part: &str| part.replacen("QkVHSU46VkVWRU5U", "QkVHSU46VkVWRU5V", 1);
-        let another_attached = format!("{invitation}name=\"invite.ics\"{}", without_event(attached));
-        let unreadable = format!("{}name=\"invite.ics\"{attached}", without_event(invitation));
-        assert_eq!(
-            [another_attached, unreadable].map(|raw| told(raw.as_bytes())
-                .into_iter()
-                .map(|(_, is)| is)
-                .collect::<Vec<_>>()),
-            [vec![true, false], vec![false, false]]
         );
     }
 
