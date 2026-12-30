@@ -24,9 +24,18 @@ struct MessageView: View {
     @ViewBuilder private var content: some View {
         switch message.body {
         case .notDownloaded:
-            Text("The text isn't on this phone yet.").foregroundStyle(Color.mute)
-        case .text(let text):
-            PlainText(text: text)
+            if reader.fetching.contains(message.id) {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text("Getting this email")
+                }
+                .foregroundStyle(Color.mute)
+            } else {
+                Text("The text isn't on this phone yet.").foregroundStyle(Color.mute)
+                Button("Get it now") { Task { await reader.fetchAgain(message.id) } }.bold().frame(minHeight: 44)
+            }
+        case .text(let paragraphs):
+            PlainText(paragraphs: paragraphs)
         case .html(let page):
             // Mail is written for white paper, so in the dark it keeps a white page of its own.
             let dark = scheme == .dark

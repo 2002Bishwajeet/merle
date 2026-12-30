@@ -40,6 +40,7 @@ struct MailWebView: UIViewRepresentable {
         var grow: (CGFloat) -> Void = { _ in }
         private var watching: NSKeyValueObservation?
         private var changes = 0
+        private var hasDied = false
 
         /// The page is as tall as its content, which grows as its images come in. One that measures itself by the
         /// view would grow with it without end, so in the end it stays as it is and scrolls instead.
@@ -58,6 +59,13 @@ struct MailWebView: UIViewRepresentable {
                     Task { @MainActor in self.grow(height) }
                 }
             }
+        }
+
+        /// WebKit ends a page's process when memory is short, which leaves it blank. One that dies again stays so.
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) {
+            guard let page, !hasDied else { return }
+            hasDied = true
+            view.loadHTMLString(page, baseURL: nil)
         }
 
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

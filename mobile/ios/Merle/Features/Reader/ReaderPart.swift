@@ -33,7 +33,7 @@ struct ReaderPart: View {
     private func open(_ message: MessageSummary) {
         Task {
             await reader.open(message)
-            await list.refresh(reader.thread)
+            await list.refresh()
         }
     }
 }

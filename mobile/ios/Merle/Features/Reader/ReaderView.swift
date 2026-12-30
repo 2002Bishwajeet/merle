@@ -35,7 +35,7 @@ struct ReaderView: View {
         .toolbar { ReaderToolbar(reader: reader, list: list) }
         .task {
             await reader.load()
-            await list.refresh(reader.thread)
+            await list.refresh()
         }
     }
 }

@@ -135,10 +135,10 @@ fn an_email_to_a_p384_key_is_decrypted_and_its_signature_checked() {
     assert!(row.encrypted);
     assert_eq!(row.snippet, "");
     let message = newest_from(&store, FolderRole::Inbox, "Inès", false);
-    let Body::Text { text } = &message.body else {
+    let Body::Text { paragraphs } = &message.body else {
         panic!("not text: {:?}", message.body)
     };
-    assert!(text.contains("The street door code is 4071B"));
+    assert!(paragraphs.join("\n").contains("The street door code is 4071B"));
     assert_eq!(message.recipients, None);
     let protection = message.protection.unwrap();
     assert_eq!(

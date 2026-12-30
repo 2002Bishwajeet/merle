@@ -20,6 +20,8 @@ use crate::{MailError, MailStore, Person, count, holds_junk, role_of, shown};
 const INLINE_LIMIT: usize = 8 * 1024 * 1024;
 /// How many unread emails above the newest a conversation opens with: each is kept in memory whole.
 const OPENED_UNREAD: usize = 4;
+/// A paragraph with more lines than this, such as a log, is cut here.
+const PARAGRAPH_LINES: usize = 100;
 
 /// A conversation, whichever folders its emails are in.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -66,14 +68,11 @@ pub struct OpenedMessage {
 pub enum Body {
     /// Only the header is on this phone.
     NotDownloaded,
-    Text {
-        text: String,
-    },
+    /// As it was written, a paragraph at a time, so that an app draws only those on screen.
+    Text { paragraphs: Vec<String> },
     /// A whole page for a web view, with a policy that lets nothing run and nothing load from the network
     /// but the images the reader asked for. The web view must have JavaScript off all the same.
-    Html {
-        page: String,
-    },
+    Html { page: String },
 }
 
 /// What becomes of the images an email would load from the network, which tell the sender it was read.
@@ -317,8 +316,8 @@ fn attached(file: &Attachment) -> AttachedFile {
 /// The body to show, and what became of its remote images under `policy`.
 fn body(message: &ParsedMessage, raw: &[u8], policy: RemoteImages) -> (Body, RemoteImages) {
     let Some(html) = &message.html else {
-        let text = message.plain_text();
-        return (Body::Text { text }, RemoteImages::None);
+        let paragraphs = paragraphs(&message.plain_text());
+        return (Body::Text { paragraphs }, RemoteImages::None);
     };
     let safe = mail_mime::sanitize_html(html, &message.attachments);
     let sources = inline_images(&safe.inline, &message.attachments, raw);
@@ -391,6 +390,15 @@ fn page(html: &str, loads_images: bool) -> String {
          </head><body>{html}</body></html>"
     );
     page
+}
+
+fn paragraphs(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines
+        .split(|line| line.trim().is_empty())
+        .flat_map(|paragraph| paragraph.chunks(PARAGRAPH_LINES))
+        .map(|lines| lines.join("\n"))
+        .collect()
 }
 
 #[cfg(all(test, feature = "sample"))]
@@ -564,5 +572,15 @@ mod tests {
         let starred = |folder| mail.conversation(folder, message.thread.0).unwrap().starred;
         mail.set_starred(sent, message.thread.0, true).unwrap();
         assert!(starred(sent) && !starred(inbox));
+    }
+
+    #[test]
+    fn text_comes_a_paragraph_at_a_time_and_a_long_one_in_parts() {
+        let mail = "Hi,\r\n\r\n \t\r\n  one\r\ntwo\n\n";
+        assert_eq!(paragraphs(mail), ["Hi,", "  one\ntwo"]);
+        assert!(paragraphs("").is_empty());
+        let log = paragraphs(&"line\n".repeat(PARAGRAPH_LINES + 1));
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1], "line");
     }
 }

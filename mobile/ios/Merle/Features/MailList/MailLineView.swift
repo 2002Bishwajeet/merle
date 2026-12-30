@@ -26,8 +26,8 @@ struct MailLineView: View {
             }
         }
         .swipeActions(edge: .trailing) {
-            if case .thread(let id) = line.id, list.folder?.canArchive == true {
-                Button("Archive", image: .archive) { Task { await list.archive(id) } }.tint(.swipe)
+            if case .thread(let id) = line.id, let folder = list.folder, folder.canArchive {
+                Button("Archive", image: .archive) { Task { await list.archive(id, in: folder) } }.tint(.swipe)
             }
         }
     }

@@ -2,13 +2,15 @@ import SwiftUI
 
 @main
 struct MerleApp: App {
-    @State private var list = MailList()
+    @State private var session = Session()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RootView(list: list)
+            RootView(session: session)
                 .tint(.cta)
-                .task { await list.load() }
+                .task { await session.load() }
         }
+        .onChange(of: scenePhase, initial: true) { session.isOnScreen(scenePhase != .background) }
     }
 }

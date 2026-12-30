@@ -1,19 +1,15 @@
 import SwiftUI
 
-/// The list, what is opened from it, and the toast over both.
+/// Signing in, or the mail once an account is there.
 struct RootView: View {
-    @Bindable var list: MailList
-    @State private var path: [UInt64] = []
+    let session: Session
 
     var body: some View {
-        NavigationStack(path: $path) {
-            MailListView(list: list) { path.append($0) }
-                .navigationDestination(for: UInt64.self) { thread in
-                    if let mail = list.mail, let folder = list.folder {
-                        ReaderView(reader: Reader(thread: thread, folder: folder, mail: mail), list: list)
-                    }
-                }
+        switch session.phase {
+        case .opening: Color.frame.ignoresSafeArea()
+        case .failed(let reason): FailedView(title: "Merle can't open your mail", reason: reason)
+        case .signedOut(let signIn): SignInView(signIn: signIn, session: session)
+        case .signedIn(let list): MailView(list: list, session: session)
         }
-        .toast($list.toast) { toast in Task { await list.undo(toast) } }
     }
 }

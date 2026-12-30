@@ -4,50 +4,39 @@ import SwiftUI
 /// makes them glass and lets the mail run under them.
 struct MailListView: View {
     let list: MailList
+    let session: Session
     let open: (UInt64) -> Void
     @State private var choosesMailbox = false
+    @State private var signsInAgain = false
     @Namespace private var zoom
 
     var body: some View {
-        content
-            .foregroundStyle(Color.ink)
-            .background(Color.frame)
-            .navigationTitle(list.folder?.title ?? "")
-            .navigationSubtitle(list.folder?.status ?? "")
-            .toolbarTitleDisplayMode(.large)
-            .toolbar {
-                if list.phase == .ready {
-                    MailListToolbar(list: list, zoom: zoom) { choosesMailbox = true }
-                }
+        List {
+            SyncNotice(link: session.link) { signsInAgain = true }.plainRow()
+            if list.lines.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
+                QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
             }
-            .sheet(isPresented: $choosesMailbox) {
-                MailboxesView(list: list).navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
-            }
-    }
-
-    @ViewBuilder private var content: some View {
-        switch list.phase {
-        case .opening:
-            Color.frame.ignoresSafeArea()
-        case .failed(let reason):
-            ContentUnavailableView("Merle can't open your mail", image: "triangle-alert", description: Text(reason))
-        case .ready:
-            List {
-                if list.lines.isEmpty, let folder = list.folder {
-                    QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
-                }
-                ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .environment(\.defaultMinListRowHeight, 0)
-            .safeAreaBar(edge: .top, spacing: 0) {
-                if list.folder?.role == .inbox, list.tabs.count > 1 {
-                    TabStrip(tabs: list.tabs, selected: list.tab) { tab in Task { await list.choose(tab) } }
-                }
-            }
-            .refreshable { await list.refresh() }
+            ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+        .safeAreaBar(edge: .top, spacing: 0) {
+            if list.folder?.role == .inbox, list.tabs.count > 1 {
+                TabStrip(tabs: list.tabs, selected: list.tab) { tab in Task { await list.choose(tab) } }
+            }
+        }
+        .refreshable { await session.checkNow() }
+        .foregroundStyle(Color.ink)
+        .background(Color.frame)
+        .navigationTitle(list.folder?.title ?? String(localized: "Inbox"))
+        .navigationSubtitle(session.link.progress ?? list.folder?.status ?? "")
+        .toolbarTitleDisplayMode(.large)
+        .toolbar { MailListToolbar(list: list, zoom: zoom) { choosesMailbox = true } }
+        .sheet(isPresented: $choosesMailbox) {
+            MailboxesView(list: list).navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
+        }
+        .sheet(isPresented: $signsInAgain) { SignInAgainView(session: session, email: list.account.person.email) }
     }
 }
 

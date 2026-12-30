@@ -68,7 +68,7 @@ struct ThreadRow: View {
     }
 
     private var spoken: String {
-        guard let thread else { return "" }
+        guard let thread else { return String(localized: "Loading") }
         return [
             unread ? String(localized: "Unread") : nil,
             thread.person.name,

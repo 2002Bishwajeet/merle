@@ -4,18 +4,12 @@ import Observation
 /// A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen.
 @MainActor @Observable
 final class MailList {
-    enum Phase: Equatable {
-        case opening
-        case ready
-        case failed(String)
-    }
-
     /// How many rows are asked for at once, and how far from the row on screen they are kept.
     nonisolated static let page = 50
     nonisolated static let kept = 150
 
-    private(set) var phase = Phase.opening
-    private(set) var account: MailAccount?
+    let mail: Mail
+    let account: MailAccount
     private(set) var folders: [Folder] = []
     private(set) var tabs: [InboxTab] = []
     private(set) var folder: Folder?
@@ -24,30 +18,11 @@ final class MailList {
     private(set) var rows: [UInt64: ThreadSummary] = [:]
     var toast: Toast?
 
-    private(set) var mail: Mail?
     private var loading: Set<UInt64> = []
-    private let open: @Sendable () throws -> Mail
 
-    init(open: @escaping @Sendable () throws -> Mail = { try Mail.onThisPhone() }) {
-        self.open = open
-    }
-
-    func load() async {
-        guard mail == nil else { return }
-        do {
-            let open = open
-            let mail = try await Task.detached { try open() }.value
-            self.mail = mail
-            account = try await mail.accounts().first
-            tabs = try await mail.tabs()
-            tab = tabs.first
-            folders = try await mail.folders()
-            folder = folders.first { $0.role == .inbox } ?? folders.first
-            await refresh()
-            if phase == .opening { phase = .ready }
-        } catch {
-            phase = .failed(error.words)
-        }
+    init(mail: Mail, account: MailAccount) {
+        self.mail = mail
+        self.account = account
     }
 
     func choose(_ folder: Folder) async {
@@ -68,7 +43,7 @@ final class MailList {
 
     /// Loads the rows around the one at `position`, and lets go of those far from it.
     func show(_ position: Int) async {
-        guard let mail, let folder else { return }
+        guard let folder else { return }
         let first = position / Self.page * Self.page
         let wanted = threads(first..<first + Self.page).filter { rows[$0] == nil && !loading.contains($0) }
         guard !wanted.isEmpty else { return }
@@ -83,7 +58,7 @@ final class MailList {
                 rows = rows.filter { near.contains($0.key) }
             }
         } catch {
-            phase = .failed(error.words)
+            toast = Toast(text: error.words)
         }
     }
 
@@ -93,44 +68,50 @@ final class MailList {
         }
     }
 
-    /// Reads the folders and the list again, and the row of `thread`, which something changed.
-    func refresh(_ thread: UInt64? = nil) async {
-        guard let mail, let folder else { return }
-        let tab = folder.role == .inbox ? tab : nil
+    /// Reads everything shown again: the mailboxes, the list and the rows held. Opens on the Inbox.
+    func refresh() async {
+        let (shown, chosen, held) = (folder?.id, tab?.id, Array(rows.keys))
         do {
             let folders = try await mail.folders()
-            let lines = try await mail.lines(of: folder, tab: tab)
-            let changed = if let thread { try await mail.threads([thread], in: folder) } else { [ThreadSummary]() }
-            guard folder.id == self.folder?.id, tab == nil || tab == self.tab else { return }
+            let tabs = try await mail.tabs()
+            let folder = folders.first { $0.id == shown } ?? folders.first { $0.role == .inbox } ?? folders.first
+            let tab = tabs.first { $0.id == chosen } ?? tabs.first
+            guard let folder else { return }
+            let lines = try await mail.lines(of: folder, tab: folder.role == .inbox ? tab : nil)
+            let found = try await mail.threads(held, in: folder)
+            // Another mailbox was chosen meanwhile, which reads its own.
+            guard shown == self.folder?.id, chosen == self.tab?.id else { return }
             self.folders = folders
-            self.folder = folders.first { $0.id == folder.id }
+            self.tabs = tabs
+            self.folder = folder
+            self.tab = tab
             self.lines = lines
-            if let thread { rows[thread] = changed.first }
-        } catch {
-            phase = .failed(error.words)
-        }
-    }
-
-    func archive(_ thread: UInt64) async {
-        await move(thread, String(localized: "Archived")) { try await $0.archive(thread, in: $1) }
-    }
-
-    func trash(_ thread: UInt64) async {
-        await move(thread, String(localized: "Moved to Trash")) { try await $0.trash(thread, in: $1) }
-    }
-
-    private func move(_ thread: UInt64, _ done: String, _ move: (Mail, Folder) async throws -> Undoable) async {
-        guard let mail, let folder else { return }
-        do {
-            toast = Toast(text: done, change: try await move(mail, folder))
+            for id in held { rows[id] = nil }
+            for row in found { rows[row.id] = row }
         } catch {
             toast = Toast(text: error.words)
         }
-        await refresh(thread)
+    }
+
+    func archive(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Archived")) { try await mail.archive(thread, in: folder) }
+    }
+
+    func trash(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
+    }
+
+    private func move(_ done: String, _ move: () async throws -> Undoable) async {
+        do {
+            toast = Toast(text: done, change: try await move())
+        } catch {
+            toast = Toast(text: error.words)
+        }
+        await refresh()
     }
 
     func undo(_ toast: Toast) async {
-        guard let mail, let change = toast.change else { return }
+        guard let change = toast.change else { return }
         self.toast = nil
         do {
             try await mail.undo(change)

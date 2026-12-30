@@ -1,9 +1,6 @@
 import SwiftUI
 
 extension Folder {
-    var canArchive: Bool { ![.archive, .trash, .junk, .drafts].contains(role) }
-    var canTrash: Bool { role != .trash }
-
     var title: String {
         switch role {
         case .inbox: String(localized: "Inbox")

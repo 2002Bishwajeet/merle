@@ -18,16 +18,16 @@ struct ReaderToolbar: ToolbarContent {
         }
         ToolbarItemGroup(placement: .bottomBar) {
             if reader.folder.canArchive {
-                Button("Archive", image: .archive) { leave { await list.archive(reader.thread) } }
+                Button("Archive", image: .archive) { leave { await list.archive(reader.thread, in: reader.folder) } }
             }
             if reader.folder.canTrash {
-                Button("Delete", image: .trash) { leave { await list.trash(reader.thread) } }
+                Button("Delete", image: .trash) { leave { await list.trash(reader.thread, in: reader.folder) } }
             }
             Menu("More", image: .ellipsis) {
                 Button("Mark as unread") {
                     leave {
                         await reader.markUnread()
-                        await list.refresh(reader.thread)
+                        await list.refresh()
                     }
                 }
             }
@@ -46,7 +46,7 @@ struct ReaderToolbar: ToolbarContent {
     private func star() {
         Task {
             await reader.star()
-            await list.refresh(reader.thread)
+            await list.refresh()
         }
     }
 

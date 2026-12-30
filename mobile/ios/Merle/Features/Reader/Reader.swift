@@ -4,12 +4,12 @@ import Observation
 /// A conversation being read: which of its emails are open, and what they say.
 @MainActor @Observable
 final class Reader {
-    nonisolated static let opensAtOnce = 5
-
     let thread: UInt64
     let folder: Folder
     private(set) var conversation: Conversation?
     private(set) var opened: [UInt64: OpenedMessage] = [:]
+    /// Those whose text is on its way.
+    private(set) var fetching: Set<UInt64> = []
     private(set) var showsAll = false
     private(set) var failure: String?
     private let mail: Mail
@@ -46,28 +46,43 @@ final class Reader {
 
     var newest: OpenedMessage? { conversation?.messages.last.flatMap { opened[$0.id] } }
 
-    /// The emails a conversation opens with: the newest, and of the unread ones as many as fit in memory.
-    nonisolated static func first(of messages: [MessageSummary]) -> [MessageSummary] {
-        messages.dropLast().filter(\.unread).suffix(opensAtOnce - 1) + messages.suffix(1)
-    }
-
-    /// Opens the newest email and the newest unread ones, which are then read.
+    /// Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched.
     func load() async {
         guard conversation == nil else { return }
         await attempt {
             let conversation = try await mail.conversation(thread, in: folder)
-            for message in Self.first(of: conversation.messages) { try await show(message) }
+            let messages = conversation.messages.filter { conversation.opens.contains($0.id) }
+            for message in messages { try await show(message) }
             self.conversation = conversation
+            for message in messages { try await fetch(message) }
         }
     }
 
     func open(_ message: MessageSummary) async {
-        await attempt { try await show(message) }
+        await attempt {
+            try await show(message)
+            try await fetch(message)
+        }
     }
 
+    /// Opens what is on this phone of `message`, which is read once its text is here.
     private func show(_ message: MessageSummary) async throws {
-        opened[message.id] = try await mail.open(message.id)
-        if message.unread { try await mail.mark(message, read: true) }
+        let shown = try await mail.open(message.id)
+        opened[message.id] = shown
+        if message.unread, shown.body != .notDownloaded { try await mail.mark(message, read: true) }
+    }
+
+    private func fetch(_ message: MessageSummary) async throws {
+        guard opened[message.id]?.body == .notDownloaded, !fetching.contains(message.id) else { return }
+        fetching.insert(message.id)
+        defer { fetching.remove(message.id) }
+        if try await mail.download(message.id, of: folder.account) { try await show(message) }
+    }
+
+    /// Tries again to get the text of an open email.
+    func fetchAgain(_ id: UInt64) async {
+        guard let message = conversation?.messages.first(where: { $0.id == id }) else { return }
+        await attempt { try await fetch(message) }
     }
 
     func showAll() { showsAll = true }

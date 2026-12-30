@@ -13,10 +13,8 @@ struct MailListToolbar: ToolbarContent {
             Button("Mailboxes", image: .folders, action: chooseMailbox)
         }
         .matchedTransitionSource(id: Self.mailboxes, in: zoom)
-        if let account = list.account {
-            ToolbarItem(placement: .topBarTrailing) { Avatar(account.person, size: 36) }
-                .sharedBackgroundVisibility(.hidden)
-        }
+        ToolbarItem(placement: .topBarTrailing) { Avatar(list.account.person, size: 36) }
+            .sharedBackgroundVisibility(.hidden)
         ToolbarItem(placement: .bottomBar) {
             Button { list.notBuilt("Search") } label: {
                 HStack(spacing: 8) {

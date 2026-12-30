@@ -12,7 +12,7 @@ from pathlib import Path
 ICONS = {
     name: name
     for name in (
-        "archive arrow-left badge-check chevron-down chevron-right circle-check ellipsis file-pen "
+        "archive arrow-left badge-check chevron-down chevron-right circle-check ellipsis eye eye-off file-pen "
         "folder folders inbox lock octagon-alert paperclip reply search send shield-alert square-pen star "
         "trash triangle-alert"
     ).split()
