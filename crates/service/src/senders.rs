@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use engine::trust::{
-    AuthStatus, Authentication, Signature, aligned_signatures, canonical_body, judge, own_server_ids,
-    server_results, tag_value,
+    AuthStatus, Authentication, Profile, Signature, aligned_signatures, canonical_body, judge,
+    own_server_ids, server_results, tag_value,
 };
 use engine::{Account, MessageId, domain_of};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
@@ -36,6 +36,9 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const CHECKED_PER_BATCH: usize = 50;
 /// How long after it signed a message a domain surely still has the key for it, in seconds.
 const KEY_KEPT: u64 = 7 * 24 * 60 * 60;
+
+/// How many labels the longest name has that is asked for a policy above the sender's own domain.
+const LABELS_WALKED: usize = 7;
 
 /// Where the TXT records of a domain are looked up: the DNS, but in tests.
 pub(crate) trait Records: Sync {
@@ -178,19 +181,28 @@ pub(crate) async fn check(
         store.saw_server_ids(account.id, &ids, domain_of(sender))?;
     }
     let trust = store.account_trust(account.id)?;
+    let profile = match &sender {
+        Some(sender) => store.sender_profile(sender)?,
+        None => Profile::default(),
+    };
+    // What a stranger's domains are is still to be learned.
+    let known: &[String] = if profile.known { &profile.domains } else { &[] };
     let found = if let Some(results) = server_results(&fields, &trust.authserv_ids, &own) {
         let body = stored.complete.then(|| signed.raw_body());
-        let found = judge(&fields, sender.as_deref(), body, |signature| {
+        let found = judge(&fields, sender.as_deref(), known, body, |signature| {
             results.verified(signature)
         });
         forged_if(results.rejected, found)
     } else if let Some(sender) = &sender {
-        let ask = trust.lookups && (opened || store.knows(sender)?);
+        let ask = trust.lookups && (opened || profile.known);
         let mut keys = Keys { store, dns, ask };
         match aligned_signatures(&fields, sender).as_slice() {
             [] => Authentication::of(AuthStatus::Unverified),
             _ if !stored.complete => Authentication::default(),
-            signatures => verify(&mut keys, signed, signatures, &fields, (sender, arrived(&fields))).await?,
+            signatures => {
+                let message = (&*fields, arrived(&fields));
+                verify(&mut keys, signed, signatures, message, (sender, known)).await?
+            }
         }
     } else {
         Authentication::of(AuthStatus::Unverified)
@@ -223,14 +235,15 @@ fn forged_if(rejected: bool, found: Authentication) -> Authentication {
     }
 }
 
-/// Verifies `signatures`, those of the domain of `sender`, whose message came in at `arrived`. Nothing comes of it
-/// when a key is missing that could have settled it, or one of them could only be verified before now.
+/// Verifies `signatures`, those of the domain of `sender`, whose mail those in `known` signed before. The message,
+/// with `fields`, came in at `arrived`. Nothing comes of it when a key is missing that could have settled it, or one
+/// of them could only be verified before now.
 async fn verify(
     keys: &mut Keys<'_, impl Records>,
     mut message: AuthenticatedMessage<'_>,
     signatures: &[Signature],
-    fields: &[(String, String)],
-    (sender, arrived): (&str, Option<u64>),
+    (fields, arrived): (&[(String, String)], Option<u64>),
+    (sender, known): (&str, &[String]),
 ) -> mail_store::Result<Authentication> {
     // No copy of one of them is verified too, wherever it is in the header.
     let mut wanted = signatures.to_vec();
@@ -254,7 +267,7 @@ async fn verify(
     for name in &names {
         records.push(keys.txt(&asked_for(name)).await?);
     }
-    // Without a server to ask: every answer is in `known`.
+    // Without a server to ask: every answer is in `answers`.
     static AUTHENTICATOR: OnceLock<Option<MessageAuthenticator>> = OnceLock::new();
     let Some(authenticator) = AUTHENTICATOR
         .get_or_init(|| MessageAuthenticator::new(ResolverConfig::default(), ResolverOpts::default()).ok())
@@ -262,13 +275,13 @@ async fn verify(
         return Ok(Authentication::default());
     };
     loop {
-        let known = names.iter().zip(&records).filter_map(|(name, record)| {
+        let answers = names.iter().zip(&records).filter_map(|(name, record)| {
             let key = key_of(&record.as_ref()?.text);
             Some((name.clone(), key))
         });
-        let known = Known(known.collect());
+        let answers = Known(answers.collect());
         let outputs = authenticator
-            .verify_dkim(Parameters::new(&message).with_cache(&known))
+            .verify_dkim(Parameters::new(&message).with_cache(&answers))
             .await;
         // Those left out come first, without a signature; the others are in the order of the header.
         let outputs = outputs.iter().filter(|output| output.signature().is_some());
@@ -279,8 +292,18 @@ async fn verify(
             .filter_map(|(_, field)| signature_in(field))
             .collect();
         let body = Some(message.raw_body());
-        let found = judge(fields, Some(sender), body, |signature| good.contains(signature));
-        if found.status == AuthStatus::Pass || found.domain.is_some() {
+        let found = judge(fields, Some(sender), known, body, |signature| {
+            good.contains(signature)
+        });
+        // One by another domain than the sender is known by would count against them, so it settles nothing while
+        // the signature they are known by may still be good.
+        let is_known = |domain: &String| known.contains(domain);
+        let expected = signatures.iter().any(|signature| is_known(&signature.domain));
+        if found
+            .domain
+            .as_ref()
+            .is_some_and(|domain| is_known(domain) || !expected)
+        {
             return Ok(found);
         }
         let failures: Vec<Failure> = outputs
@@ -316,6 +339,9 @@ async fn verify(
         };
         if records.contains(&None) || failures.iter().any(says_nothing) {
             return Ok(Authentication::default());
+        }
+        if found.domain.is_some() {
+            return Ok(found);
         }
         let broken = outputs.iter().any(|(output, _)| {
             matches!(
@@ -462,7 +488,8 @@ impl<D: Records> Keys<'_, D> {
     }
 
     /// Whether `domain` asks for mail that fails to be rejected (DMARC): by its own policy, or for domains under it
-    /// by the nearest one above.
+    /// by the nearest one above. Asks for no more names than DMARC's own walk up the domain does: the sender chooses
+    /// how many there are.
     async fn rejects(&mut self, domain: &str) -> mail_store::Result<bool> {
         let mut at = domain;
         while at.contains('.') {
@@ -479,7 +506,9 @@ impl<D: Records> Keys<'_, D> {
                 let policy = if at == domain { own } else { tag("sp").or(own) };
                 return Ok(policy.as_deref() == Some("reject"));
             }
-            at = at.split_once('.').map_or("", |(_, above)| above);
+            let above = at.split_once('.').map_or("", |(_, above)| above);
+            let mut dots = above.rmatch_indices('.').skip(LABELS_WALKED - 1);
+            at = dots.next().map_or(above, |(dot, _)| &above[dot + 1..]);
         }
         Ok(false)
     }

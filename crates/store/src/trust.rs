@@ -8,7 +8,7 @@ use engine::trust::{
     tier,
 };
 use engine::{AccountId, Envelope, MessageId};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::contacts::{is_forgotten, is_own_address};
 use crate::messages::{PURPOSE, decode_addresses, in_junk, marks_from, unix_seconds};
@@ -267,6 +267,11 @@ impl Store {
             .exists(params![email.trim().to_lowercase(), REMOVED])?)
     }
 
+    /// What is known of `email` from before.
+    pub fn sender_profile(&self, email: &str) -> Result<Profile> {
+        profile(&self.conn, &email.trim().to_lowercase())
+    }
+
     /// Makes `email` known at `at`, unless it can't be, or was removed and isn't added by hand. Whether it is
     /// known now.
     pub fn know_sender(&mut self, email: &str, by: KnownBy, at: SystemTime) -> Result<bool> {
@@ -283,8 +288,11 @@ impl Store {
     pub fn remove_known_sender(&mut self, email: &str) -> Result<()> {
         let email = email.trim().to_lowercase();
         let tx = self.write()?;
+        let known = profile(&tx, &email)?.known;
         mark_removed(&tx, &email)?;
-        retier(&tx, &email)?;
+        if known {
+            retier(&tx, &email)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -450,8 +458,8 @@ fn work_out(tx: &Transaction, which: &str, key: impl rusqlite::ToSql, sender: &s
     Ok(())
 }
 
-fn profile(tx: &Transaction, email: &str) -> Result<Profile> {
-    let profile = tx
+fn profile(conn: &Connection, email: &str) -> Result<Profile> {
+    let profile = conn
         .prepare_cached("SELECT known, dkim_domains, pgp_fingerprint FROM contacts WHERE address = ?1")?
         .query_row([email], |row| {
             Ok(Profile {

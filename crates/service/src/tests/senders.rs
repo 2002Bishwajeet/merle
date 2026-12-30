@@ -675,6 +675,81 @@ async fn a_policy_above_the_senders_domain_counts_for_it() {
 }
 
 #[tokio::test]
+async fn a_domain_of_many_labels_is_asked_for_no_more_policies() {
+    let (key, other) = (domain_key(), domain_key());
+    let many = "x.".repeat(100);
+    let asked_for = |labels: usize| format!("_dmarc.{}example.net", "x.".repeat(labels - 2));
+    for (under, all) in [
+        ("x.x.", 4),
+        ("x.x.x.x.x.x.", 8),
+        ("x.x.x.x.x.x.x.", 9),
+        (&many, 102),
+    ] {
+        let domain = format!("{under}example.net");
+        let sender = format!("bob@{domain}");
+        let raw = other.sign(&domain, &COVERED, true, &from(&sender, "", "Hello.\r\n"));
+        let dns = MadeUp::with(&[(&format!("one._domainkey.{domain}"), &key.record)]);
+        let mut checked = Checked::trusting(&[], true);
+        let id = checked.fetched_from(&sender, &raw);
+        assert_eq!(checked.check(&dns, id, true).await, AuthStatus::Unverified);
+        let mut asked = dns.asked();
+        asked.retain(|name| name.starts_with("_dmarc."));
+        let above = (2..=7.min(all - 1)).rev().map(asked_for);
+        let expected: Vec<_> = [asked_for(all)].into_iter().chain(above).collect();
+        assert_eq!(asked, expected, "{all} labels");
+        assert!(asked.len() <= 8);
+    }
+}
+
+#[tokio::test]
+async fn the_signature_a_sender_is_known_by_goes_over_another_of_theirs() {
+    use Tier::{KnownAuthenticated as Known, KnownMismatch as Mismatch, NewUnauthenticated as Nothing};
+    const USUAL: &str = "one._domainkey.mail.example.net";
+    let (own, usual, newer) = (domain_key(), domain_key(), domain_key());
+    let before = usual.sign("mail.example.net", &COVERED, true, &from_bob());
+    let by = |key: &DomainKey, domain: &str| {
+        let signed = key.sign(domain, &COVERED, true, &from_bob());
+        signature_of(&signed).to_owned()
+    };
+    let with = |second: &str| format!("{}{second}{}", by(&own, "example.net"), from_bob());
+    let both = with(&by(&usual, "mail.example.net"));
+    let replaced = with(&by(&newer, "mail.example.net"));
+    // The second message, the key its usual domain has by then, whether the DNS may be asked, and its tier.
+    let table = [
+        ("both", &both, &*usual.record, true, Known),
+        ("only the other", &with(""), &usual.record, true, Mismatch),
+        ("the usual by a new key", &replaced, &newer.record, true, Known),
+        (
+            "the usual by a wrong key",
+            &replaced,
+            &usual.record,
+            true,
+            Mismatch,
+        ),
+        ("nobody answers", &replaced, NOBODY, true, Nothing),
+        ("nobody may be asked", &replaced, &newer.record, false, Nothing),
+    ];
+    for (what, raw, record, lookups, expected) in table {
+        let mut checked = Checked::trusting(&[], lookups);
+        let now = SystemTime::now();
+        for (name, record) in [
+            ("one._domainkey.example.net", &own.record),
+            (USUAL, &usual.record),
+        ] {
+            checked.store.keep_txt_record(name, record, now).unwrap();
+        }
+        checked.store.know_sender(BOB, KnownBy::Added, now).unwrap();
+        let first = checked.opened(&MadeUp::default(), &before).await;
+        assert_eq!(first, AuthStatus::Pass);
+        let second = checked.fetched(raw);
+        checked
+            .check(&MadeUp::with(&[(USUAL, record)]), second, true)
+            .await;
+        assert_eq!(checked.store.trust(second).unwrap().tier, expected, "{what}");
+    }
+}
+
+#[tokio::test]
 async fn at_most_three_signatures_are_checked() {
     let key = domain_key();
     let dns = MadeUp::with(&[("one._domainkey.example.net", &key.record)]);

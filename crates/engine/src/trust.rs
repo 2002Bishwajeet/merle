@@ -505,15 +505,18 @@ pub fn aligned_signatures(fields: &[(String, String)], sender: &str) -> Vec<Sign
 
 /// What a message with the header `fields` comes to, from the only address in its From, when `good` says which
 /// of its aligned signatures verify. `None` for `sender` when From has more than one address or none, and for
-/// `body` when it isn't all here.
+/// `body` when it isn't all here. Of several that count it comes from one by a domain in `known`, those that signed
+/// the sender's mail before.
 pub fn judge(
     fields: &[(String, String)],
     sender: Option<&str>,
+    known: &[String],
     body: Option<&[u8]>,
     good: impl Fn(&Signature) -> bool,
 ) -> Authentication {
     let signed = sender.map_or_default(|sender| aligned_signatures(fields, sender));
-    let good: Vec<&Signature> = signed.iter().filter(|signature| good(signature)).collect();
+    let mut good: Vec<&Signature> = signed.iter().filter(|signature| good(signature)).collect();
+    good.sort_by_key(|signature| !known.contains(&signature.domain));
     let counts = good
         .iter()
         .find(|signature| signature.covers(fields) && signature.covers_body(body));
@@ -1081,14 +1084,37 @@ mod tests {
                 "{}{extra}",
                 signature(&format!("d=example.org; {tags}"))
             ));
-            let found = judge(&fields, sender, Some(body), |_| true);
+            let found = judge(&fields, sender, &[], Some(body), |_| true);
             assert_eq!(found.status, expected, "{what}");
             assert_eq!(found.domain.is_some(), sender.is_some(), "{what}");
         }
         let fields = message(&signature(&format!("d=example.org; l=11; h={SIGNED}")));
-        let cut = judge(&fields, ada, None, |_| true);
-        let bad = judge(&fields, ada, Some(body), |_| false);
+        let cut = judge(&fields, ada, &[], None, |_| true);
+        let bad = judge(&fields, ada, &[], Some(body), |_| false);
         assert_eq!((cut.status, bad), (Unverified, Authentication::of(Unverified)));
+    }
+
+    #[test]
+    fn of_two_good_signatures_the_one_the_sender_is_known_by_counts() {
+        use Tier::{KnownAuthenticated as Known, KnownMismatch as Mismatch};
+        const OWN: &str = "example.org";
+        const UNDER: &str = "mail.example.org";
+        let part = "from:from:subject";
+        // What the signature of each domain covers, the domain in Ada's profile, and the one that counts.
+        let table = [
+            ((SIGNED, SIGNED), None, OWN, Known),
+            ((SIGNED, SIGNED), Some(OWN), OWN, Known),
+            ((SIGNED, SIGNED), Some(UNDER), UNDER, Known),
+            ((SIGNED, SIGNED), Some("old.example.org"), OWN, Mismatch),
+            ((SIGNED, part), Some(UNDER), OWN, Mismatch),
+        ];
+        for ((own, under), known, counts, expected) in table {
+            let two = [(OWN, own), (UNDER, under)].map(|(d, h)| signature(&format!("d={d}; h={h}")));
+            let ada = profile(true, known, None);
+            let found = judge(&message(&two.concat()), Some(ADA), &ada.domains, None, |_| true);
+            assert_eq!(found.domain.as_deref(), Some(counts), "{known:?}");
+            assert_eq!(tier(&found, None, &ada, false, false), expected, "{known:?}");
+        }
     }
 
     #[test]
