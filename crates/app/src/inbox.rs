@@ -8,9 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    AccountId, Action as MailAction, Address, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density,
-    Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol,
-    Query, ServerHit, ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
+    AccountId, Action as MailAction, Answer, Attendance, Category, DEFAULT_LIST_WIDTH, Density, Error, Flags,
+    Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages, Protocol, Query, ServerHit,
+    ServerSearch, StoreMode, ThreadId, Uid, UidValidity, Undo,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::InteractiveElementExt as _;
@@ -193,16 +193,6 @@ struct FolderPrompt {
     /// The path a folder of this name goes under, up to and with the last separator.
     parent: String,
     taken: Vec<String>,
-}
-
-/// What a button calls `sender`: their first name, or the address without one.
-fn first_name(sender: &Address) -> String {
-    let name = sender
-        .name
-        .as_deref()
-        .and_then(|name| name.split_whitespace().next());
-    name.map_or(sender.email.as_str(), |name| name.trim_end_matches(','))
-        .to_owned()
 }
 
 /// A thread to act on, with the account and messages it has in its mailbox.
@@ -2551,6 +2541,14 @@ impl Inbox {
         rows
     }
 
+    /// The first of the marked rows, or the selected one.
+    fn first_picked_row(&mut self, cx: &mut Context<Self>) -> Option<ThreadRow> {
+        let marked = self
+            .list
+            .update(cx, |list, cx| list.delegate_mut().first_checked_row(cx));
+        marked.or_else(|| self.selected(cx))
+    }
+
     /// The rows `dragged` carries.
     fn dragged_rows(&mut self, dragged: &Dragged, cx: &mut Context<Self>) -> Vec<ThreadRow> {
         match dragged.marked {
@@ -3058,7 +3056,7 @@ impl Inbox {
             senders.extend(
                 row.from
                     .iter()
-                    .map(|sender| (sender.email.to_lowercase(), first_name(sender))),
+                    .map(|sender| (sender.email.to_lowercase(), format::sender(Some(sender)))),
             );
         }
         if messages.is_empty() {
@@ -4702,7 +4700,7 @@ impl Inbox {
             }
         }));
         if self.acts_on_mail(cx)
-            && let Some(row) = self.picked_rows(cx).into_iter().next()
+            && let Some(row) = self.first_picked_row(cx)
         {
             let moves = self.other_categories(&row, cx).into_iter();
             entries.extend(moves.map(|(category, name)| Entry {
@@ -6376,8 +6374,9 @@ impl Inbox {
 impl Render for Inbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_agent_scroll(window, cx);
-        // The drag left the window again, or a dragged row was let go.
+        // The drag left the window again, was let go or was cancelled.
         if !cx.has_active_drag() {
+            self.dragging_list = None;
             self.dragged_in = None;
             self.carried = CarriedOver::default();
         }
@@ -8969,6 +8968,22 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn the_palette_reads_one_page_of_rows_however_many_are_checked(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 200).await;
+        let read = cx.update_window(demo.window, |_, window, cx| {
+            demo.inbox.update(cx, |inbox, cx| {
+                inbox.list.update(cx, |list, _| {
+                    list.delegate_mut().check_all();
+                    list.delegate_mut().drop_pages();
+                });
+                inbox.open_palette(&OpenPalette, window, cx);
+                inbox.list.read(cx).delegate().pages_held()
+            })
+        });
+        assert_eq!(read.unwrap(), [0]);
+    }
+
+    #[gpui_kit::test]
     async fn the_strip_is_the_same_over_one_inbox_and_over_all_of_them(cx: &mut TestAppContext) {
         let demo = sorted_demo(cx, 2).await;
         let one = Place::Mailbox(demo.mailbox(cx, MailboxRole::Inbox));
@@ -9133,7 +9148,8 @@ pub(crate) mod tests {
         let demo = Demo::open(cx, 3).await;
         listed_in(&demo, cx, Category::Primary);
         let sender = row_at(&demo, cx, 0).from[0].clone();
-        let name = sender.name.as_deref().unwrap().split_whitespace().next().unwrap();
+        let name = sender.name.unwrap();
+        assert!(name.contains(' '), "{name}");
         drop_row(&demo, cx, 0, "category-updates");
         let one = (label_of(&demo, cx, "toast-offer"), shows(&demo, cx, "undo"));
         assert_eq!(one, (Some(format!("Always from {name}")), true));
@@ -9148,12 +9164,6 @@ pub(crate) mod tests {
             (shows(&demo, cx, "toast-offer"), shows(&demo, cx, "undo")),
             (false, true)
         );
-
-        let unnamed = Address {
-            name: None,
-            email: "noreply@example.org".into(),
-        };
-        assert_eq!(first_name(&unnamed), "noreply@example.org");
     }
 
     #[gpui_kit::test]
@@ -9225,6 +9235,62 @@ pub(crate) mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(demo.held(cx, [MailboxRole::Trash]), [trash + 1]);
+    }
+
+    #[gpui_kit::test]
+    async fn escape_while_the_list_is_resized_restores_its_width_and_a_release_saves_it(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open(cx, 3).await;
+        let widths = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let saved = demo.mail.read(cx).settings().list_width;
+                (demo.inbox.read(cx).list_width(cx), saved)
+            })
+            .unwrap()
+        };
+        let drag_edge = |cx: &mut TestAppContext| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.render_frame(cx);
+                let from = window.find("list-edge").bounds().center();
+                let to = gpui_kit::point(from.x - theme::list_gutter() * 2., from.y);
+                window.pointer_down(from, MouseButton::Left, cx);
+                // The first move starts the drag, the next is one of it.
+                window.pointer_move(to, Some(MouseButton::Left), cx);
+                window.pointer_move(to, Some(MouseButton::Left), cx);
+                to
+            })
+            .unwrap()
+        };
+        let let_go_at = |cx: &mut TestAppContext, at| {
+            cx.update_window(demo.window, |_, window, cx| {
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        let (before, _) = widths(cx);
+        let to = drag_edge(cx);
+        let (dragged, unsaved) = widths(cx);
+        demo.press(cx, "escape");
+        let cancelled = widths(cx);
+        let in_the_sidebar = gpui_kit::point(theme::list_gutter(), to.y);
+        let_go_at(cx, in_the_sidebar);
+        assert!(dragged < before, "{dragged} < {before}");
+        assert_eq!(
+            [(before, unsaved), cancelled, widths(cx)],
+            [(before, before); 3],
+            "Esc"
+        );
+
+        let to = drag_edge(cx);
+        let_go_at(cx, to);
+        assert_eq!(widths(cx), (dragged, dragged), "let go over the mail");
+        drag_edge(cx);
+        let (dragged, _) = widths(cx);
+        let_go_at(cx, in_the_sidebar);
+        assert_eq!(widths(cx), (dragged, dragged), "let go over the sidebar");
     }
 
     #[gpui_kit::test]
