@@ -547,6 +547,26 @@ fn a_pause_ends_by_the_clock_of_a_changed_time_zone() {
 }
 
 #[test]
+fn a_pause_taken_from_another_notifier_keeps_its_end_unless_that_is_over() {
+    let settings = Settings::default();
+    let mut kept = Notifier::default();
+    kept.pause_until_tomorrow(at("2026-12-29T15:00", &berlin()), &berlin(), &settings);
+    let taken = |now: &str| {
+        let mut notifier = Notifier::default();
+        notifier.take_pause(&kept, at(now, &berlin()), &berlin(), &settings);
+        (
+            notifier.paused_until(&berlin()),
+            notifier.arrived(&[person()], &[], &settings).len(),
+        )
+    };
+    let end = at("2026-12-30T08:00", &berlin());
+    assert_eq!(
+        ["2026-12-30T01:00", "2026-12-30T09:00"].map(taken),
+        [(Some(end), 0), (None, 1)]
+    );
+}
+
+#[test]
 fn resuming_raises_what_came_in_the_pause() {
     let settings = Settings::default();
     let mut notifier = Notifier::default();
