@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs rss.sh against a made-up /proc and /sys, and its --idle against small programs.
-#   scripts/rss-test.sh [split|processes|budget|growth|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused|bench]
+#   scripts/rss-test.sh [split|processes|budget|growth|spec|row|gpu|drivers|swap|wakeups|software|idle|mac-reading|mac-private|mac-refused|bench]
 # The mac-* tests run rss-mac.sh against made-up macOS tools, and bench runs bench/rss.sh on a computer with no
 # display, with the tools it starts itself again through made up.
 set -uo pipefail
@@ -91,6 +91,19 @@ check growth "fails when a first sync leaves more, though less of it is written"
   -- growth "$tmp/synced-more" "$tmp/restarted" 25
 check growth "fails when a reading is missing" 2 "memory: a reading is missing" \
   -- growth "$tmp/synced" /dev/null 25
+# spec_reading <file> <MB of the heap that is Merle's>
+spec_reading() {
+  printf '  %s\n' "heap  60 60 60 60" "  in use by the software renderer  47" "  in use by the rest  $2" \
+    "Merle's own binary  12 11 4 13" "graphics driver code  63 62 7 64" "everything else  23 22 19 29" >"$tmp/$1"
+}
+spec_reading at-target 33
+spec_reading under-target 32
+check spec "counts a real driver in place of the software renderer" 0 \
+  "memory at rest, as with a GPU: 98 MB, 31 of it the driver" -- spec "$tmp/under-target" 31 99 "at rest"
+check spec "fails at the target of the spec" 1 \
+  "FAIL memory: docs/SPEC.md asks for under 99 MB at rest" -- spec "$tmp/at-target" 31 99 "at rest"
+check spec "fails when a reading is missing" 2 \
+  "memory: no reading of the software renderer at rest" -- spec /dev/null 31 100 "at rest"
 # run <file> <MB PSS, private, written and RSS> <MB of GPU memory>: a reading of --gpu.
 run() {
   reading "$1" "${@:2:4}"
