@@ -2,12 +2,13 @@
 //! English, for logs and agents.
 
 use engine::oauth::Unfinished;
-use engine::{Action, Error, Refusal, RuleRefused, StoreMode, TabRefused};
+use engine::{Action, Error, KeyOrigin, Refusal, RuleRefused, StoreMode, TabRefused};
 use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
 use mail_service::meeting::NotAnswered;
+use mail_service::openpgp::{Found, Lookup, LookupFailed};
 use mail_service::trust::{Doubt, Undecryptable};
 use mail_service::unsubscribe::NotUnsubscribed;
 use mail_service::{NotSent, Stopped, Unprotected, homebase};
@@ -15,6 +16,7 @@ use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
 use crate::format;
 use crate::mail::NotKept;
+use crate::openpgp::origin_label;
 use crate::photo::NoPhoto;
 use crate::texts::{listed, paragraph};
 
@@ -426,6 +428,46 @@ impl Said for Unprotected {
     }
 }
 
+impl Said for Lookup {
+    fn said(&self) -> String {
+        let email = &self.email;
+        match self.found {
+            Found::Nothing => text!("keys.none_found", email = email),
+            Found::Kept(from) => text!("keys.found", email = email, from = origin_label(from)),
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Imported,
+            } => text!(
+                "keys.found_kept_imported",
+                email = email,
+                from = origin_label(from)
+            ),
+            Found::BesideUndecided { from, had } => text!(
+                "keys.found_kept_online",
+                email = email,
+                from = origin_label(from),
+                had = origin_label(had)
+            ),
+            Found::BesideDecided(from) => {
+                text!("keys.found_decided", email = email, from = origin_label(from))
+            }
+        }
+        .into()
+    }
+}
+
+impl Said for LookupFailed {
+    fn said(&self) -> String {
+        match self {
+            Self::Unanswered { email, error } => {
+                text!("keys.lookup_failed", email = email, error = error.said()).into()
+            }
+            Self::Key(error) => error.said(),
+            Self::Store(error) => error.said(),
+        }
+    }
+}
+
 impl Said for Stopped {
     fn said(&self) -> String {
         match self {
@@ -616,6 +658,40 @@ pub(crate) mod tests {
             told()[0],
             "[Çööûûļðñ'ţ möövéé 3 mééššååĝééš ţöö Archive: [mååîîļbööx îîš öövééŕ qûûööţåå]]"
         );
+    }
+
+    #[test]
+    fn what_a_key_lookup_came_to_is_told_in_the_language_in_use() {
+        let from = KeyOrigin::Wkd;
+        let found = [
+            Found::Nothing,
+            Found::Kept(from),
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Imported,
+            },
+            Found::BesideUndecided {
+                from,
+                had: KeyOrigin::Autocrypt,
+            },
+            Found::BesideDecided(KeyOrigin::Keyserver),
+        ]
+        .map(|found| Lookup {
+            email: "bob@example.org".into(),
+            found,
+        });
+        let failed = LookupFailed::Unanswered {
+            email: "bob@example.org".into(),
+            error: mail_pgp::Error::Lookup("HTTP 500".into()),
+        };
+        for lookup in &found {
+            assert_eq!(said(lookup), lookup.to_string());
+        }
+        assert_eq!(said(&failed), failed.to_string());
+        in_the_test_language();
+        for told in found.iter().map(said).chain([said(&failed)]) {
+            assert!(told.starts_with('['), "{told}");
+        }
     }
 
     #[test]

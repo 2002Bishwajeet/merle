@@ -27,6 +27,7 @@ use mail_mime::{Attachment, Invitation};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::homebase::Kept;
 use mail_service::meeting;
+use mail_service::openpgp::{claim_lookups, find_claimed, find_key};
 use mail_service::{
     BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
     runtime, staged, wait_for, wait_for_rounds, write_kept,
@@ -853,28 +854,12 @@ impl Mail {
         if !self.settings.find_keys {
             return Task::ready(false);
         }
-        let now = SystemTime::now();
-        let due: Vec<String> = emails
-            .into_iter()
-            .filter(|email| {
-                self.store
-                    .claim_key_lookup(email, now)
-                    .inspect_err(|error| log::warn!("a key lookup can't be recorded: {error}"))
-                    .unwrap_or(false)
-            })
-            .collect();
+        let due = claim_lookups(&mut self.store, emails, SystemTime::now());
         if due.is_empty() {
             return Task::ready(false);
         }
         let finding = self.on_key_thread(cx, move |store, client| {
-            for email in &due {
-                if openpgp::find_key(store, client, email).is_err() {
-                    log::warn!("a recipient's key couldn't be looked up");
-                    if let Err(error) = store.release_key_lookup(email) {
-                        log::warn!("a failed key lookup can't be forgotten: {error}");
-                    }
-                }
-            }
+            find_claimed(store, client, &due);
             Ok(String::new())
         });
         cx.background_spawn(async move { finding.await.is_ok() })
@@ -883,7 +868,9 @@ impl Mail {
     /// Looks up `email`'s key online now, as Settings' `Look for a key` asks: whatever the setting and
     /// however recently it was looked up. Says what came of it.
     pub fn find_key(&self, email: String, cx: &App) -> Task<Result<String, String>> {
-        self.on_key_thread(cx, move |store, client| openpgp::find_key(store, client, &email))
+        self.on_key_thread(cx, move |store, client| {
+            find_key(store, client, &email).map(said).map_err(said)
+        })
     }
 
     /// Runs `lookup` on a thread of its own, with a store connection of its own: it waits on the
