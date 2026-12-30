@@ -170,6 +170,11 @@ pub(crate) fn kept(conn: &Connection) -> Result<Vec<Tab>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// A built-in tab nobody renamed shows its name in the app's language, not the one kept here.
+fn is_shown_translated(tab: &Tab) -> bool {
+    !matches!(tab.category, Category::Own(_)) && tab.name == tab.category.label()
+}
+
 /// Keeps the name and the switches of each of `tabs` that is still there.
 pub(crate) fn keep(conn: &Connection, tabs: &[Tab]) -> Result<()> {
     let mut update = conn.prepare_cached(&format!(
@@ -391,10 +396,11 @@ impl Store {
     /// thread.
     pub fn restore_tab(&mut self, deleted: &DeletedTab) -> Result<()> {
         let tx = self.write()?;
-        let categories = Categories {
+        let mut categories = Categories {
             tabs: kept(&tx)?,
             ..Categories::default()
         };
+        categories.tabs.retain(|tab| !is_shown_translated(tab));
         let name = categories.free_name(None, &deleted.name)?;
         tx.execute(
             "UPDATE category_tabs SET place = place + 1 WHERE place >= ?1",

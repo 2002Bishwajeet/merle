@@ -2,34 +2,44 @@ package email.merle.android.reader
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import email.merle.android.R
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
 import email.merle.core.Body
+import email.merle.core.InvitationAnswer
 import email.merle.core.KeyDecision
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** A conversation being read, in the folder it was opened from, and at the email [found] where a search found one. */
 class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val thread: ULong, found: ULong? = null) : ViewModel() {
     private val _uiState = MutableStateFlow(ReaderUiState(isFound = found != null))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
+    val files = AttachedFiles(mail, viewModelScope, _uiState, ::openAgain)
 
     /** Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched. */
     init {
         attempt {
-            val (its, conversation) = mail.read { store -> store.folders().firstOrNull { it.id == folder } to store.conversation(folder, thread) }
+            val (folders, conversation) = mail.read { store -> store.folders() to store.conversation(folder, thread) }
+            val its = folders.firstOrNull { it.id == folder }
             // What is above the one found stays folded, which leaves that one near the top.
             val first = conversation.messages.indexOfFirst { it.id == found }
             val messages = conversation.messages.filterIndexed { position, message -> message.id == found || (position > first && message.id in conversation.opens) }
             for (message in messages) keep(mail.openMessage(message.id, false))
-            _uiState.update { it.copy(folder = its, conversation = conversation) }
+            val folded = conversation.messages.lastOrNull { it.folder == folder }?.takeIf { it !in messages }?.let { mail.openMessage(it.id, false) }
+            val elsewhere = folders.filter { it.account == its?.account && it.id != folder }
+            _uiState.update { it.copy(folder = its, conversation = conversation, foldedHere = folded, elsewhere = elsewhere) }
             markRead(messages)
             for (message in messages) fetch(message)
         }
@@ -69,7 +79,10 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
     fun fetchAgain(id: ULong) = attempt { _uiState.value.conversation?.messages?.firstOrNull { it.id == id }?.let { fetch(it) } }
 
     /** Ends what is under way: a text that arrives after the reader was left hasn't been read. */
-    fun leave() = viewModelScope.cancel()
+    fun leave() {
+        viewModelScope.cancel()
+        files.leave()
+    }
 
     fun showAll() = _uiState.update { it.copy(showsAll = true) }
 
@@ -95,9 +108,38 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
         _uiState.update { it.copy(conversation = it.conversation?.copy(starred = !starred)) }
     }
 
-    private suspend fun reopen() {
-        for (message in _uiState.value.opened.values) keep(mail.openMessage(message.id, message.images.areLoaded))
+    fun answerInvitation(message: OpenedMessage, answer: InvitationAnswer) = finish(message.id) {
+        mail.answerInvitation(message.id, answer)
+        openAgain(message.id)
     }
+
+    fun unsubscribe(message: OpenedMessage) = finish(message.id) {
+        mail.tell(Words.Own(R.string.unsubscribing))
+        mail.tell(Words.Said(mail.unsubscribe(message.id)))
+    }
+
+    /** Does [work] for [message] once at a time, to its end though the reader is left, and tells what went wrong over whichever screen is there. */
+    private fun finish(message: ULong, work: suspend () -> Unit) {
+        if (message in _uiState.value.answering) return
+        _uiState.update { it.copy(answering = it.answering + message) }
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                try {
+                    work()
+                } catch (error: Exception) {
+                    mail.tell(error.words)
+                } finally {
+                    _uiState.update { it.copy(answering = it.answering - message) }
+                }
+            }
+        }
+    }
+
+    private suspend fun reopen() {
+        for (message in _uiState.value.opened.keys) openAgain(message)
+    }
+
+    private suspend fun openAgain(message: ULong) = keep(mail.openMessage(message, _uiState.value.opened[message]?.images?.areLoaded == true))
 
     private fun keep(message: OpenedMessage) = _uiState.update { it.copy(opened = it.opened + (message.id to message)) }
 

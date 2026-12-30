@@ -53,6 +53,11 @@ final class Reader {
 
     var newest: OpenedMessage? { conversation?.messages.last.flatMap { opened[$0.id] } }
 
+    /// The newest email in this folder, which says what can be done with the conversation here. The user's own answer
+    /// in Sent can be newer, and then this one can be folded.
+    var here: OpenedMessage? { newestHere.flatMap { opened[$0.id] } ?? foldedHere }
+    private var foldedHere: OpenedMessage?
+
     /// Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched.
     func load() async {
         guard conversation == nil else { return }
@@ -61,6 +66,7 @@ final class Reader {
             let messages = conversation.messages.filter { conversation.opens.contains($0.id) || $0.id == message }
             for message in messages { try await show(message) }
             self.conversation = conversation
+            if let newestHere, opened[newestHere.id] == nil { foldedHere = try await mail.open(newestHere.id) }
             for message in messages { try await fetch(message) }
         }
     }

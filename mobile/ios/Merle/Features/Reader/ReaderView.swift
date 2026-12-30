@@ -58,10 +58,10 @@ struct ReaderView: View {
                 showsMore = false
             }
         }
-        .alert(unsubscribing, isPresented: $asksToUnsubscribe, presenting: reader.newest) { message in
-            Button(message.leaving?.button ?? "") { unsubscribe(from: message) }
+        .alert(unsubscribing, isPresented: $asksToUnsubscribe, presenting: reader.here) { message in
+            Button(message.unsubscribe?.button ?? "") { unsubscribe(from: message) }
             Button("Cancel", role: .cancel) {}
-        } message: { Text($0.leaving?.question ?? "") }
+        } message: { Text($0.unsubscribe?.question ?? "") }
         .alert(printing, isPresented: $asksToPrint, presenting: reader.newest) { message in
             Button("Print…") { print(message) }
             Button("Cancel", role: .cancel) {}
@@ -78,7 +78,7 @@ struct ReaderView: View {
         }
     }
 
-    private var unsubscribing: LocalizedStringKey { "Unsubscribe from \(reader.newest?.sender.name ?? "")?" }
+    private var unsubscribing: LocalizedStringKey { "Unsubscribe from \(reader.here?.sender.name ?? "")?" }
     private var printing: LocalizedStringKey { "Print “\(reader.newest?.subject ?? String(localized: "No subject"))”?" }
 
     private func performChosen() {
@@ -102,7 +102,7 @@ struct ReaderView: View {
         case .notJunk: leave { await list.notJunk(thread, in: folder) }
         case .print:
             guard let newest = reader.newest else { return }
-            if newest.isDecrypted { asksToPrint = true } else { print(newest) }
+            if newest.decrypted { asksToPrint = true } else { print(newest) }
         }
     }
 
@@ -120,7 +120,7 @@ struct ReaderView: View {
     }
 
     private func unsubscribe(from message: OpenedMessage) {
-        if case .page(let address) = message.leaving?.way {
+        if case .page(let address) = message.unsubscribe?.way {
             if let page = URL(string: address) { openURL(page) }
         } else {
             Task { await session.unsubscribe(from: message.id) }

@@ -26,6 +26,9 @@ const INLINE_LIMIT: usize = 8 * 1024 * 1024;
 const OPENED_UNREAD: usize = 4;
 /// A paragraph with more lines than this, such as a log, is cut here.
 const PARAGRAPH_LINES: usize = 100;
+/// What stands before and after the email in its [`page`].
+pub(crate) const PAGE_START: &str = "</head><body>";
+pub(crate) const PAGE_END: &str = "</body></html>";
 
 /// A conversation, whichever folders its emails are in.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -65,6 +68,8 @@ pub struct OpenedMessage {
     pub body: Body,
     pub images: RemoteImages,
     pub protection: Option<Protection>,
+    /// It came encrypted and could be read here.
+    pub decrypted: bool,
     /// Without the images its page shows and the calendar its `invitation` was read from.
     pub attachments: Vec<AttachedFile>,
     pub invitation: Option<Invitation>,
@@ -191,6 +196,7 @@ impl MailStore {
             subject: subject.or_else(|| stored.envelope.subject.clone()),
             images,
             protection: protection(&readable.trust, smime, from.as_ref(), &store),
+            decrypted: readable.trust.encrypted && readable.trust.undecryptable.is_none(),
             attachments: attached_files(
                 &store,
                 stored.id,
@@ -198,7 +204,7 @@ impl MailStore {
                 &[laid_out, calendar].concat(),
             )?,
             invitation,
-            unsubscribe: readable.message.unsubscribe.as_ref().map(offer),
+            unsubscribe: readable.message.unsubscribe.as_ref().and_then(offer),
             ..opened(&store, &stored, junk, body)?
         })
     }
@@ -256,6 +262,7 @@ fn opened(store: &Store, stored: &StoredMessage, junk: bool, body: Body) -> Resu
         body,
         images: RemoteImages::None,
         protection: None,
+        decrypted: false,
         attachments: Vec::new(),
         invitation: None,
         unsubscribe: None,
@@ -407,7 +414,7 @@ fn page(html: &str, loads_images: bool) -> String {
          body *{{max-width:100%}}img{{height:auto}}\
          table:not([width*='%'],[style*='%']){{width:auto!important}}a{{color:#1f5fa6}}pre{{white-space:pre-wrap}}\
          blockquote{{margin:0 0 0 8px;padding-left:12px;border-left:2px solid #e2e7ee}}</style>\
-         </head><body>{html}</body></html>"
+         {PAGE_START}{html}{PAGE_END}"
     );
     page
 }
@@ -515,6 +522,10 @@ mod tests {
         let opened = mail.open_message(message.id.0, true).unwrap();
         assert_eq!(opened.images, RemoteImages::NeverInEncrypted);
         assert!(matches!(&opened.body, Body::Html { page } if !page.contains("vasseur.example")));
+        assert!(opened.decrypted);
+        // On a phone without the key.
+        let closed = crate::testing::received(str::from_utf8(&sealed).unwrap()).opened();
+        assert!(closed.protection.is_some() && !closed.decrypted);
     }
 
     #[test]

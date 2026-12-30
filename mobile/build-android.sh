@@ -10,7 +10,8 @@ export PATH="$HOME/.cargo/bin:$PATH"
 if [ "$profile" = release ]; then flags=(--release); else flags=(--features sample); fi
 sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 export ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-$sdk/ndk/27.1.12297006}
-rustup target add aarch64-linux-android x86_64-linux-android >/dev/null 2>&1
+case $abi in x86_64) target=x86_64-linux-android ;; *) target=aarch64-linux-android ;; esac
+rustup --quiet target add "$target"
 rm -rf "$libraries" "$bindings"
 mkdir -p "$libraries" "$bindings"
 # Phones with 16 KB memory pages load only libraries aligned to them.

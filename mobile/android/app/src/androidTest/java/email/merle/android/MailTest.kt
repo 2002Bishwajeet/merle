@@ -63,10 +63,9 @@ class MailTest {
 
     @Test
     fun imagesOfAnEmailWaitUntilTheyAreAskedFor() = onMain {
-        val list = list().uiState.value
-        val inbox = list.folder(FolderRole.INBOX).id
-        val thread = list.lines.filterIsInstance<Line.Thread>().take(30).first { reader(inbox, it.id).second.newest?.images == RemoteImages.BLOCKED }.id
+        val (inbox, thread) = mail.readerOf("Two proofs of the winter poster").run { folder to thread }
         val (reader, state) = reader(inbox, thread)
+        assertEquals(RemoteImages.BLOCKED, state.newest?.images)
         reader.loadImages(state.newest!!)
         reader.uiState.until { it.newest?.images == RemoteImages.LOADED }
         val (again, blocked) = reader(inbox, thread)

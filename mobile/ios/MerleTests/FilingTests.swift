@@ -21,6 +21,18 @@ struct FilingTests {
         #expect(isListed(reader, in: list))
     }
 
+    /// Read in Sent, whose newest email is the user's own though Nora answered it since.
+    @Test func whatCanBeDoneGoesByTheNewestEmailOfTheFolder() async throws {
+        let list = try await samples()
+        await list.choose(try folder(.sent, of: list))
+        await list.show(0)
+        let thread = try #require(list.rows.keys.first)
+        let reader = Reader(thread: thread, folder: try #require(list.folder), mail: list.mail)
+        await reader.load()
+        #expect(reader.newest?.sender.name == "Nora Lindqvist")
+        #expect(reader.here?.sender.email == list.account.person.email && reader.here?.canMove == true)
+    }
+
     @Test func aMovedConversationIsInTheOtherFolderUntilUndo() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)

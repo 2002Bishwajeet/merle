@@ -8,20 +8,20 @@ struct MoreActions: View {
     let move: () -> Void
 
     var body: some View {
-        let newest = reader.newest
+        let (newest, here) = (reader.newest, reader.here)
         if (newest?.correspondents ?? 0) > 1 {
             row("Reply all", .replyAll) { choose(.answer(.replyAll)) }
         }
         row("Forward", .forward) { choose(.answer(.forward)) }
         VStack(spacing: 0) {
-            if newest?.canSnooze == true { row("Snooze…", .alarmClock, action: snooze) }
-            if newest?.canMove == true { row("Move…", .folderInput, action: move) }
+            if here?.canSnooze == true { row("Snooze…", .alarmClock, action: snooze) }
+            if here?.canMove == true { row("Move…", .folderInput, action: move) }
             if reader.canMarkUnread { row("Mark unread", .mail) { choose(.markUnread) } }
         }
         .padding(.vertical, 12)
-        if newest?.leaving != nil { row("Unsubscribe…", .mailX) { choose(.unsubscribe) } }
-        if newest?.canJunk == true { row("Junk", .octagonAlert) { choose(.junk) } }
-        if newest?.canUnjunk == true { row("Not junk", .inbox) { choose(.notJunk) } }
+        if here?.unsubscribe != nil { row("Unsubscribe…", .mailX) { choose(.unsubscribe) } }
+        if here?.canJunk == true { row("Junk", .octagonAlert) { choose(.junk) } }
+        if here?.canUnjunk == true { row("Not junk", .inbox) { choose(.notJunk) } }
         if let newest, newest.body != .notDownloaded { row("Print…", .printer) { choose(.print) } }
     }
 

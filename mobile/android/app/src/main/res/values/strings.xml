@@ -69,6 +69,9 @@
     </plurals>
     <string name="archived">Archived</string>
     <string name="moved_to_trash">Moved to Trash</string>
+    <string name="moved_to">Moved to %1$s</string>
+    <string name="marked_not_junk">Marked as not junk</string>
+    <string name="snoozed_until">Snoozed until %1$s</string>
     <string name="only_on_this_phone">Only on this phone</string>
     <string name="not_sent">A message wasn\'t sent. %1$s</string>
     <string name="open_unsent">Open message</string>
@@ -171,7 +174,7 @@
     <string name="archive">Archive</string>
     <string name="delete">Delete</string>
     <string name="more">More</string>
-    <string name="mark_unread">Mark as unread</string>
+    <string name="mark_unread">Mark unread</string>
     <string name="reply">Reply</string>
     <string name="reply_all">Reply all</string>
     <string name="forward">Forward</string>
@@ -187,11 +190,44 @@
     <string name="always_for_sender">Always for this sender</string>
     <string name="always_load_images">Always load images from this sender</string>
     <string name="images_encrypted">Images stay blocked in encrypted mail.</string>
-    <string name="images_junk">Images stay blocked in Junk.</string>
+    <string name="images_junk">Images never load in junk mail.</string>
     <string name="not_downloaded">The text isn\'t on this phone yet.</string>
     <string name="getting_email">Getting this email</string>
     <string name="get_it_now">Get it now</string>
     <string name="page_failed">This email can\'t be shown on this phone.</string>
+
+    <!-- What else can be done with an email -->
+    <string name="snooze">Snooze…</string>
+    <string name="snooze_until">Snooze until…</string>
+    <string name="pick_date_and_time">Pick a date and time…</string>
+    <string name="next">Next</string>
+    <string name="snooze_now">Snooze</string>
+    <string name="time_has_passed">Pick a time that hasn\'t passed yet.</string>
+    <string name="move">Move…</string>
+    <string name="move_to">Move to</string>
+    <string name="looks_like_junk">This looks like junk</string>
+    <string name="not_junk">Not junk</string>
+    <string name="unsubscribe">Unsubscribe…</string>
+    <string name="unsubscribe_from">Unsubscribe from %1$s?</string>
+    <string name="unsubscribing">Unsubscribing</string>
+    <string name="print_more">Print…</string>
+    <string name="print">Print</string>
+    <string name="print_title">Print “%1$s”?</string>
+    <string name="print_encrypted">This message was encrypted. The paper won\'t be: anyone who finds it can read it.</string>
+
+    <!-- The files of an email, and its invitation -->
+    <string name="attachments">Attachments</string>
+    <string name="picture">Picture</string>
+    <string name="never_opened">A program, which Merle never opens</string>
+    <string name="save_file">Save %1$s</string>
+    <string name="share_file">Share %1$s</string>
+    <string name="stop_getting">Stop getting %1$s</string>
+    <string name="saved">%1$s is saved</string>
+    <string name="no_app">No app on this phone opens %1$s.</string>
+    <string name="accept">Accept</string>
+    <string name="maybe">Maybe</string>
+    <string name="decline">Decline</string>
+    <string name="open_in_calendar">Open in calendar</string>
 
     <!-- How an email is protected -->
     <string name="protection_title">How this email is protected</string>

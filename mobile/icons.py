@@ -12,12 +12,15 @@ from pathlib import Path
 ICONS = {
     name: name
     for name in (
-        "archive arrow-left badge-check bold chevron-down chevron-right circle-check clock ellipsis eye eye-off file-pen "
-        "file-text folder folders forward globe inbox italic link list lock octagon-alert paperclip reply search "
-        "send shield-alert square-pen star trash triangle-alert type"
+        "alarm-clock archive arrow-left badge-check bold calendar calendar-clock check chevron-down chevron-right "
+        "circle-check clock download ellipsis eye eye-off file-archive file-pen file-text folder folder-input folders "
+        "forward globe image inbox italic key-round link list lock mail mail-x map-pin octagon-alert paperclip "
+        "printer reply reply-all search send share share-2 shield-alert square-pen star trash triangle-alert type "
+        "users"
     ).split()
 } | {"close": "x"}
 FILLED = {"star-fill": "star"}
+MIRRORED = {"arrow-left", "chevron-right", "reply", "reply-all", "send"}
 
 ROOT = Path(__file__).resolve().parent
 IOS = ROOT / "ios/Merle/Assets.xcassets/Icons"
@@ -86,7 +89,7 @@ def main() -> None:
         (imageset / "Contents.json").write_text(json.dumps(contents, indent=2) + "\n")
 
         filled = ' android:fillColor="#000"' if name in FILLED else ""
-        mirrored = '\n    android:autoMirrored="true"' if name in {"arrow-left", "chevron-right", "reply", "send"} else ""
+        mirrored = '\n    android:autoMirrored="true"' if name in MIRRORED else ""
         strokes = "".join(
             f'    <path{filled} android:strokeColor="#000" android:strokeWidth="2" android:strokeLineCap="round" '
             f'android:strokeLineJoin="round" android:pathData="{path}" />\n'

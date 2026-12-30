@@ -2,6 +2,9 @@ package email.merle.android.data
 
 import email.merle.android.R
 import email.merle.core.AnswerKind
+import email.merle.core.AttachedFile
+import email.merle.core.FileDownload
+import email.merle.core.InvitationAnswer
 import email.merle.core.MailAccount
 import email.merle.core.MailException
 import email.merle.core.MailSearch
@@ -12,9 +15,13 @@ import email.merle.core.Servers
 import email.merle.core.SyncNews
 import email.merle.core.SyncWatcher
 import email.merle.core.Syncing
+import email.merle.core.Undoable
 import email.merle.core.Writing
 import java.io.File
+import java.time.Duration
+import java.time.Instant
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +31,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -32,7 +40,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,6 +51,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val ATTACHING = "attaching-"
+
+/** How long after a failure to wake what was snoozed it is tried again. */
+private const val WAKE_AGAIN_SECONDS = 10L
 
 /**
  * The mail in [directory], open for as long as the app runs. Every call into the Rust side blocks, so none is made on
@@ -51,6 +64,7 @@ open class MailRepository(
     private val passwords: Passwords = Passwords(directory),
     private val key: () -> ByteArray = StoreKey(File(directory, "key"))::load,
     private val prepare: (MailStore) -> Unit = {},
+    private val copies: FileCopies = FileCopies(File(directory, "opened")),
 ) {
     private val opening = Mutex()
     private var store: MailStore? = null
@@ -65,6 +79,8 @@ open class MailRepository(
 
     /** What went wrong while nobody was asking, as a change the server didn't take. It waits for a screen to tell it. */
     val told: Flow<Words> = problems.receiveAsFlow()
+
+    private val snoozes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     private val handedOver = MutableStateFlow(emptySet<ULong>())
 
@@ -144,6 +160,73 @@ open class MailRepository(
 
     /** Gets the text of an email that isn't here yet. */
     open suspend fun download(message: ULong, account: ULong) = read { it.download(message, passwords.load(account)) }
+
+    /**
+     * Copies [file] of [message] [to] a place of its own, which the caller deletes however this ends. False when
+     * [progress] was stopped. Being cancelled stops it too.
+     */
+    open suspend fun copy(file: AttachedFile, message: ULong, account: ULong, to: File, progress: FileDownload): Boolean = coroutineScope {
+        val stopping = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { progress.stop() }
+            }
+        }
+        try {
+            read { store ->
+                to.parentFile?.mkdirs()
+                store.saveAttachment(message, file.id, to.path, passwords.load(account), progress)
+            }
+        } finally {
+            stopping.cancel()
+        }
+    }
+
+    /** Where a copy of [file] can go. */
+    fun place(file: AttachedFile): File = copies.place(file.name)
+
+    suspend fun delete(copy: File) = withContext(NonCancellable + Dispatchers.IO) { copies.delete(copy) }
+
+    /** Has [copy] deleted once the user is back from the app that opens it. */
+    fun lend(copy: File) = copies.lend(copy)
+
+    suspend fun takeBackCopies() = withContext(Dispatchers.IO) { copies.takeBack() }
+
+    /** Hands the answer to the invitation in [message] over to be sent. */
+    open suspend fun answerInvitation(message: ULong, answer: InvitationAnswer) = change { store ->
+        val draft = store.answerInvitation(message, answer)
+        handedOver.update { it + draft }
+        tell(Words.Own(R.string.sending))
+    }
+
+    /** Leaves the list [message] came from, which can take a server's time, and gives what to say then. */
+    open suspend fun unsubscribe(message: ULong): String = change { it.unsubscribe(message) }
+
+    suspend fun snooze(folder: ULong, thread: ULong, until: Instant): Undoable = change { store -> store.snooze(folder, thread, until).also { snoozes.tryEmit(Unit) } }
+
+    suspend fun undo(change: Undoable) = change { store ->
+        store.undo(change)
+        snoozes.tryEmit(Unit)
+    }
+
+    /** Brings back what was snoozed as it falls due, until it is cancelled. What goes wrong is told once, and tried again. */
+    suspend fun wakeSnoozed(): Unit = snoozes.onSubscription { emit(Unit) }.collectLatest {
+        var isTold = false
+        while (true) {
+            val next = try {
+                change(MailStore::wakeSnoozed) ?: break
+            } catch (stopped: CancellationException) {
+                throw stopped
+            } catch (error: Exception) {
+                if (!isTold) tell(error.words)
+                isTold = true
+                Instant.now().plusSeconds(WAKE_AGAIN_SECONDS)
+            }
+            // The clock may be a little behind the timer.
+            delay(Duration.between(Instant.now(), next).toMillis().coerceAtLeast(0) + 1)
+        }
+    }
 
     /** The answer to [message]. A forward gets the files that are still on the server. */
     suspend fun answer(message: ULong, kind: AnswerKind, account: ULong): Writing = read { store ->
@@ -226,6 +309,7 @@ open class MailRepository(
             directory.mkdirs()
             // Copies the app was ended over.
             directory.listFiles { file -> file.name.startsWith(ATTACHING) }?.forEach(File::delete)
+            copies.deleteAll()
             val opened = MailStore.open(File(directory, "mail.db").path, key())
             if (opened.accounts().isEmpty()) passwords.removeAll()
             prepare(opened)

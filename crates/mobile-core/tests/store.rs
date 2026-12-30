@@ -144,6 +144,7 @@ fn an_email_to_a_p384_key_is_decrypted_and_its_signature_checked() {
     };
     assert!(paragraphs.join("\n").contains("The street door code is 4071B"));
     assert_eq!(message.recipients, None);
+    assert!(message.decrypted);
     let protection = message.protection.unwrap();
     assert_eq!(
         protection.line,
@@ -217,6 +218,7 @@ fn a_key_is_checked_only_when_it_is_the_one_shown() {
 fn text_changed_after_it_was_signed_is_told_first() {
     let (_directory, store) = samples();
     let message = newest_from(&store, FolderRole::Inbox, "Hugo", false);
+    assert!(!message.decrypted, "only signed");
     let protection = message.protection.unwrap();
     assert_eq!(protection.tone, TrustTone::Failed);
     assert_eq!(protection.facts[0].title, "The signature failed");

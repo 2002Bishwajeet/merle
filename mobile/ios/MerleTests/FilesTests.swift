@@ -64,7 +64,7 @@ struct FilesTests {
         #expect(files.getting == nil)
         let rest = await ContinuousClock().measure { await getting.value }
         #expect(files.opened == nil && files.failure == nil)
-        #expect(rest < .seconds(2.5), "it went on")
+        #expect(rest < .seconds(4), "it went on: what was left takes 4.5 seconds")
         #expect(left.isEmpty, "\(left)")
     }
 

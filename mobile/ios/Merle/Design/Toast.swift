@@ -17,4 +17,13 @@ struct Toast {
         guard let leaves, leaves > time else { return text }
         return String(localized: "Sending in \(max(1, Int(leaves.timeIntervalSince(time).rounded()))) s")
     }
+
+    /// How long it stays. A debug build started with `-toast 60` leaves the UI tests time on a busy Mac.
+    static var seconds: Double {
+        #if DEBUG
+        max(6, UserDefaults.standard.double(forKey: "toast"))
+        #else
+        6
+        #endif
+    }
 }

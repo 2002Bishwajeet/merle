@@ -159,22 +159,26 @@ final class MailList {
     func wakeSnoozed() {
         waking?.cancel()
         waking = Task { [weak self] in
+            var hasFailed = false
             while !Task.isCancelled {
-                guard let next = await self?.wakeDue() else { return }
+                var next = Date.now.addingTimeInterval(60)
+                do {
+                    guard let due = try await self?.wakeDue() else { return }
+                    (next, hasFailed) = (due, false)
+                } catch {
+                    // Said once, not again each minute it is tried.
+                    if !hasFailed { self?.toast = Toast(text: error.words) }
+                    hasFailed = true
+                }
                 try? await Task.sleep(for: .seconds(max(next.timeIntervalSinceNow, 1)))
             }
         }
     }
 
-    private func wakeDue() async -> Date? {
-        do {
-            let next = try await mail.wakeSnoozed()
-            await refresh()
-            return next
-        } catch {
-            toast = Toast(text: error.words)
-            return .now.addingTimeInterval(60)
-        }
+    private func wakeDue() async throws -> Date? {
+        let next = try await mail.wakeSnoozed()
+        await refresh()
+        return next
     }
 
     func move(_ done: String, _ move: () async throws -> Undoable) async {

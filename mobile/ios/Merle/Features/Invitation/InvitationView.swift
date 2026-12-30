@@ -30,22 +30,20 @@ struct InvitationView: View {
                 .padding(.top, 4)
                 Text(answers).font(.subheadline).foregroundStyle(Color.mute)
             }
-            if let calendar { openInCalendar(calendar) }
+            if let calendar = invitation.calendar { openInCalendar(calendar) }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.field, in: .rect(cornerRadius: 12))
     }
 
-    private var calendar: Files.Place? { invitation.calendar.map { Files.Place(message: message.id, file: $0) } }
-
-    @ViewBuilder private func openInCalendar(_ place: Files.Place) -> some View {
-        Button { Task { await reader.files.get(place, named: "Invitation.ics", to: .open) } } label: {
+    @ViewBuilder private func openInCalendar(_ calendar: AttachedFile) -> some View {
+        Button { Task { await reader.get(calendar, of: message, to: .open) } } label: {
             Text("Open in calendar").font(.subheadline.bold()).foregroundStyle(Color.cta).frame(minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .padding(.vertical, -8)
-        if let failure = reader.files.failure, failure.place == place { FailureLine(words: failure.words) }
+        if let failure = reader.files.failure, failure.place == Files.Place(message: message.id, file: calendar.id) { FailureLine(words: failure.words) }
     }
 
     /// It is given even when the reader closes meanwhile.

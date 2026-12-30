@@ -153,11 +153,11 @@ class MerleAppTest {
     fun aRowSwipedAwayIsArchivedAndUndoBringsItBack() {
         val mail = place.open(samples = 200u)
         app.setContent { MerleTheme { MerleApp(mail) } }
-        waitFor(row("Marek"))
-        app.onNode(row("Marek")).performTouchInput { swipeLeft() }
+        waitFor(row("Minutes from Thursday"))
+        app.onNode(row("Minutes from Thursday")).performTouchInput { swipeLeft() }
         waitFor(hasText("Archived"))
-        app.waitUntilDoesNotExist(row("Marek"), SLOW)
+        app.waitUntilDoesNotExist(row("Minutes from Thursday"), SLOW)
         app.onNodeWithText("Undo").performClick()
-        waitFor(row("Marek"))
+        waitFor(row("Minutes from Thursday"))
     }
 }

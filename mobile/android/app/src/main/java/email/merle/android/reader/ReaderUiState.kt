@@ -19,6 +19,16 @@ data class ReaderUiState(
     /** Those whose text is on its way. */
     val fetching: Set<ULong> = emptySet(),
     val showsAll: Boolean = false,
+    /** Where the conversation can be moved. */
+    val elsewhere: List<Folder> = emptyList(),
+    /** [here] while it is folded. */
+    val foldedHere: OpenedMessage? = null,
+    /** The files being got, and those that couldn't be. */
+    val files: Map<FileId, FileState> = emptyMap(),
+    /** The files that are here for other apps, until those have them. */
+    val ready: List<ReadyFile> = emptyList(),
+    /** The emails whose invitation is being answered, or whose list is being left. */
+    val answering: Set<ULong> = emptySet(),
     val failure: Words? = null,
 ) {
     sealed interface Part {
@@ -48,6 +58,10 @@ data class ReaderUiState(
     /** The newest email that is in the mailbox itself, not an answer in Sent. */
     val newestHere: MessageSummary?
         get() = conversation?.messages?.lastOrNull { it.folder == folder?.id }
+
+    /** [newestHere] as it opens, which says what can be done with the conversation in this mailbox. */
+    val here: OpenedMessage?
+        get() = newestHere?.let { opened[it.id] } ?: foldedHere
 }
 
 val RemoteImages.areLoaded get() = this == RemoteImages.LOADED

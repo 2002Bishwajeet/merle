@@ -8,6 +8,7 @@ mod compose;
 mod filing;
 mod invitation;
 mod keys;
+mod paper;
 mod protection;
 mod reader;
 mod rich;

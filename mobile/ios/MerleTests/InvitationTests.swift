@@ -51,10 +51,7 @@ struct InvitationTests {
     }
 
     @Test func anAnswerIsShownAndHandedOver() async throws {
-        let list = try await samples()
-        let session = Session { [mail = list.mail] in mail }
-        await session.load()
-        let shown = try #require(session.shownList, "\(session.phase)")
+        let (session, shown) = try await samplesInASession()
         let reader = try await open("Sketch of the programme", in: shown)
         let message = try #require(reader.newest)
         let invitation = try #require(message.invitation)

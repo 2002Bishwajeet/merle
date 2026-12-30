@@ -1,5 +1,6 @@
 package email.merle.android.reader
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,19 +24,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
+import email.merle.android.data.Words
 import email.merle.android.design.FailureLine
+import email.merle.android.design.fullMoment
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title
 import email.merle.core.AnswerKind
+import email.merle.core.UnsubscribeWay
 
 /** A conversation over [list], which does what takes the conversation out of it. */
 @Composable
@@ -46,6 +54,16 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
     val leave = {
         viewModel.leave()
         close()
+    }
+    val activity = LocalActivity.current
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val printer = remember(activity) { activity?.let(::MailPrinter) }
+    val ready = state.ready.firstOrNull()
+    LaunchedEffect(ready) {
+        if (ready == null) return@LaunchedEffect
+        viewModel.files.handedOver(ready)
+        if (!context.handOver(ready)) list.say(Words.Own(R.string.no_app, Words.Said(ready.file.name)))
     }
     ReaderContent(state) { action ->
         when (action) {
@@ -69,6 +87,37 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
             ReaderAction.MarkUnread -> {
                 leave()
                 state.newestHere?.let { list.markUnread(it.folder, it.id) }
+            }
+            is ReaderAction.Snooze -> {
+                leave()
+                list.snooze(viewModel.thread, viewModel.folder, action.until, action.shown)
+            }
+            is ReaderAction.Move -> {
+                leave()
+                list.move(viewModel.thread, viewModel.folder, action.to)
+            }
+            ReaderAction.Junk -> {
+                leave()
+                list.junk(viewModel.thread, viewModel.folder)
+            }
+            ReaderAction.NotJunk -> {
+                leave()
+                state.folder?.let { list.notJunk(viewModel.thread, it) }
+            }
+            is ReaderAction.OpenFile -> viewModel.files.open(action.message.id, action.file)
+            is ReaderAction.ShareFile -> viewModel.files.share(action.message.id, action.file)
+            is ReaderAction.SaveFile -> viewModel.files.save(action.message.id, action.file, action.to)
+            is ReaderAction.StopFile -> viewModel.files.stop(FileId(action.message.id, action.file.id))
+            is ReaderAction.AnswerInvitation -> viewModel.answerInvitation(action.message, action.answer)
+            is ReaderAction.Unsubscribe -> when (val way = action.message.wayOut?.way) {
+                null -> Unit
+                is UnsubscribeWay.Page -> if (!context.browse(way.address.toUri())) list.say(Words.Own(R.string.no_app, Words.Said(way.address)))
+                is UnsubscribeWay.Call, is UnsubscribeWay.Mail -> viewModel.unsubscribe(action.message)
+            }
+            is ReaderAction.Print -> {
+                val message = action.message
+                val subject = message.subject ?: resources.getString(R.string.no_subject)
+                printer?.print(printedPage(message, subject, message.date?.let { fullMoment(context, it) }.orEmpty(), resources.getString(R.string.attachments)), subject)
             }
         }
     }
@@ -95,7 +144,7 @@ fun ReaderContent(state: ReaderUiState, onAction: (ReaderAction) -> Unit) = Scaf
                             when (part) {
                                 is ReaderUiState.Part.Folded -> FoldedMessage(part.message) { onAction(ReaderAction.Open(part.message)) }
                                 is ReaderUiState.Part.More -> MoreMessages(part.count) { onAction(ReaderAction.ShowAll) }
-                                is ReaderUiState.Part.Open -> key(part.message.id) { OpenMessage(part.message, part.message.id in state.fetching, onAction) }
+                                is ReaderUiState.Part.Open -> key(part.message.id) { OpenMessage(part.message, state, onAction) }
                             }
                             if (part !is ReaderUiState.Part.Open || part.message.id != state.newest?.id) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         }

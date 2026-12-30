@@ -1,5 +1,6 @@
 package email.merle.android.design
 
+import android.content.Context
 import android.text.format.DateUtils
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
@@ -39,6 +40,22 @@ val Instant.isToday get() = atZone(ZoneId.systemDefault()).toLocalDate() == Loca
 /** "3 December". */
 @Composable
 fun longDay(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_DATE)
+
+/** "Friday, 08:00", or only "12:00" today. */
+@Composable
+fun weekdayAndTime(date: Instant): String = if (date.isToday) timeOf(date) else formatted(date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_TIME)
+
+/** "Friday 1 January, 08:00", or only "12:00" today. */
+@Composable
+fun momentOf(date: Instant): String =
+    if (date.isToday) timeOf(date) else formatted(date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
+
+/** "Friday 1 January 2027, 08:00", which means the same on any day it is read. */
+fun fullMoment(context: Context, date: Instant): String = DateUtils.formatDateTime(
+    context,
+    date.toEpochMilli(),
+    DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
+)
 
 @Composable
 private fun formatted(date: Instant, flags: Int): String = DateUtils.formatDateTime(LocalContext.current, date.toEpochMilli(), flags)
