@@ -326,6 +326,13 @@ const REPLY_EVERY: usize = 10;
 /// newsletters in its Inbox, every third generated one unread, and one message in Junk. Returns the
 /// account.
 pub fn seed(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
+    store.take_sender_photos_question()?;
+    seed_unasked(store, count)
+}
+
+/// [`seed`] in a profile that hasn't been asked whose photos show: every other scripted run has
+/// answered, so no question stands in its way.
+pub(crate) fn seed_unasked(store: &mut Store, count: usize) -> mail_store::Result<AccountId> {
     let last = store.accounts()?.iter().map(|account| account.id.0).max();
     let id = AccountId(last.unwrap_or(0) + 1);
     let email = format!("demo{}@example.org", id.0);
