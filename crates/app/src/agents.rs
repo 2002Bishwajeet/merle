@@ -207,10 +207,7 @@ pub fn approval_fields(draft: &LocalDraft) -> Vec<(SharedString, String)> {
     if !draft.bcc.is_empty() {
         fields.push((text!("mail.bcc"), list(&draft.bcc)));
     }
-    fields.push((
-        text!("mail.subject"),
-        crate::labels::subject(Some(&draft.subject)),
-    ));
+    fields.push((text!("mail.subject"), format::subject(Some(&draft.subject))));
     if !draft.plain {
         let texts = image_texts(&draft.written_html);
         fields.extend(texts.into_iter().map(|text| (text!("approve.image_text"), text)));
@@ -248,11 +245,11 @@ pub(crate) fn approval_preview(send: u64, draft: &LocalDraft, identities: &Ident
             uid: PREVIEW_UID,
         },
         message: MessageId(send),
-        subject: crate::labels::subject(Some(&draft.subject)).into(),
+        subject: format::subject(Some(&draft.subject)).into(),
         sender: display_address(&draft.from).into(),
         date: text!("approve.not_sent_yet"),
         folder: text!("approve.draft"),
-        recipients: crate::labels::addressees(draft.to.iter().chain(&draft.cc), &draft.from.email).into(),
+        recipients: format::addressees(&draft.to, &draft.cc, &draft.from.email).into(),
         body: parsed.body,
         sender_email: None,
         loads_remote_content: false,
@@ -282,7 +279,7 @@ pub(crate) struct ApprovalFile {
 impl ApprovalFile {
     /// Its type and size, e.g. "image/png · 2 KB".
     pub fn description(&self) -> String {
-        format!("{} \u{b7} {}", self.content_type, format::size(self.size))
+        format!("{} \u{b7} {}", self.content_type, format::format_size(self.size))
     }
 }
 
@@ -373,10 +370,10 @@ pub fn asker(send: &AgentSend) -> String {
 
 /// What the strip in Settings says of the send `send` of `draft`, one of `waiting`.
 pub(crate) fn waiting_words(send: &AgentSend, draft: &LocalDraft, waiting: usize) -> String {
-    let mut recipients = draft.to.iter().chain(&draft.cc).chain(&draft.bcc);
+    let mut recipients = draft.recipients().into_iter();
     let first = recipients
         .next()
-        .map(|first| plain_line(&shown_address(first), LINE_SHOWN));
+        .map(|first| plain_line(&shown_address(&first), LINE_SHOWN));
     let agent = asker(send);
     let words = match (first, recipients.count()) {
         (None, _) => text!("agents.waiting.nobody", agent = agent),
@@ -483,7 +480,7 @@ fn linked(store: &Store, call: &AgentCall) -> Option<String> {
     let kept = call.draft.and_then(|draft| store.draft(draft).ok().flatten());
     let subject = kept
         .as_ref()
-        .map(|kept| plain_line(&crate::labels::subject(Some(&kept.subject)), LINE_SHOWN));
+        .map(|kept| plain_line(&format::subject(Some(&kept.subject)), LINE_SHOWN));
     if let Some(send) = call.send {
         let state = store.agent_send(send).ok().flatten().map(|send| send.state);
         return Some(send_line(state, subject).into());

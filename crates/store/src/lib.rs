@@ -231,6 +231,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0064_words_per_tab.sql"),
     include_str!("../migrations/0065_sender_photos.sql"),
     include_str!("../migrations/0066_photo_offer_declined.sql"),
+    include_str!("../migrations/0067_subject_order.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

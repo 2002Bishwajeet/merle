@@ -60,6 +60,7 @@ use crate::components::{
 };
 use crate::compose::{self, Closed, Compose, Discarded, OpenKeySettings, Sent};
 use crate::compose_panel;
+use crate::format;
 use crate::import_dialog;
 use crate::inbox_tabs::CarriedOver;
 use crate::inbox_tabs::EditTabs;
@@ -86,7 +87,6 @@ use crate::texts::in_english;
 use crate::theme::{self, StyledText as _, TextRole};
 use crate::thread_list::{self, DraftState, Dragged, Empty, RowButton, Rows, ThreadList};
 use crate::unsubscribe;
-use crate::{format, labels};
 
 #[cfg(test)]
 pub(crate) use crate::keys::COPY as COPY_KEY;
@@ -1363,8 +1363,8 @@ impl Inbox {
         let mut message = OpenMessage {
             key,
             message: shown.message,
-            subject: labels::subject(shown.subject.as_deref()).into(),
-            sender: labels::sender(shown.from.first()).into(),
+            subject: format::subject(shown.subject.as_deref()).into(),
+            sender: format::sender(shown.from.first()).into(),
             date: shown
                 .date
                 .map_or_default(|date| format::sent(date, SystemTime::now(), &self.zone))
@@ -1524,7 +1524,7 @@ impl Inbox {
             .iter()
             .find(|state| state.account.id == account)
             .map_or_default(crate::mail::AccountState::email);
-        labels::addressees(envelope.to.iter().chain(&envelope.cc), &own)
+        format::addressees(&envelope.to, &envelope.cc, &own)
     }
 
     fn thread_entries(&self, messages: &[StoredMessage]) -> Vec<ThreadEntry> {
@@ -1539,7 +1539,7 @@ impl Inbox {
                 ThreadEntry {
                     message: message.id,
                     mailbox: message.mailbox,
-                    sender: labels::sender(envelope.from.first()).into(),
+                    sender: format::sender(envelope.from.first()).into(),
                     address: envelope
                         .from
                         .first()
@@ -3667,7 +3667,7 @@ impl Inbox {
         let (account, id) = (draft.account, draft.id);
         let title = text!(
             "delete.draft",
-            subject = labels::subject(Some(draft.subject.as_str()))
+            subject = format::subject(Some(draft.subject.as_str()))
         );
         let scheduled = self.listing == Listing::Scheduled;
         let description = match scheduled {
@@ -4890,8 +4890,8 @@ impl Inbox {
                     (_, unread) if unread > 0 => Some(plural!("list.unread", unread, count = shown(unread))),
                     _ if list.len() == 0 => None,
                     (Count::Unread(_), _) => Some(text!("list.all_read")),
-                    (Count::Total(drafts), _) => Some(plural!("drafts", drafts, count = shown(drafts))),
-                    (Count::None, _) => Some(plural!("messages", list.len(), count = shown(list.len()))),
+                    (Count::Total(drafts), _) => Some(plural!("drafts", drafts)),
+                    (Count::None, _) => Some(plural!("messages", list.len())),
                 };
                 match (count, self.synced(cx)) {
                     (Some(count), Some(at)) => text!("list.count_updated", count = count, at = at).into(),
@@ -4900,10 +4900,8 @@ impl Inbox {
                     (None, None) => String::new(),
                 }
             }
-            (0, _) if self.listing == Listing::LocalDrafts => {
-                plural!("drafts", list.len(), count = shown(list.len())).into()
-            }
-            (0, _) => plural!("messages", list.len(), count = shown(list.len())).into(),
+            (0, _) if self.listing == Listing::LocalDrafts => plural!("drafts", list.len()).into(),
+            (0, _) => plural!("messages", list.len()).into(),
             (marked, _) => plural!("list.selected", marked, count = shown(marked)).into(),
         }
     }
@@ -5358,10 +5356,7 @@ impl Inbox {
         };
         let theme = cx.theme();
         let space = theme.spacing_tokens();
-        let to = labels::recipients(
-            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            &text!("message.no_recipients"),
-        );
+        let to = format::recipients(&draft.recipients());
         v_flex()
             .id(id)
             .flex_1()
@@ -5373,7 +5368,7 @@ impl Inbox {
             .child(
                 div()
                     .text_role(TextRole::Subject)
-                    .child(labels::subject(Some(draft.subject.as_str()))),
+                    .child(format::subject(Some(draft.subject.as_str()))),
             )
             .child(
                 v_flex()
@@ -6172,7 +6167,7 @@ impl Inbox {
                         .min_w_0()
                         .truncate()
                         .text_color(theme.muted_foreground)
-                        .child(labels::subject(row.subject.as_deref())),
+                        .child(format::subject(row.subject.as_deref())),
                 )
                 .child(unmark)
                 .into_any_element(),
@@ -6599,7 +6594,7 @@ fn seen() -> Flags {
 /// The subject of the one thread `targets` holds, for a toast to name.
 fn subject_of(targets: &[Target]) -> Option<String> {
     match targets {
-        [(row, ..)] => Some(labels::subject(row.subject.as_deref())),
+        [(row, ..)] => Some(format::subject(row.subject.as_deref())),
         _ => None,
     }
 }

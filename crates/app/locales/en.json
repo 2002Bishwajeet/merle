@@ -383,7 +383,6 @@
   "compose.large": "Large",
   "compose.message": "Write your message",
   "compose.no_recipient": "Add a recipient to send the message.",
-  "compose.no_recipients_yet": "No recipients yet",
   "compose.not_an_address": "“%{address}” isn't an email address. Correct it to send the message.",
   "compose.not_saved": "The draft wasn't saved: %{problem}",
   "compose.not_sent": "The message wasn't sent: %{error}",

@@ -850,11 +850,11 @@ fn owner(tx: &Transaction, mailbox: MailboxId) -> Result<(AccountId, String, Opt
 
 fn new_message(tx: &Transaction, account: AccountId, envelope: &Envelope) -> Result<u64> {
     let id = insert_message(tx, account, envelope)?;
-    thread::assign(tx, account, id, envelope)?;
     let mut add_ref = tx.prepare_cached("INSERT INTO message_refs (message_id, ref) VALUES (?1, ?2)")?;
     for reference in envelope.in_reply_to.iter().chain(&envelope.references) {
         add_ref.execute(params![id, reference])?;
     }
+    thread::assign(tx, account, id, envelope)?;
     index(tx, id, envelope, "")?;
     Ok(id)
 }

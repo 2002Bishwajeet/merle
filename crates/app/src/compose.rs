@@ -43,7 +43,6 @@ use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
 use crate::compose_panel;
 use crate::format;
-use crate::labels;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
@@ -328,11 +327,10 @@ pub fn local_draft(
     }
 }
 
-/// A file size as people read it.
 /// The line under `files` attachments and the `images` in the text, of `total` bytes, and
 /// whether it warns that they are too large for many servers.
 fn attachments_note(files: usize, images: bool, total: u64) -> (SharedString, bool) {
-    let size = format::size(total);
+    let size = format::format_size(total);
     if total <= LARGE_ATTACHMENTS {
         let attached = match (files, images) {
             (0, _) => text!("compose.attached.images", size = size),
@@ -346,7 +344,10 @@ fn attachments_note(files: usize, images: bool, total: u64) -> (SharedString, bo
         (files, false) => plural!("compose.attached.files_total", files, size = size),
         (files, true) => plural!("compose.attached.files_images_total", files, size = size),
     };
-    let refused = text!("compose.attached.refused", size = format::size(LARGE_ATTACHMENTS));
+    let refused = text!(
+        "compose.attached.refused",
+        size = format::format_size(LARGE_ATTACHMENTS)
+    );
     (paragraph(&[attached, refused]).into(), true)
 }
 
@@ -1215,7 +1216,7 @@ impl Compose {
                 ClipboardEntry::Image(image) if !fits_inline(image.bytes.len()) => {
                     refused = true;
                     window.push_notification(
-                        text!("compose.pasted_too_large", size = format::size(INLINE_MAX)),
+                        text!("compose.pasted_too_large", size = format::format_size(INLINE_MAX)),
                         cx,
                     );
                 }
@@ -1252,7 +1253,7 @@ impl Compose {
                 text!(
                     "compose.image_too_large",
                     name = name,
-                    size = format::size(INLINE_MAX)
+                    size = format::format_size(INLINE_MAX)
                 ),
                 cx,
             );
@@ -1518,11 +1519,10 @@ impl Compose {
     /// The recipients and the subject, as the collapsed header line shows them.
     fn summed_up(&self, cx: &App) -> (String, String) {
         let draft = self.headers(cx);
-        let recipients = labels::recipients(
-            draft.to.iter().chain(&draft.cc).chain(&draft.bcc),
-            &text!("compose.no_recipients_yet"),
-        );
-        (recipients, labels::subject(Some(&draft.subject)))
+        (
+            format::recipients(&draft.recipients()),
+            format::subject(Some(&draft.subject)),
+        )
     }
 
     fn render_headers(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1944,7 +1944,9 @@ impl Compose {
                 .content(
                     AttachmentContent::new()
                         .title(AttachmentTitle::new(file.name.clone()))
-                        .description(AttachmentDescription::new(format::size(file.size)).tabular_figures()),
+                        .description(
+                            AttachmentDescription::new(format::format_size(file.size)).tabular_figures(),
+                        ),
                 )
                 .tooltip(file.path.clone())
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))

@@ -15,11 +15,11 @@ use mail_render::{Bytes, PrintedBody, Printout, Sheet, Words};
 use mail_store::StoredMessage;
 
 use crate::attachments::{File, download_dir, sanitize_filename};
+use crate::format;
 use crate::mail::Bodies;
 use crate::openpgp::Readable;
 use crate::reader::{Body, Parsed};
 use crate::texts::paragraph;
-use crate::{format, labels};
 
 /// Where the pages go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl Job {
             return Err(text!("print.not_downloaded").into());
         }
         let subject = self.messages.first().map(|message| &message.envelope.subject);
-        let title = labels::subject(subject.and_then(|subject| subject.as_deref()));
+        let title = format::subject(subject.and_then(|subject| subject.as_deref()));
         let mut decrypted = false;
         let printouts = self.printouts().map(|(printout, was_encrypted)| {
             decrypted |= was_encrypted;
@@ -121,7 +121,7 @@ impl Job {
             false => &attachments.images,
         };
         let printout = Printout {
-            subject: labels::subject(message.envelope.subject.as_deref()),
+            subject: format::subject(message.envelope.subject.as_deref()),
             header: header(&message.envelope, &self.zone),
             body: printed_body(body, images, quote_is_above && history_marked),
             attachments: attachments
