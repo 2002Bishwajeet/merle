@@ -38,11 +38,11 @@ import email.merle.android.design.scaled
 import email.merle.android.design.timeOf
 import email.merle.core.ThreadSummary
 
-/** A conversation in the list. [thread] is null until its row is loaded. */
+/** A conversation in the list, and [time] when it was written to last. [thread] is null until its row is loaded. */
 @Composable
-fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, open: () -> Unit) {
+fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, time: String = thread?.date?.let { timeOf(it) }.orEmpty(), open: () -> Unit) {
     val isLarge = isLargeText
-    val spoken = spokenOf(thread)
+    val spoken = spokenOf(thread, time)
     val archiveLabel = stringResource(R.string.archive)
     SegmentedListItem(
         onClick = open,
@@ -55,13 +55,13 @@ fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Un
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // The largest text has a line for each thing, and no avatar or preview.
-        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread) else ShortText(thread) }
+        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread, time) else ShortText(thread, time) }
     }
 }
 
 /** What TalkBack says for a row. */
 @Composable
-private fun spokenOf(thread: ThreadSummary?): String {
+private fun spokenOf(thread: ThreadSummary?, time: String): String {
     if (thread == null) return stringResource(R.string.loading)
     val messages = thread.messages.toInt()
     return listOfNotNull(
@@ -69,7 +69,7 @@ private fun spokenOf(thread: ThreadSummary?): String {
         thread.person.name,
         thread.shownSubject,
         thread.preview,
-        thread.time,
+        time,
         if (messages > 1) pluralStringResource(R.plurals.messages, messages, messages) else null,
         stringResource(R.string.starred).takeIf { thread.starred },
     ).filter(String::isNotEmpty).joinToString(", ")
@@ -77,7 +77,6 @@ private fun spokenOf(thread: ThreadSummary?): String {
 
 private val ThreadSummary.shownSubject: String @Composable get() = subject ?: stringResource(R.string.no_subject)
 private val ThreadSummary.preview: String @Composable get() = if (encrypted) stringResource(R.string.encrypted_message) else snippet
-private val ThreadSummary.time: String @Composable get() = date?.let { timeOf(it) }.orEmpty()
 private val ThreadSummary?.weight get() = if (this?.unread == true) FontWeight.SemiBold else FontWeight.Normal
 
 @Composable
@@ -91,7 +90,7 @@ private fun Sender(thread: ThreadSummary?) = Box(contentAlignment = Alignment.Ce
 }
 
 @Composable
-private fun ShortText(thread: ThreadSummary?) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+private fun ShortText(thread: ThreadSummary?, time: String) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     val colors = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
@@ -108,7 +107,7 @@ private fun ShortText(thread: ThreadSummary?) = Column(verticalArrangement = Arr
             }
         }
         if (thread?.starred == true) Mark(R.drawable.ic_star_fill, colors.onSurface, size = 14.dp, modifier = Modifier.padding(horizontal = 6.dp))
-        Text(thread?.time.orEmpty(), style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
+        Text(time, style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
     }
     val subject = thread?.shownSubject.orEmpty()
     val preview = thread?.preview.orEmpty()
@@ -124,12 +123,12 @@ private fun ShortText(thread: ThreadSummary?) = Column(verticalArrangement = Arr
 }
 
 @Composable
-private fun TallText(thread: ThreadSummary?) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+private fun TallText(thread: ThreadSummary?, time: String) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
     val isUnread = thread?.unread == true
     Text(thread?.person?.name.orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = thread.weight, maxLines = 2, overflow = TextOverflow.Ellipsis)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (isUnread) Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-        Text(thread?.time.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
     }
     Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 3, overflow = TextOverflow.Ellipsis)

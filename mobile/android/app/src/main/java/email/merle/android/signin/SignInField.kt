@@ -8,14 +8,11 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.TextFieldLabelPosition
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
@@ -26,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import email.merle.android.data.Words
 import email.merle.android.design.FailureLine
+import email.merle.android.design.fieldColors
 
 /** A field with its name above it and what is wrong with it below. */
 @Composable
@@ -65,18 +63,3 @@ fun SignInField(
 /** The name above a field. */
 @Composable
 fun FieldName(name: String) = Text(name, Modifier.padding(bottom = 4.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-
-/** Fields are filled, and have a border only while they are typed in or wrong. */
-@Composable
-fun fieldColors(paper: Color): TextFieldColors {
-    val ink = MaterialTheme.colorScheme.onSurface
-    return OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = paper,
-        unfocusedContainerColor = paper,
-        errorContainerColor = paper,
-        unfocusedBorderColor = Color.Transparent,
-        focusedLabelColor = ink,
-        unfocusedLabelColor = ink,
-        errorLabelColor = ink,
-    )
-}
