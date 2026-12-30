@@ -359,6 +359,8 @@ impl Said for mail_pgp::Error {
                 text!("pgp.cannot_sign_itself", key = key, detail = detail)
             }
             Self::BadExpiry => text!("pgp.bad_expiry"),
+            Self::OtherKey(other, key) => text!("pgp.other_key", fingerprint = other, key = key),
+            Self::KeyTooLarge(key) => text!("pgp.key_too_large", key = key),
             Self::NoEncryptionSubkey(key) => text!("pgp.no_encryption_subkey", key = key),
             Self::Store(detail) => text!("pgp.store", detail = detail),
             Self::Lookup(detail) => text!("pgp.lookup", detail = detail),
@@ -806,7 +808,9 @@ pub(crate) mod tests {
             name: "menu.pdf".into(),
             detail: detail(),
         };
-        let errors: [(String, &dyn Said); 20] = [
+        let other_key = mail_pgp::Error::OtherKey("B0B2".into(), "B0B1".into());
+        let key_too_large = mail_pgp::Error::KeyTooLarge("B0B1".into());
+        let errors: [(String, &dyn Said); 22] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -834,6 +838,8 @@ pub(crate) mod tests {
             (NotKept::Removed.to_string(), &NotKept::Removed),
             (NotKept::LastIdentity.to_string(), &NotKept::LastIdentity),
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),
+            (other_key.to_string(), &other_key),
+            (key_too_large.to_string(), &key_too_large),
             (
                 mail_smime::Error::NoPrivateKey.to_string(),
                 &mail_smime::Error::NoPrivateKey,

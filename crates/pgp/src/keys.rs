@@ -87,8 +87,10 @@ impl PublicKey {
     }
 
     /// The key with every signature, user ID, photo and subkey that it or `copy`, another copy of it,
-    /// has: what the newest signatures say counts, whichever copy they came in. Refused when `copy` is
-    /// of another key or the two are too large together, so that a key can't grow with every copy.
+    /// has. For each of those the newest signature counts, whichever copy it came in; the key expires when
+    /// GnuPG says so after importing both, so an end that only the user IDs missing from a renewed copy
+    /// still name stays. Refused when `copy` is of another key or the two are too large together, so that
+    /// a key can't grow with every copy.
     pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
         let (print, other) = (self.fingerprint(), copy.fingerprint());
         if print != other {
