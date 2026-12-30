@@ -89,11 +89,16 @@ impl Store {
             .optional()?)
     }
 
-    /// Stops suggesting `email`. Mail synced later doesn't bring it back; sending to it does.
+    /// Stops suggesting `email`. Mail synced later doesn't bring it back; sending to it does. One the user
+    /// removed from those they know stays removed.
     pub fn forget_contact(&mut self, email: &str) -> Result<()> {
         let email = email.trim().to_lowercase();
         let tx = self.write()?;
+        let removed = trust::is_removed(&tx, &email)?;
         tx.execute("DELETE FROM contacts WHERE address = ?1", [&email])?;
+        if removed {
+            trust::mark_removed(&tx, &email)?;
+        }
         tx.execute(
             "INSERT OR IGNORE INTO forgotten_contacts (address) VALUES (?1)",
             [&email],
@@ -324,7 +329,7 @@ pub(crate) fn is_own_address(conn: &Connection, email: &str) -> Result<bool> {
         .query_row([email], |row| row.get(0))?)
 }
 
-fn is_forgotten(tx: &Transaction, email: &str) -> Result<bool> {
+pub(crate) fn is_forgotten(tx: &Transaction, email: &str) -> Result<bool> {
     Ok(tx
         .prepare_cached("SELECT EXISTS (SELECT 1 FROM forgotten_contacts WHERE address = ?1)")?
         .query_row([email], |row| row.get(0))?)

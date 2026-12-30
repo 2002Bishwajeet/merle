@@ -32,10 +32,12 @@ CREATE INDEX contacts_known ON contacts (known_at) WHERE known IS NOT NULL;
 CREATE INDEX messages_by_list ON messages (list_id) WHERE list_id != '';
 
 -- What an account trusts to check mail: the names of its own servers, with a space between, and the DNS.
+-- `recheck`: its mail with a lower id that nobody could check is to be looked at again, as it trusts more now.
 CREATE TABLE account_trust (
     account_id INTEGER PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
     trusted_authserv_ids TEXT NOT NULL DEFAULT '',
-    lookups INTEGER NOT NULL DEFAULT 0
+    lookups INTEGER NOT NULL DEFAULT 0,
+    recheck INTEGER
 );
 
 -- The domains of senders a server's name was seen for, above the account's own hop.

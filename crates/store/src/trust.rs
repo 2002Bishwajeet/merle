@@ -10,7 +10,7 @@ use engine::trust::{
 use engine::{AccountId, Envelope, MessageId};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-use crate::contacts::is_own_address;
+use crate::contacts::{is_forgotten, is_own_address};
 use crate::messages::{PURPOSE, decode_addresses, in_junk, marks_from, unix_seconds};
 use crate::{Result, Store};
 
@@ -23,6 +23,9 @@ const DOMAINS_SEEN: usize = 50;
 const DOMAINS_KEPT: usize = 4;
 /// `contacts.known` of someone the user removed, who doesn't become known again by itself.
 const REMOVED: &str = "removed";
+/// The domains of the addresses of account `?1`.
+const OWN_DOMAINS: &str =
+    "SELECT lower(substr(email, instr(email, '@') + 1)) FROM identities WHERE account_id = ?1";
 /// `auth_results.signed_by` of a signature by a key that isn't kept, and of one by a key that was the sender's.
 const UNKNOWN_KEY: &str = "?";
 const FORMER_KEY: &str = "";
@@ -72,14 +75,59 @@ impl Store {
         Ok(found.unwrap_or_default())
     }
 
-    /// Up to `limit` messages of `account` nobody has looked at yet.
-    pub fn trust_due(&self, account: AccountId, limit: usize) -> Result<Vec<MessageId>> {
-        let mut due = self.conn.prepare_cached(
-            "SELECT a.message_id FROM auth_results a CROSS JOIN messages m ON m.id = a.message_id
-             WHERE a.due AND m.account_id = ?1 ORDER BY a.message_id DESC LIMIT ?2",
+    /// Up to `limit` messages of `account` nobody has looked at yet, the last first, and once there are none, of
+    /// those to look at again since it trusts more.
+    pub fn trust_due(&mut self, account: AccountId, limit: usize) -> Result<Vec<MessageId>> {
+        let due = self
+            .conn
+            .prepare_cached(
+                "SELECT a.message_id FROM auth_results a CROSS JOIN messages m ON m.id = a.message_id
+                 WHERE a.due AND m.account_id = ?1 ORDER BY a.message_id DESC LIMIT ?2",
+            )?
+            .query_map(params![account.0, limit], |row| row.get(0).map(MessageId))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        match due.is_empty() {
+            true => self.recheck(account, limit),
+            false => Ok(due),
+        }
+    }
+
+    /// Makes the next `limit` messages due that `account` may be able to check since it trusts more, those stored
+    /// before this was kept too.
+    fn recheck(&mut self, account: AccountId, limit: usize) -> Result<Vec<MessageId>> {
+        let under: Option<u64> = self
+            .conn
+            .prepare_cached("SELECT recheck FROM account_trust WHERE account_id = ?1")?
+            .query_row([account.0], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let Some(under) = under else {
+            return Ok(Vec::new());
+        };
+        // With `+` they come by their ids, rather than all of the account's sorted for each batch.
+        let due = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id FROM messages m CROSS JOIN bodies b ON b.message_id = m.id
+                 LEFT JOIN auth_results a ON a.message_id = m.id
+                 WHERE m.id < ?2 AND +m.account_id = ?1 AND coalesce(a.status, 'unchecked') = 'unchecked'
+                 ORDER BY m.id DESC LIMIT ?3",
+            )?
+            .query_map(params![account.0, under, limit], |row| row.get(0).map(MessageId))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let tx = self.write()?;
+        for &message in &due {
+            row_for(&tx, message)?;
+            tx.prepare_cached("UPDATE auth_results SET due = 1 WHERE message_id = ?1")?
+                .execute([message.0])?;
+        }
+        // Unless what it trusts was changed meanwhile, which starts over.
+        tx.execute(
+            "UPDATE account_trust SET recheck = ?3 WHERE account_id = ?1 AND recheck = ?2",
+            params![account.0, under, due.last().map(|message| message.0)],
         )?;
-        let due = due.query_map(params![account.0, limit], |row| row.get(0).map(MessageId))?;
-        Ok(due.collect::<rusqlite::Result<_>>()?)
+        tx.commit()?;
+        Ok(due)
     }
 
     /// Keeps what came of checking `message` at `at`, which is no longer due. One already checked keeps what
@@ -235,11 +283,7 @@ impl Store {
     pub fn remove_known_sender(&mut self, email: &str) -> Result<()> {
         let email = email.trim().to_lowercase();
         let tx = self.write()?;
-        tx.execute(
-            "INSERT INTO contacts (address, words, last_seen, bulk, known) VALUES (?1, ' ' || ?1, 0, 1, ?2)
-             ON CONFLICT (address) DO UPDATE SET known = ?2, dkim_domains = ''",
-            params![email, REMOVED],
-        )?;
+        mark_removed(&tx, &email)?;
         retier(&tx, &email)?;
         tx.commit()?;
         Ok(())
@@ -259,36 +303,36 @@ impl Store {
         Ok(trust.unwrap_or_default())
     }
 
-    /// Changes what `account` trusts. Mail nobody could check before is due again.
+    /// Changes what `account` trusts. Mail nobody could check before is due again when that is more.
     pub fn set_account_trust(&mut self, account: AccountId, trust: &AccountTrust) -> Result<()> {
-        let tx = self.write()?;
-        tx.execute(
-            "INSERT INTO account_trust (account_id, trusted_authserv_ids, lookups) VALUES (?1, ?2, ?3)
-             ON CONFLICT (account_id) DO UPDATE SET trusted_authserv_ids = ?2, lookups = ?3",
+        let before = self.account_trust(account)?;
+        let new_server = |id: &String| !before.authserv_ids.contains(id);
+        let trusts_more = trust.lookups && !before.lookups || trust.authserv_ids.iter().any(new_server);
+        self.conn.execute(
+            "INSERT INTO account_trust (account_id, trusted_authserv_ids, lookups, recheck)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account_id) DO UPDATE SET trusted_authserv_ids = ?2, lookups = ?3,
+                 recheck = coalesce(?4, recheck)",
             params![
                 account.0,
                 trust.authserv_ids.join(" ").to_lowercase(),
-                trust.lookups
+                trust.lookups,
+                trusts_more.then_some(i64::MAX)
             ],
         )?;
-        tx.execute(
-            "UPDATE auth_results SET due = 1 WHERE status = 'unchecked'
-             AND message_id IN (SELECT id FROM messages WHERE account_id = ?1)",
-            [account.0],
-        )?;
-        tx.commit()?;
         Ok(())
     }
 
-    /// Counts the servers `ids` as seen on mail to `account` from `domain`.
+    /// Counts the servers `ids` as seen on mail to `account` from `domain`: from so many domains, and always from
+    /// the account's own.
     pub fn saw_server_ids(&mut self, account: AccountId, ids: &[String], domain: &str) -> Result<()> {
         for id in ids {
             self.conn
-                .prepare_cached(
+                .prepare_cached(&format!(
                     "INSERT OR IGNORE INTO authserv_ids_seen (account_id, authserv_id, domain)
-                     SELECT ?1, ?2, ?3 WHERE (SELECT count(*) FROM authserv_ids_seen
-                         WHERE account_id = ?1 AND authserv_id = ?2) < ?4",
-                )?
+                     SELECT ?1, ?2, ?3 WHERE ?3 IN ({OWN_DOMAINS}) OR (SELECT count(*)
+                         FROM authserv_ids_seen WHERE account_id = ?1 AND authserv_id = ?2) < ?4"
+                ))?
                 .execute(params![account.0, id, domain, DOMAINS_SEEN])?;
         }
         Ok(())
@@ -298,12 +342,11 @@ impl Store {
     /// was on mail from many domains, the account's own among them.
     pub fn suggested_server(&self, account: AccountId) -> Result<Option<String>> {
         let trusted = self.account_trust(account)?.authserv_ids;
-        let mut suggested = self.conn.prepare_cached(
+        let mut suggested = self.conn.prepare_cached(&format!(
             "SELECT authserv_id FROM authserv_ids_seen WHERE account_id = ?1 GROUP BY authserv_id
-             HAVING count(*) >= ?2 AND max(domain IN (
-                 SELECT lower(substr(email, instr(email, '@') + 1)) FROM identities WHERE account_id = ?1))
-             ORDER BY count(*) DESC, authserv_id",
-        )?;
+             HAVING count(*) >= ?2 AND max(domain IN ({OWN_DOMAINS}))
+             ORDER BY count(*) DESC, authserv_id"
+        ))?;
         let suggested = suggested.query_map(params![account.0, SEEN_FOR_DOMAINS], |row| row.get(0))?;
         for id in suggested {
             let id: String = id?;
@@ -481,6 +524,22 @@ fn one_persons(tx: &Transaction, message: u64) -> Result<bool> {
     Ok(list.is_empty() && !marks_from(marks).automatic && !in_junk(tx, message)?)
 }
 
+/// Keeps `email` from becoming known again by itself.
+pub(crate) fn mark_removed(tx: &Transaction, email: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO contacts (address, words, last_seen, bulk, known) VALUES (?1, ' ' || ?1, 0, 1, ?2)
+         ON CONFLICT (address) DO UPDATE SET known = ?2, dkim_domains = ''",
+        params![email, REMOVED],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn is_removed(tx: &Transaction, email: &str) -> Result<bool> {
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM contacts WHERE address = ?1 AND known = ?2")?
+        .exists([email, REMOVED])?)
+}
+
 /// Makes `email` known, unless it can't be or is already. Whether that is news.
 fn know(tx: &Transaction, email: &str, by: KnownBy, at: SystemTime) -> Result<bool> {
     let by_hand = by == KnownBy::Added;
@@ -489,7 +548,9 @@ fn know(tx: &Transaction, email: &str, by: KnownBy, at: SystemTime) -> Result<bo
     } else {
         may_be_known(email)
     };
-    if !allowed || is_own_address(tx, email)? || is_list(tx, email)? {
+    // Only writing to someone the user forgot brings them back.
+    let forgotten = by == KnownBy::Replied && is_forgotten(tx, email)?;
+    if !allowed || forgotten || is_own_address(tx, email)? || is_list(tx, email)? {
         return Ok(false);
     }
     let news = tx

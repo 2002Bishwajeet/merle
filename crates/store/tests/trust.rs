@@ -320,6 +320,36 @@ fn a_removed_sender_comes_back_only_by_hand() {
 }
 
 #[test]
+fn an_answer_makes_nobody_known_whom_the_user_forgot() {
+    for removed in [true, false] {
+        let mut fixture = open();
+        let sent = sent_mailbox(&mut fixture.store);
+        let store = &mut fixture.store;
+        store.add_messages(sent, &[to_bob(1, None)]).unwrap();
+        if removed {
+            store.remove_known_sender(BOB).unwrap();
+        }
+        store.forget_contact(BOB).unwrap();
+        let id = stored(store, fixture.inbox, answer(2, 1));
+        store
+            .save_authentication(id, &passed("example.com"), day(2))
+            .unwrap();
+        assert_eq!((known(store), store.suggest("bob", 5).unwrap()), (vec![], vec![]));
+
+        // Writing to him again does, unless he was removed.
+        store
+            .record_sent("3@example.com", &[address(BOB)], day(3))
+            .unwrap();
+        assert_eq!(
+            store.know_sender(BOB, KnownBy::Sent, day(3)).unwrap(),
+            !removed,
+            "{removed}"
+        );
+        assert!(store.know_sender(BOB, KnownBy::Added, day(4)).unwrap());
+    }
+}
+
+#[test]
 fn the_user_a_mailing_list_and_a_machine_are_never_known() {
     let mut fixture = open();
     let mut mail = message(1, "Hi");
@@ -368,12 +398,72 @@ fn no_server_is_trusted_until_the_user_says_so() {
 }
 
 #[test]
+fn stored_mail_is_looked_at_again_once_the_account_trusts_more() {
+    let mut fixture = open();
+    let nothing = Authentication::default();
+    let mail: Vec<_> = (1..=5).map(|uid| from_bob(&mut fixture, uid, &nothing)).collect();
+    from_bob(&mut fixture, 6, &passed("example.com"));
+    fixture
+        .store
+        .add_messages(fixture.inbox, &[message(7, "No body yet")])
+        .unwrap();
+    // As mail stored before any of this was kept.
+    database(&fixture)
+        .execute("DELETE FROM auth_results WHERE message_id = ?1", [mail[1].0])
+        .unwrap();
+    let store = &mut fixture.store;
+    let account = AccountId(1);
+    let trusting = |servers: &[&str], lookups| AccountTrust {
+        authserv_ids: servers.iter().map(|&id| id.to_owned()).collect(),
+        lookups,
+    };
+    let looked_at = |store: &mut Store| {
+        let mut batches = Vec::new();
+        loop {
+            let due = store.trust_due(account, 2).unwrap();
+            if due.is_empty() {
+                return batches;
+            }
+            assert_eq!(store.trust_due(account, 2).unwrap(), due, "due until looked at");
+            for &message in &due {
+                store.save_authentication(message, &nothing, day(9)).unwrap();
+            }
+            batches.push(due);
+        }
+    };
+    assert_eq!(looked_at(store), [] as [Vec<MessageId>; 0]);
+    let all = [vec![mail[4], mail[3]], vec![mail[2], mail[1]], vec![mail[0]]];
+    for more in [
+        trusting(&["mx.example.com"], false),
+        trusting(&["mx.example.com"], true),
+    ] {
+        store.set_account_trust(account, &more).unwrap();
+        assert_eq!(looked_at(store), all, "{more:?}");
+    }
+    store.set_account_trust(account, &trusting(&[], true)).unwrap();
+    assert_eq!(looked_at(store), [] as [Vec<MessageId>; 0], "it trusts less");
+
+    // A change halfway starts over.
+    store
+        .set_account_trust(account, &trusting(&["mx.example.net"], true))
+        .unwrap();
+    for message in store.trust_due(account, 2).unwrap() {
+        store.save_authentication(message, &nothing, day(9)).unwrap();
+    }
+    store
+        .set_account_trust(account, &trusting(&["mx.example.com"], true))
+        .unwrap();
+    assert_eq!(looked_at(store), all);
+}
+
+#[test]
 fn a_server_id_is_suggested_once_many_senders_and_the_own_domain_have_it() {
     let mut fixture = open();
     let store = &mut fixture.store;
     let mx = ["mx.example.com".to_owned()];
     let see = |store: &mut Store, domain: &str| store.saw_server_ids(AccountId(1), &mx, domain).unwrap();
-    for n in 0..12 {
+    // More than are kept for one server, before any mail from the user's own domain.
+    for n in 0..60 {
         see(store, &format!("sender{n}.example"));
         see(store, "sender0.example");
     }
