@@ -76,8 +76,15 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
     let mut changed = dav.versions()?;
     changed.retain(|(href, etag)| had.remove(href).flatten().as_ref() != Some(etag));
     let changed: Vec<String> = changed.into_iter().map(|(href, _)| href).collect();
-    for batch in changed.chunks(BATCH) {
-        store.keep_served(account, book, &dav.cards(batch)?)?;
+    let mut batches: Vec<&[String]> = changed.chunks(BATCH).collect();
+    while let Some(batch) = batches.pop() {
+        if let Some(cards) = dav.cards(batch)? {
+            store.keep_served(account, book, &cards)?;
+        } else if batch.len() > 1 {
+            let (some, others) = batch.split_at(batch.len() / 2);
+            batches.extend([some, others]);
+        }
+        // Else a card longer than any that can be kept, which mustn't hold up the rest.
     }
     let gone: Vec<String> = had.into_keys().collect();
     Ok(store.drop_served(account, book, &gone)?)
@@ -116,11 +123,10 @@ fn tell(
                 store.card_sent(waiting.id, &waiting.card)?;
             }
             if let Some(href) = store.card_href(waiting.id)? {
-                let card = dav.cards(std::slice::from_ref(&href))?;
-                if card.is_empty() {
-                    store.drop_served(account, book, &[href])?;
-                } else {
-                    store.keep_served(account, book, &card)?;
+                match dav.cards(std::slice::from_ref(&href))? {
+                    Some(card) if card.is_empty() => store.drop_served(account, book, &[href])?,
+                    Some(card) => store.keep_served(account, book, &card)?,
+                    None => {}
                 }
             }
         }

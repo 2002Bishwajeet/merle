@@ -5099,7 +5099,7 @@ pub(crate) mod tests {
             let (_directory, mail) = open(cx);
             let mut refused = false;
             let contacts =
-                fixture::HttpServer::answering(move |_| match std::mem::replace(&mut refused, true) {
+                fixture::HttpServer::answering(move |_, _| match std::mem::replace(&mut refused, true) {
                     false => (401, Vec::new()),
                     true => (207, CONTACTS.into()),
                 });

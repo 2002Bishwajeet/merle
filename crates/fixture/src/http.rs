@@ -20,11 +20,11 @@ impl HttpServer {
             .into_iter()
             .map(|(path, status, body)| (path, (status, body)))
             .collect();
-        Self::answering(move |path| routes.get(path).cloned().unwrap_or((404, Vec::new())))
+        Self::answering(move |path, _| routes.get(path).cloned().unwrap_or((404, Vec::new())))
     }
 
-    /// Answers the request for each path with the status and body that `answer` makes for it.
-    pub fn answering(mut answer: impl FnMut(&str) -> (u16, Vec<u8>) + Send + 'static) -> HttpServer {
+    /// Answers each request with the status and body that `answer` makes of its path and body.
+    pub fn answering(mut answer: impl FnMut(&str, &str) -> (u16, Vec<u8>) + Send + 'static) -> HttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free local port");
         let addr = listener.local_addr().expect("a bound listener has an address");
         let requested = Arc::new(Mutex::new(Vec::new()));
@@ -47,9 +47,10 @@ impl HttpServer {
                     header.clear();
                 }
                 // Closing with some of the request unread resets the connection, and may lose the answer.
-                drop(reader.take(length).read_to_end(&mut Vec::new()));
+                let mut sent = Vec::new();
+                drop(reader.take(length).read_to_end(&mut sent));
                 let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
-                let (status, body) = answer(&path);
+                let (status, body) = answer(&path, &String::from_utf8_lossy(&sent));
                 log.lock().expect("no test panics while holding it").push(path);
                 let head = format!(
                     "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nLocation: /redirected\r\nConnection: close\r\n\r\n",

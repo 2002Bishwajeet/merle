@@ -15,6 +15,8 @@ use super::xml::{self, Resource};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ANSWER: u64 = 32 << 20;
+/// Twice the longest card there can be here, and what a slow connection still gets within [`TIMEOUT`].
+const MAX_CARDS: u64 = 8 << 20;
 const MAX_REDIRECTS: usize = 5;
 
 const FIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -134,8 +136,8 @@ impl Dav {
         }
     }
 
-    /// Those of the cards at `hrefs` that the server still has.
-    pub(super) fn cards(&self, hrefs: &[String]) -> Result<Vec<ServedCard>, Error> {
+    /// Those of the cards at `hrefs` that the server still has, or `None` if they are too long for one answer.
+    pub(super) fn cards(&self, hrefs: &[String]) -> Result<Option<Vec<ServedCard>>, Error> {
         let mut body = String::from(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
@@ -146,7 +148,10 @@ impl Dav {
             body.push_str(&format!("<d:href>{}</d:href>", quick_xml::escape::escape(path)));
         }
         body.push_str("</c:addressbook-multiget>");
-        let (at, resources) = self.multistatus("REPORT", &self.server, "0", &body)?;
+        let answer = self.multistatus("REPORT", &self.server, "0", &body, MAX_CARDS)?;
+        let Some((at, resources)) = answer else {
+            return Ok(None);
+        };
         let mut cards = Vec::new();
         for resource in resources {
             if resource.missing {
@@ -161,7 +166,7 @@ impl Dav {
                 card,
             });
         }
-        Ok(cards)
+        Ok(Some(cards))
     }
 
     /// Where a new card called `name` goes.
@@ -213,17 +218,19 @@ impl Dav {
     }
 
     fn propfind(&self, url: &Url, depth: &str, body: &str) -> Result<(Url, Vec<Resource>), Error> {
-        self.multistatus("PROPFIND", url, depth, body)
+        self.multistatus("PROPFIND", url, depth, body, MAX_ANSWER)?
+            .ok_or(Error::Incomplete)
     }
 
-    /// The answer, and the URL it came from after redirects.
+    /// The answer, and the URL it came from after redirects, or `None` if it is over `limit` bytes.
     fn multistatus(
         &self,
         method: &str,
         url: &Url,
         depth: &str,
         body: &str,
-    ) -> Result<(Url, Vec<Resource>), Error> {
+        limit: u64,
+    ) -> Result<Option<(Url, Vec<Resource>)>, Error> {
         let mut url = url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let request = Request::builder()
@@ -234,8 +241,11 @@ impl Dav {
             let mut answer = self.run(request, body)?;
             match answer.status().as_u16() {
                 207 => {
-                    let text = answer.body_mut().with_config().limit(MAX_ANSWER).read_to_string();
-                    return Ok((url, xml::resources(&text.map_err(|_| Error::Incomplete)?)?));
+                    return match answer.body_mut().with_config().limit(limit).read_to_string() {
+                        Ok(text) => Ok(Some((url, xml::resources(&text)?))),
+                        Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
+                        Err(_) => Err(Error::Incomplete),
+                    };
                 }
                 301 | 302 | 307 | 308 => {
                     let to = answer.headers().get(header::LOCATION);

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use engine::{Account, BookContact, Identities, Identity, Protocol, SmtpServer, TlsMode};
 use fixture::HttpServer;
 use mail_store::Key;
@@ -180,8 +182,57 @@ fn an_incomplete_answer_removes_no_contact() {
 
     let server = HttpServer::start(vec![("/book/".to_owned(), 207, multistatus(&full))]);
     let dav = Dav::new(&format!("{}/book/", server.base()), "me", &password()).unwrap();
-    let cards = dav.cards(&[format!("{}/book/ada.vcf", server.base())]).unwrap();
+    let cards = dav
+        .cards(&[format!("{}/book/ada.vcf", server.base())])
+        .unwrap()
+        .unwrap();
     assert_eq!(mail_mime::vcard::read(&cards[0].card).unwrap().name, "Ada & Co");
+}
+
+#[test]
+fn cards_with_large_photos_all_arrive_and_hold_up_nothing() {
+    let card = |name: &str, photo: usize| {
+        let photo = "A".repeat(photo);
+        format!(
+            "BEGIN:VCARD\nVERSION:3.0\nUID:{name}\nFN:{name}\nPHOTO;ENCODING=b;TYPE=JPEG:{photo}\nEND:VCARD\n"
+        )
+    };
+    let mut names: Vec<String> = (10..34).map(|n| n.to_string()).collect();
+    let mut cards: BTreeMap<String, String> = names
+        .iter()
+        .map(|name| (format!("/book/{name}.vcf"), card(name, 3 << 19)))
+        .collect();
+    cards.insert("/book/15-too-long.vcf".to_owned(), card("Too long", 9 << 20));
+    let server = HttpServer::answering(move |path, body| {
+        if path != "/book/" {
+            cards.insert(path.to_owned(), body.to_owned());
+            return (201, Vec::new());
+        }
+        let etag = "<getetag>\"1\"</getetag>";
+        let answers: String = if body.contains("addressbook-multiget") {
+            let asked = cards
+                .iter()
+                .filter(|(path, _)| body.contains(&format!(">{path}<")));
+            asked
+                .map(|(path, card)| response(path, &format!("{etag}<C:address-data>{card}</C:address-data>")))
+                .collect()
+        } else {
+            let listed = cards.keys().map(|path| response(path, etag));
+            std::iter::once(response("/book/", BOOK)).chain(listed).collect()
+        };
+        (207, multistatus(&answers))
+    });
+    let (_dir, mut store) = store();
+    store
+        .set_contacts_server(ACCOUNT, Some(&format!("{}/book/", server.base())))
+        .unwrap();
+    store.add_to_book(&contact("Ada")).unwrap();
+
+    assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+    let kept: Vec<String> = store.book("").unwrap().into_iter().map(|row| row.name).collect();
+    names.push("Ada".to_owned());
+    assert_eq!(kept, names);
+    assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
 }
 
 #[test]
@@ -223,7 +274,7 @@ fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent(
         let (dir, mut store) = store();
         let database = dir.path().join("mail.db");
         let mut does = Some(does);
-        let server = HttpServer::answering(move |path| {
+        let server = HttpServer::answering(move |path, _| {
             if path == "/book/" {
                 return (207, multistatus(&response("/book/", BOOK)));
             }

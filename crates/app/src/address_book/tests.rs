@@ -317,7 +317,7 @@ async fn a_sync_stopped_while_it_runs_reports_no_failure(cx: &mut TestAppContext
 #[gpui_kit::test]
 async fn a_refused_password_is_not_sent_again_until_the_user_says_so(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
-    let server = HttpServer::answering(|_| (401, Vec::new()));
+    let server = HttpServer::answering(|_, _| (401, Vec::new()));
     let demo = open(cx, |_| ()).await;
     let account = demo.mail.update(cx, |mail, cx| {
         let account = mail.accounts()[0].account.clone();
