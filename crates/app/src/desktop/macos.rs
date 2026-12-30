@@ -32,8 +32,7 @@ const DEFAULT_SOUND: &str = "NSUserNotificationDefaultSoundName";
 /// notification is shown under this one.
 const NO_ID: u32 = 0;
 
-const ABOUT: &str =
-    "Open code. Sealed letters. Agents by invitation.\n© 2026 Merle contributors · AGPL-3.0-or-later";
+const COPYRIGHT: &str = "© 2026 Merle contributors · AGPL-3.0-or-later";
 
 static APPLICATION: Once = Once::new();
 
@@ -179,8 +178,8 @@ pub(super) fn print(title: String, pdf: Bytes, _: &Window, cx: &mut App) -> Task
 
 #[allow(unsafe_code)]
 fn show_print_panel(title: &str, pdf: &[u8]) -> Result<(), String> {
-    const NOT_READY: &str = "macOS can't print it. Save it as a PDF and print that";
-    let main_thread = MainThreadMarker::new().ok_or(NOT_READY)?;
+    let not_ready = || String::from(text!("print.macos_cant"));
+    let main_thread = MainThreadMarker::new().ok_or_else(not_ready)?;
     let info = NSPrintInfo::sharedPrintInfo().copy();
     info.setTopMargin(0.);
     info.setBottomMargin(0.);
@@ -188,7 +187,7 @@ fn show_print_panel(title: &str, pdf: &[u8]) -> Result<(), String> {
     info.setRightMargin(0.);
     // SAFETY: the data is a whole PDF that PDFKit copies.
     let document = unsafe { PDFDocument::initWithData(PDFDocument::alloc(), &NSData::with_bytes(pdf)) }
-        .ok_or(NOT_READY)?;
+        .ok_or_else(not_ready)?;
     // SAFETY: on the main thread, with a print info of its own.
     let operation = unsafe {
         document.printOperationForPrintInfo_scalingMode_autoRotate(
@@ -198,7 +197,7 @@ fn show_print_panel(title: &str, pdf: &[u8]) -> Result<(), String> {
             main_thread,
         )
     }
-    .ok_or(NOT_READY)?;
+    .ok_or_else(not_ready)?;
     operation.setJobTitle(Some(&NSString::from_str(title)));
     match NSApplication::sharedApplication(main_thread).mainWindow() {
         // SAFETY: without a delegate there is no selector to call and no context to keep alive.
@@ -218,14 +217,14 @@ fn show_print_panel(title: &str, pdf: &[u8]) -> Result<(), String> {
 }
 
 /// Shows the system's About panel, or brings it to the front: the icon, name and version, and
-/// [`ABOUT`]. Does nothing off the main thread.
+/// [`COPYRIGHT`] under the tagline. Does nothing off the main thread.
 #[allow(unsafe_code)]
 pub(crate) fn show_about_panel() {
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
     let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
-    let about = NSString::from_str(ABOUT);
+    let about = NSString::from_str(&format!("{}\n{COPYRIGHT}", text!("about.tagline")));
     // SAFETY: AppKit's own constants, set before the app runs.
     let (name_key, version_key, build_key) = unsafe {
         (

@@ -323,6 +323,24 @@ pub fn list_width_at(from_edge: Pixels, rem_size: Pixels) -> u32 {
     width.clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH)
 }
 
+/// How wide `text` draws in the size of [`TextRole::Label`] and [`TextRole::List`].
+pub(crate) fn label_width(text: SharedString, weight: FontWeight, window: &Window) -> Pixels {
+    let mut style = window.text_style();
+    style.font_weight = weight;
+    let run = style.to_run(text.len());
+    let size = TextRole::Label.size().to_pixels(window.rem_size());
+    let line = window.text_system().layout_line(text, size, &[run], None);
+    line.width.ceil()
+}
+
+/// How wide the widest of `labels` draws at the weight of [`TextRole::List`].
+pub(crate) fn widest_label<const N: usize>(labels: [SharedString; N], window: &Window) -> Pixels {
+    labels
+        .into_iter()
+        .map(|label| label_width(label, TextRole::List.weight(), window))
+        .fold(Pixels::ZERO, Pixels::max)
+}
+
 /// Below this window width, 1000 px, one pane shows at a time: the list,
 /// or the reader over it.
 pub fn one_pane_below() -> Rems {
@@ -354,6 +372,22 @@ pub fn traffic_lights() -> Point<Pixels> {
 /// The room the top bar leaves on its left for the macOS traffic lights.
 pub fn traffic_lights_inset() -> Rems {
     rems(80. / REM_SIZE)
+}
+
+/// The keyboard sheet's width, where the window has room for it.
+pub fn keyboard_sheet_width() -> Rems {
+    rems(860. / REM_SIZE)
+}
+
+/// What the keyboard sheet leaves clear between itself and the window's edges.
+pub fn keyboard_sheet_margin() -> Pixels {
+    px(32.)
+}
+
+/// How tall the keyboard sheet's columns and foot may be for the dialog around them to stay inside its margin:
+/// less the margins, the dialog's `padding`, twice, its title (1.25 rem), the gap under that (0.5 rem) and its border.
+pub fn keyboard_sheet_height(window: Pixels, padding: Pixels, rem: Pixels) -> Pixels {
+    window - keyboard_sheet_margin() * 2. - padding * 2. - rems(1.75).to_pixels(rem) - px(2.)
 }
 
 /// The most of a list of folders, or of messages left out, "Import mail" shows without scrolling.
@@ -421,6 +455,11 @@ pub fn toast_height() -> Pixels {
     px(44.)
 }
 
+/// The room above and below the text of a toast that is as high as what it holds.
+pub fn toast_padding() -> Rems {
+    rems(14. / REM_SIZE)
+}
+
 /// How far from the window's left edge a toast sits: under the list's rows, or centred under the
 /// one pane.
 pub fn toast_left(window: &Window) -> Pixels {
@@ -432,6 +471,15 @@ pub fn toast_left(window: &Window) -> Pixels {
     match width < one_pane_below().to_pixels(rem) {
         true => sidebar + (width - sidebar - toast_width()) / 2.,
         false => sidebar + list_gutter(),
+    }
+}
+
+/// How far from the window's bottom edge a toast sits: above the drafts `folded` under the list.
+pub fn toast_bottom(folded: bool, window: &Window) -> Pixels {
+    let edge = px(16.);
+    match folded {
+        true => compose_strip_height().to_pixels(window.rem_size()) + edge,
+        false => edge,
     }
 }
 
@@ -481,7 +529,7 @@ pub fn welcome_inset() -> (Rems, Rems) {
     (rems(96. / REM_SIZE), rems(112. / REM_SIZE))
 }
 
-/// The widest the welcome's text runs.
+/// The widest the welcome's note runs.
 pub fn welcome_text_width() -> Rems {
     rems(560. / REM_SIZE)
 }
@@ -783,6 +831,12 @@ pub fn reader_wrap_width() -> Rems {
     rems(140. / REM_SIZE)
 }
 
+/// The narrowest what the remote content bar says draws, before the buttons beside it wrap
+/// underneath.
+pub fn remote_text_min_width() -> Rems {
+    rems(72. / REM_SIZE)
+}
+
 /// The widest the reader's text runs, 640 px, to keep lines readable.
 pub fn reader_text_width() -> Rems {
     rems(640. / REM_SIZE)
@@ -845,16 +899,15 @@ pub fn remote_bar_height() -> Rems {
     rems(28. / REM_SIZE)
 }
 
-/// Below this window width, 1280 px, the reader toolbar's buttons drop
-/// their labels and keep their icons and tooltips.
-pub fn toolbar_labels_from() -> Rems {
-    rems(1280. / REM_SIZE)
-}
-
-/// Below this window width, 808 px, the reader toolbar in one pane keeps only its icons too:
-/// its labels no longer fit.
-pub fn one_pane_toolbar_labels_from() -> Rems {
-    rems(808. / REM_SIZE)
+/// The window width below which the reader toolbar's buttons drop their labels and keep their icons
+/// and tooltips, and the room their words have at that width: in another language than English, words
+/// that need more need as much more window. 1280 px, and 808 px in `one_pane`, where the button back to the list is one of them.
+pub fn toolbar_labels_from(one_pane: bool) -> (Rems, Rems) {
+    let (window, words) = match one_pane {
+        true => (808., 345.),
+        false => (1280., 288.),
+    };
+    (rems(window / REM_SIZE), rems(words / REM_SIZE))
 }
 
 /// The tallest each side of the open message its thread grows, three folded messages, before it
@@ -895,7 +948,7 @@ pub fn recipient_input_width() -> Rems {
     rems(140. / REM_SIZE)
 }
 
-/// The width of the To, Cc, Bcc and Subject labels in the compose pane.
+/// The narrowest the To, Cc, Bcc and Subject labels in the compose pane draw.
 pub fn compose_label_width() -> Rems {
     rems(56. / REM_SIZE)
 }
@@ -941,7 +994,22 @@ pub fn compose_strip_height() -> Rems {
     rems(44. / REM_SIZE)
 }
 
-/// How far a new message's panel rises as it fades in, and how long it takes.
+/// The height of a draft's tab in that strip.
+pub fn compose_tab_height() -> Rems {
+    rems(36. / REM_SIZE)
+}
+
+/// The widest a draft's name is on its tab before it is cut short.
+pub fn compose_tab_max_width() -> Rems {
+    rems(140. / REM_SIZE)
+}
+
+/// The most the strip of the drafts folded under the list takes.
+pub fn folded_drafts_width() -> Rems {
+    rems(376. / REM_SIZE)
+}
+
+/// How far a new message's panel rises as it fades in or sinks as it is folded, and how long it takes.
 pub fn compose_panel_rise() -> (Pixels, std::time::Duration) {
     (px(12.), std::time::Duration::from_millis(160))
 }
@@ -1020,7 +1088,7 @@ pub fn tab_editor_width() -> Rems {
     rems(720. / REM_SIZE)
 }
 
-/// The room for the name of a kind of rule before its field.
+/// The least room for the name of a kind of rule before its field.
 pub fn rule_label_width() -> Rems {
     rems(92. / REM_SIZE)
 }

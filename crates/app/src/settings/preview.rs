@@ -183,7 +183,13 @@ impl MailWindow {
             .bg(theme.muted)
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::Search).small())
-            .child(div().flex_1().min_w_0().truncate().child("Search mail"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(text!("search.placeholder")),
+            )
             .when(self.show_keys, |field| field.child(Kbd::label("/")))
     }
 
@@ -210,7 +216,11 @@ impl MailWindow {
                         div()
                             .text_role(TextRole::Chrome)
                             .text_color(theme.muted_foreground)
-                            .child(format!("{unread} unread, updated 08:52")),
+                            .child(text!(
+                                "list.count_updated",
+                                count = plural!("list.unread", unread),
+                                at = "08:52"
+                            )),
                     ),
             )
             .child(
@@ -345,18 +355,38 @@ fn reader(window: &Window, cx: &App) -> Div {
         .h(theme::header_height())
         .px(theme::toolbar_inset() * scale)
         .gap(space.xs)
-        .child(button("archive", IconName::Archive, "Archive", &Archive))
-        .child(button("delete", IconName::Trash, "Delete", &Delete))
-        .child(button("junk", IconName::OctagonAlert, "Junk", &Junk).icon_only(true))
+        .child(button(
+            "archive",
+            IconName::Archive,
+            text!("action.archive"),
+            &Archive,
+        ))
+        .child(button("delete", IconName::Trash, text!("action.delete"), &Delete))
+        .child(button("junk", IconName::OctagonAlert, text!("action.junk"), &Junk).icon_only(true))
         .child(toolbar_rule(space.xs))
-        .child(button("snooze", IconName::AlarmClock, "Snooze", &Snooze))
-        .child(button("move", IconName::FolderInput, "Move", &MoveTo))
+        .child(button(
+            "snooze",
+            IconName::AlarmClock,
+            text!("action.snooze"),
+            &Snooze,
+        ))
+        .child(button(
+            "move",
+            IconName::FolderInput,
+            text!("toolbar.move"),
+            &MoveTo,
+        ))
         .child(toolbar_rule(space.xs))
-        .child(button("read", IconName::Mail, "Mark unread", &ToggleRead));
+        .child(button(
+            "read",
+            IconName::Mail,
+            text!("toolbar.mark_unread"),
+            &ToggleRead,
+        ));
     let header = LETTERS[0].1.first().map(|letter| {
         ReaderHeader::new(letter.subject, letter.sender, letter.time)
             .address(letter.address)
-            .recipients("to me")
+            .recipients(text!("message.to", names = text!("message.me")))
             .trust(Trust {
                 encrypted: true,
                 signature: Signature::Verified(letter.sender.into()),

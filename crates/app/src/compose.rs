@@ -10,6 +10,7 @@ mod spelling;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -36,20 +37,22 @@ use gpui_kit::{
     div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
-use mail_service::compose::{
-    Check, Notes, before_sending, encrypt_offered, key_notes, lacking, protected_by_default,
-};
+use mail_service::compose::{Check, encrypt_offered, protected_by_default};
 pub use mail_service::compose::{answer, editable, local_draft};
+use mail_store::Store;
 
 use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
-use crate::compose_panel;
+use crate::compose_panel::{self, OpenDraft, StripEvent};
 use crate::format;
 use crate::mail::{Mail, MailEvent};
 use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
+use crate::reasons::said;
 use crate::recipients::{RecipientEvent, RecipientInput};
+use crate::settings;
 use crate::spelling::Spelling;
+use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 use spelling::{TextField, Typing};
 
@@ -60,8 +63,13 @@ actions!(
         Send,
         /// Asks when to send the draft, then schedules it, after the same questions as Send.
         SendLater,
-        /// Closes the compose pane, keeping the draft, or goes back to the panel from Large.
+        /// Folds the panel away, or closes the pane of an answer, keeping the draft. From Large it goes
+        /// back to the panel.
         Close,
+        /// Brings the next draft of the panel's strip to the front, or from the last one the first.
+        NextDraft,
+        /// Brings the draft before to the front, or from the first one the last.
+        PreviousDraft,
         AttachFiles,
         /// Deletes the draft, after asking.
         Discard,
@@ -84,9 +92,48 @@ actions!(
     ]
 );
 
+/// The questions to ask before sending `draft`, in order, or why it can't be sent.
+fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, String> {
+    mail_service::compose::before_sending(draft).map_err(said)
+}
+
+/// Which recipients' keys are missing, and why, as far as that is known, a sentence each.
+fn lacking(keys: &KeyStatus) -> Vec<SharedString> {
+    let lacking = mail_service::compose::lacking(keys);
+    lacking.iter().map(|lack| said(lack).into()).collect()
+}
+
+/// The lines over the bottom bar, each with whether it stops the draft being sent.
+struct Notes {
+    lines: Vec<(SharedString, bool)>,
+    /// The line the Sign button stands beside.
+    about_sign: Option<usize>,
+}
+
+/// The lines about encryption and signing.
+fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
+    let notes = mail_service::compose::key_notes(draft, keys);
+    let lines = notes.lines.iter();
+    Notes {
+        lines: lines.map(|(note, blocks)| (said(note).into(), *blocks)).collect(),
+        about_sign: notes.about_sign,
+    }
+}
+
 pub(crate) const KEY_CONTEXT: &str = "Compose";
 /// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
 pub(crate) const BODY_CONTEXT: &str = "ComposeBody";
+
+fn format_label(format: Format) -> SharedString {
+    match format {
+        Format::Bold => text!("format.bold"),
+        Format::Italic => text!("format.italic"),
+        Format::Link => text!("format.link"),
+        Format::Bullets => text!("format.bullets"),
+        Format::Numbers => text!("format.numbers"),
+    }
+}
+
 /// An image larger than this is attached rather than shown in the text, since the draft keeps a
 /// shown one in memory and in the store.
 const INLINE_MAX: u64 = 5_000_000;
@@ -127,7 +174,7 @@ fn inline_image(name: String, content_type: &str, bytes: Vec<u8>) -> Option<Inli
     })
 }
 
-/// The compose pane closed: the draft was sent, kept or discarded.
+/// The user closed the draft, or discarded it; one sent has only [`Sent`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
@@ -140,7 +187,7 @@ pub struct Discarded;
 pub struct OpenKeySettings;
 
 /// The draft was handed over to be sent once `window` is over, or at `scheduled`; until then it
-/// can be taken back.
+/// can be taken back. The pane is over with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub draft: u64,
@@ -150,21 +197,76 @@ pub struct Sent {
 
 /// The line under `files` attachments and the `images` in the text, of `total` bytes, and
 /// whether it warns that they are too large for many servers.
-fn attachments_note(files: usize, images: bool, total: u64) -> (String, bool) {
-    let files = match (files, images) {
-        (0, _) => "Images".to_owned(),
-        (files, false) => format::count(files, "file"),
-        (files, true) => format!("{} and images", format::count(files, "file")),
+fn attachments_note(files: usize, images: bool, total: u64) -> (SharedString, bool) {
+    let size = format::format_size(total);
+    if total <= LARGE_ATTACHMENTS {
+        let attached = match (files, images) {
+            (0, _) => text!("compose.attached.images", size = size),
+            (files, false) => plural!("compose.attached.files", files, size = size),
+            (files, true) => plural!("compose.attached.files_images", files, size = size),
+        };
+        return (attached, false);
+    }
+    let attached = match (files, images) {
+        (0, _) => text!("compose.attached.images_total", size = size),
+        (files, false) => plural!("compose.attached.files_total", files, size = size),
+        (files, true) => plural!("compose.attached.files_images_total", files, size = size),
     };
-    if total > LARGE_ATTACHMENTS {
-        let note = format!(
-            "{files}, {} in total. Many mail servers refuse messages over {}.",
-            format::format_size(total),
-            format::format_size(LARGE_ATTACHMENTS)
-        );
-        (note, true)
-    } else {
-        (format!("{files}, {}", format::format_size(total)), false)
+    let refused = text!(
+        "compose.attached.refused",
+        size = format::format_size(LARGE_ATTACHMENTS)
+    );
+    (paragraph(&[attached, refused]).into(), true)
+}
+
+/// Files for a draft, as the user brought them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NewFiles {
+    /// Picked with Attach.
+    Attached(Vec<PathBuf>),
+    /// Images dropped or pasted into the text.
+    InText(Vec<PathBuf>),
+}
+
+/// The order in which one draft is written to the store: a write off the UI thread that comes after a later
+/// one, or after the draft was sent or discarded, is given up.
+#[derive(Default)]
+struct Writes {
+    asked: u64,
+    /// Up to here they are given up, and what became of them no longer counts.
+    given_up: u64,
+    /// The latest that had its turn, held while one is made.
+    done: Arc<Mutex<u64>>,
+}
+
+impl Writes {
+    /// The turn of the next write, and the write, for off the UI thread: whether it still had its turn.
+    fn later(
+        &mut self,
+        draft: LocalDraft,
+    ) -> (
+        u64,
+        impl FnOnce(&mut Store) -> mail_store::Result<bool> + std::marker::Send + 'static,
+    ) {
+        self.asked += 1;
+        let (turn, done) = (self.asked, self.done.clone());
+        let write = move |store: &mut Store| {
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            if *done > turn {
+                return Ok(false);
+            }
+            store.put_draft(&draft)?;
+            *done = turn;
+            Ok(true)
+        };
+        (turn, write)
+    }
+
+    /// Gives up the writes asked for so far, once the one being made is over.
+    fn give_up(&mut self) {
+        self.asked += 1;
+        self.given_up = self.asked;
+        *self.done.lock().unwrap_or_else(PoisonError::into_inner) = self.asked;
     }
 }
 
@@ -198,6 +300,11 @@ pub struct Compose {
     quote_shown: bool,
     /// Changed since it was last kept in the store.
     unkept: bool,
+    /// How often it changed, for a write to tell whether it did since.
+    changes: u64,
+    writes: Writes,
+    /// The store has it, or had it.
+    kept: bool,
     /// Kept in the store since it was last saved to the server: the autosaves since then.
     unsaved_on_server: Option<u32>,
     /// The autosaves in a row that couldn't keep it; the second is reported.
@@ -217,9 +324,11 @@ pub struct Compose {
     /// whose keys were asked for. Only an address being added is looked up.
     looked_up: HashSet<String>,
     /// The panel stands large in the middle of the window.
-    large: Option<InPanel>,
-    /// The panel was opened with the pointer, so it rises into place.
-    rises: bool,
+    large: bool,
+    /// Where the text stood before that, unless the draft was brought to the front in Large.
+    in_panel: Option<InPanel>,
+    /// The drafts in the panel's strip, this one among them.
+    tabs: Vec<OpenDraft>,
     /// What had the focus here last, for it to come back to.
     left_at: Option<FocusHandle>,
     focus_handle: FocusHandle,
@@ -231,6 +340,7 @@ impl EventEmitter<Closed> for Compose {}
 impl EventEmitter<Discarded> for Compose {}
 impl EventEmitter<Sent> for Compose {}
 impl EventEmitter<OpenKeySettings> for Compose {}
+impl EventEmitter<StripEvent> for Compose {}
 
 impl Focusable for Compose {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -261,16 +371,23 @@ impl Compose {
         let cc = recipients("compose-cc", &draft.cc, window, cx);
         let bcc = recipients("compose-bcc", &draft.bcc, window, cx);
         let subject = cx.new(|cx| {
-            let mut subject = InputState::new(window, cx).placeholder("Subject");
+            let mut subject = InputState::new(window, cx).placeholder(text!("mail.subject"));
             subject.set_value(draft.subject.clone(), window, cx);
             subject
         });
         let body = cx.new(|cx| {
-            let mut body = TextareaState::new(window, cx).placeholder("Write your message");
+            let mut body = TextareaState::new(window, cx).placeholder(text!("compose.message"));
             body.set_value(draft.text.clone(), window, cx);
             body
         });
-        let mut subscriptions = Vec::new();
+        let mut subscriptions = vec![settings::on_change(window, cx, |this: &mut Self, window, cx| {
+            this.subject.update(cx, |subject, cx| {
+                subject.set_placeholder(text!("mail.subject"), window, cx);
+            });
+            this.body.update(cx, |body, cx| {
+                body.set_placeholder(text!("compose.message"), window, cx);
+            });
+        })];
         for field in [&to, &cc, &bcc] {
             subscriptions.push(
                 cx.subscribe_in(
@@ -321,14 +438,24 @@ impl Compose {
             this.caret_moved(window, cx);
         }));
         subscriptions.push(cx.observe_global::<gpui_kit::component::Theme>(Self::underline_misspelt));
+        subscriptions.push(cx.subscribe_in(
+            &mail,
+            window,
+            |this, _, event: &MailEvent, window, cx| match event {
+                MailEvent::KeysLookedUp => this.refresh_keys(cx),
+                MailEvent::FilesWaiting(draft) if *draft == this.draft.id => this.take_files(window, cx),
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.on_release(|this, cx| this.flush(cx).detach()));
         subscriptions.push(cx.on_app_quit(|this, cx| this.flush(cx)));
         let autosave = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(AUTOSAVE).await;
-                if this.update(cx, Compose::autosave).is_err() {
+                let Ok(saving) = this.update(cx, Compose::autosave) else {
                     break;
-                }
+                };
+                saving.await;
             }
         });
         let answering =
@@ -356,6 +483,9 @@ impl Compose {
             formatting: false,
             quote_shown: true,
             unkept: false,
+            changes: 0,
+            writes: Writes::default(),
+            kept,
             unsaved_on_server: None,
             failed_keeps: 0,
             saved: None,
@@ -365,8 +495,9 @@ impl Compose {
             keys: KeyStatus::default(),
             protection_chosen,
             looked_up,
-            large: None,
-            rises: !window.last_input_was_keyboard(),
+            large: false,
+            in_panel: None,
+            tabs: Vec::new(),
             left_at: None,
             focus_handle: cx.focus_handle(),
             _autosave: autosave,
@@ -382,6 +513,7 @@ impl Compose {
         } else {
             compose.to.update(cx, |to, cx| to.focus(window, cx));
         }
+        compose.take_files(window, cx);
         compose
     }
 
@@ -464,6 +596,7 @@ impl Compose {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.unkept = true;
+        self.changes += 1;
         self.check_spelling(cx);
         self.underline_misspelt(cx);
         cx.notify();
@@ -492,7 +625,8 @@ impl Compose {
     }
 
     /// Looks up online the keys of the recipients added without one, typed in full rather than
-    /// still being typed, then checks the keys again.
+    /// still being typed, then has the keys checked again: by the editor the draft has by then, as
+    /// this one may be gone.
     fn find_keys(&mut self, cx: &mut Context<Self>) {
         let added: Vec<String> = [&self.to, &self.cc, &self.bcc]
             .into_iter()
@@ -505,9 +639,10 @@ impl Compose {
         }
         self.looked_up.extend(added.iter().cloned());
         let finding = self.mail.update(cx, |mail, cx| mail.find_keys(added, cx));
-        cx.spawn(async move |this, cx| {
+        let mail = self.mail.downgrade();
+        cx.spawn(async move |_, cx| {
             if finding.await {
-                this.update(cx, Self::refresh_keys).ok();
+                mail.update(cx, |_, cx| cx.emit(MailEvent::KeysLookedUp)).ok();
             }
         })
         .detach();
@@ -581,20 +716,36 @@ impl Compose {
     }
 
     pub(crate) fn is_large(&self) -> bool {
-        self.large.is_some()
+        self.large
     }
 
-    pub(crate) fn rises(&self) -> bool {
-        self.rises
+    /// The drafts in the panel's strip, as of its last render.
+    pub(crate) fn tabs(&self) -> &[OpenDraft] {
+        &self.tabs
+    }
+
+    pub(crate) fn show_tabs(&mut self, tabs: Vec<OpenDraft>) {
+        self.tabs = tabs;
     }
 
     /// What the panel calls the message: its subject, once it has one.
     pub(crate) fn name(&self, cx: &App) -> SharedString {
         let subject = self.subject.read(cx).value();
         if subject.trim().is_empty() {
-            self.title().into()
+            self.title()
         } else {
             subject
+        }
+    }
+
+    /// The message as the panel's strip knows it.
+    pub(crate) fn as_open(&self, cx: &App) -> OpenDraft {
+        OpenDraft {
+            id: self.draft.id,
+            account: self.draft.account,
+            name: self.name(cx),
+            blank: self.is_blank(),
+            protection_chosen: self.protection_chosen,
         }
     }
 
@@ -612,45 +763,87 @@ impl Compose {
         }
     }
 
+    /// Goes on with a draft brought back to the front as it `was`, `large` if the one it takes the
+    /// place of was: its recipients decide on Encrypt and Sign unless the user had, and the caret is at
+    /// the end of its text.
+    pub(crate) fn resume(
+        &mut self,
+        was: &OpenDraft,
+        large: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.large = large;
+        self.protection_chosen = was.protection_chosen;
+        self.refresh_keys(cx);
+        if self.is_blank() {
+            return;
+        }
+        self.body.update(cx, |body, cx| {
+            let end = body.value().len();
+            body.set_selected_range(end..end, cx);
+            body.focus(window, cx);
+        });
+    }
+
     /// Takes the panel to Large, or back. The text wraps at another width in Large, so what was in
     /// view is put back there, unless the caret has moved: then the text keeps that in view.
     pub(crate) fn toggle_large(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.large = !self.large;
         let body = self.body.read(cx);
         let selected = body.selected_range();
-        match self.large.take() {
-            Some(before) if before.selected == selected => self
-                .body
-                .update(cx, |body, cx| body.set_scroll_offset(before.scroll, cx)),
-            Some(_) => {}
-            None => {
-                self.large = Some(InPanel {
-                    scroll: body.scroll_offset(),
-                    selected,
-                });
-                if !self.focus_handle.contains_focused(window, cx) {
-                    self.focus_where_left(window, cx);
-                }
+        if self.large {
+            self.in_panel = Some(InPanel {
+                scroll: body.scroll_offset(),
+                selected,
+            });
+            if !self.focus_handle.contains_focused(window, cx) {
+                self.focus_where_left(window, cx);
             }
+        } else if let Some(before) = self.in_panel.take()
+            && before.selected == selected
+        {
+            self.body
+                .update(cx, |body, cx| body.set_scroll_offset(before.scroll, cx));
         }
         cx.notify();
     }
 
-    /// Esc: back to the panel from Large, else closed with the draft kept.
+    /// Esc: back to the panel from Large, else folded away, or closed with the draft of an answer kept.
     fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_large() {
             self.toggle_large(window, cx);
+        } else if self.floats() {
+            cx.emit(StripEvent::Fold);
         } else {
             self.ask_close(window, cx);
         }
     }
 
-    /// A new message nobody has written in: nothing of it is kept.
-    pub fn is_untouched_new(&self, account: AccountId, cx: &App) -> bool {
-        let store = self.mail.read(cx).store();
-        self.draft.account == account
-            && self.draft.answers.is_none()
-            && !self.unkept
-            && matches!(store.draft_state(self.draft.id), Ok(None))
+    fn step_draft(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.floats() {
+            cx.emit(StripEvent::Step { forward });
+        }
+    }
+
+    /// Nobody has written in it, so nothing of it is kept.
+    pub(crate) fn is_blank(&self) -> bool {
+        !self.kept && !self.unkept
+    }
+
+    /// The store has it as it stands.
+    pub(crate) fn is_kept(&self) -> bool {
+        self.kept && !self.unkept
+    }
+
+    /// There is typing in it that the store doesn't have.
+    pub(crate) fn is_unkept(&self) -> bool {
+        self.unkept
+    }
+
+    /// A new message of `account` nobody has written in.
+    pub fn is_untouched_new(&self, account: AccountId) -> bool {
+        self.draft.account == account && self.floats() && self.is_blank()
     }
 
     /// Shows the quoted message under the text, or leaves it to the original in view above.
@@ -707,38 +900,82 @@ impl Compose {
         self.changed(cx);
     }
 
-    fn autosave(&mut self, cx: &mut Context<Self>) {
+    /// The task is done once the draft is kept, or couldn't be.
+    fn autosave(&mut self, cx: &mut Context<Self>) -> Task<()> {
         if self.unkept {
-            if let Err(problem) = self.keep(cx)
-                && self.failed_keeps == 2
-            {
-                self.report(&problem, cx);
-            }
-            cx.notify();
-        } else if let Some(quiet) = self.unsaved_on_server.as_mut() {
+            let keeping = self.keep(cx);
+            return cx.spawn(async move |this, cx| {
+                if let Err(problem) = keeping.await {
+                    this.update(cx, |this, cx| {
+                        if this.failed_keeps == 2 {
+                            this.report(&problem, cx);
+                        }
+                    })
+                    .ok();
+                }
+            });
+        }
+        if let Some(quiet) = self.unsaved_on_server.as_mut() {
             *quiet += 1;
             if *quiet >= PAUSE {
                 self.save_to_server(cx).detach();
             }
         }
+        Task::ready(())
     }
 
-    fn keep(&mut self, cx: &mut App) -> Result<(), String> {
+    /// Keeps the draft in the store as it stands now, off the UI thread. What is typed meanwhile is still
+    /// to be kept.
+    pub(crate) fn keep(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
+        let changes = self.changes;
+        let (turn, write) = self.writes.later(self.draft(cx));
+        let writing = self.mail.read(cx).on_own_store(cx, write);
+        cx.spawn(async move |this, cx| {
+            let written = writing.await;
+            this.update(cx, |this, cx| {
+                if turn <= this.writes.given_up {
+                    return Ok(());
+                }
+                cx.notify();
+                match written {
+                    Ok(true) => this.kept_as_of(changes),
+                    Ok(false) => {}
+                    Err(problem) => {
+                        this.failed_keeps += 1;
+                        return Err(problem);
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_or(Ok(()))
+        })
+    }
+
+    /// [`Self::keep`] at once, for when the editor goes and nothing can wait for it.
+    fn keep_now(&mut self, cx: &mut App) -> Result<(), String> {
+        self.writes.give_up();
         let draft = self.draft(cx);
         if let Err(problem) = self.mail.update(cx, |mail, _| mail.keep_draft(&draft)) {
             self.failed_keeps += 1;
             return Err(problem);
         }
-        self.saved = Some(format::time(SystemTime::now(), &TimeZone::system()));
-        self.unkept = false;
-        self.unsaved_on_server = Some(0);
-        self.failed_keeps = 0;
+        self.kept_as_of(self.changes);
         Ok(())
     }
 
+    /// The store has the draft as it was after `changes` changes.
+    fn kept_as_of(&mut self, changes: u64) {
+        self.saved = Some(format::time(SystemTime::now(), &TimeZone::system()));
+        self.unkept &= self.changes != changes;
+        self.kept = true;
+        self.unsaved_on_server = Some(0);
+        self.failed_keeps = 0;
+    }
+
     fn report(&self, problem: &str, cx: &mut App) {
-        let problem = format!("The draft wasn't saved: {problem}");
-        self.mail.update(cx, |_, cx| cx.emit(MailEvent::Problem(problem)));
+        let problem = text!("compose.not_saved", problem = problem);
+        self.mail
+            .update(cx, |_, cx| cx.emit(MailEvent::Problem(problem.into())));
     }
 
     fn save_to_server(&mut self, cx: &mut App) -> Task<()> {
@@ -752,7 +989,7 @@ impl Compose {
     /// task is done once the save is queued. Whatever doesn't get queued, the next start saves.
     fn flush(&mut self, cx: &mut App) -> Task<()> {
         if self.unkept
-            && let Err(problem) = self.keep(cx)
+            && let Err(problem) = self.keep_now(cx)
         {
             self.report(&problem, cx);
         }
@@ -763,51 +1000,61 @@ impl Compose {
         }
     }
 
-    /// Keeps the draft, here and on the server, and closes the pane.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
+    /// Keeps the draft, here and on the server, for its editor to go.
+    pub(crate) fn put_away(&mut self, cx: &mut Context<Self>) {
         self.flush(cx).detach();
+    }
+
+    /// [`Self::put_away`], and closes the pane.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.put_away(cx);
         cx.emit(Closed);
     }
 
-    /// [`Self::close`] as the user asks for it: a draft that can't be saved is closed only once
-    /// they say so.
+    /// [`Self::close`] as the user asks for it, once the draft is kept off the UI thread: one that can't be
+    /// saved is closed only once they say so.
     pub(crate) fn ask_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.kept_or_asks(window, cx) {
+        if !self.unkept {
             self.close(cx);
+            return;
         }
+        let keeping = self.keep(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let kept = keeping.await;
+            this.update_in(cx, |this, window, cx| match kept {
+                Ok(()) => this.ask_close(window, cx),
+                Err(_) => this.ask_unsaved(window, cx),
+            })
+            .ok();
+        })
+        .detach();
     }
 
-    /// Whether the draft is kept, or can be now. One that can't be saved asks whether to close
-    /// without it.
-    pub(crate) fn kept_or_asks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.unkept || self.keep(cx).is_ok() {
-            return true;
-        }
-        cx.notify();
+    /// Asks whether to close the draft, which can't be saved, without it.
+    pub(crate) fn ask_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title("Close without saving?")
-                .description("The draft couldn't be saved, so what you wrote may be lost.")
-                .ok_text("Close anyway")
+                .title(text!("compose.ask.unsaved"))
+                .description(text!("compose.ask.unsaved_note"))
+                .ok_text(text!("compose.ask.close_anyway"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
+                .cancel_text(text!("compose.ask.keep_editing"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, Self::close).ok();
                     true
                 })
         });
-        false
     }
 
     /// Asks when to send the draft, then sends it then.
     fn send_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         crate::later::pick(
-            "Send at\u{2026}",
-            "Schedule",
+            text!("compose.send_at"),
+            text!("compose.schedule"),
             move |at, window, cx| {
                 this.update(cx, |this, cx| this.send(&[], Some(at), window, cx))
                     .ok();
@@ -852,6 +1099,7 @@ impl Compose {
             return;
         }
         let id = draft.id;
+        self.writes.give_up();
         let handed_over = self.mail.update(cx, |mail, cx| match at {
             Some(at) => mail.schedule(draft, at, cx).map(|()| Duration::ZERO),
             None => mail.send(draft, cx),
@@ -865,9 +1113,8 @@ impl Compose {
                     window,
                     scheduled: at,
                 });
-                cx.emit(Closed);
             }
-            Err(error) => window.push_notification(format!("The message wasn't sent: {error}"), cx),
+            Err(error) => window.push_notification(text!("compose.not_sent", error = error), cx),
         }
     }
 
@@ -881,14 +1128,14 @@ impl Compose {
     ) {
         let (title, description, send) = match check {
             Check::NoSubject => (
-                "Send without a subject?",
-                "Recipients see \u{201c}(no subject)\u{201d} in their mail list.",
-                "Send",
+                text!("compose.ask.no_subject"),
+                text!("compose.ask.no_subject_note"),
+                text!("compose.send"),
             ),
             Check::ForgottenAttachment => (
-                "Send without an attachment?",
-                "The message mentions an attachment, but no file is attached.",
-                "Send anyway",
+                text!("compose.ask.no_attachment"),
+                text!("compose.ask.no_attachment_note"),
+                text!("compose.ask.send_anyway"),
             ),
         };
         let this = cx.weak_entity();
@@ -896,10 +1143,10 @@ impl Compose {
             let this = this.clone();
             let confirmed = confirmed.clone();
             alert
-                .title(title)
-                .description(description)
-                .ok_text(send)
-                .cancel_text("Keep editing")
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text(send.clone())
+                .cancel_text(text!("compose.ask.keep_editing"))
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
                     let (this, confirmed) = (this.clone(), confirmed.clone());
@@ -917,17 +1164,18 @@ impl Compose {
         window.open_alert_dialog(cx, move |alert, _, _| {
             let this = this.clone();
             alert
-                .title("Discard this draft?")
-                .description("It is deleted here and from the server's Drafts.")
-                .ok_text("Discard")
+                .title(text!("compose.ask.discard"))
+                .description(text!("compose.ask.discard_note"))
+                .ok_text(text!("compose.ask.discard_button"))
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Keep editing")
+                .cancel_text(text!("compose.ask.keep_editing"))
                 .show_cancel(true)
                 .on_ok(move |_, _, cx| {
                     this.update(cx, |this, cx| {
                         let (account, id) = (this.draft.account, this.draft.id);
                         this.unkept = false;
                         this.unsaved_on_server = None;
+                        this.writes.give_up();
                         this.mail
                             .update(cx, |mail, cx| mail.discard_draft(account, id, cx));
                         cx.emit(Discarded);
@@ -939,20 +1187,36 @@ impl Compose {
         });
     }
 
-    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Attach".into()),
+            prompt: Some(text!("compose.attach_button")),
         });
-        cx.spawn_in(window, async move |this, cx| {
+        let (mail, draft) = (self.mail.downgrade(), self.draft.id);
+        cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                this.update_in(cx, |this, window, cx| this.attach(paths, window, cx))
-                    .ok();
+                mail.update(cx, |mail, cx| {
+                    mail.bring_files(draft, NewFiles::Attached(paths), cx);
+                })
+                .ok();
             }
         })
         .detach();
+    }
+
+    /// Takes the files that wait for the draft.
+    fn take_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waiting = self
+            .mail
+            .update(cx, |mail, _| mail.files_waiting.remove(&self.draft.id));
+        for files in waiting.unwrap_or_default() {
+            match files {
+                NewFiles::Attached(paths) => self.attach(paths, window, cx),
+                NewFiles::InText(paths) => self.drop_into_text(paths, window, cx),
+            }
+        }
     }
 
     fn attach(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -968,9 +1232,10 @@ impl Compose {
                     size: metadata.len(),
                     kept: None,
                 }),
-                Ok(_) => window
-                    .push_notification(format!("{name} is a folder. Attach the files in it instead."), cx),
-                Err(error) => window.push_notification(format!("{name} can't be attached: {error}"), cx),
+                Ok(_) => window.push_notification(text!("attachment.is_folder", name = name), cx),
+                Err(error) => {
+                    window.push_notification(text!("attachment.cant_attach", name = name, error = error), cx);
+                }
             }
         }
         self.changed(cx);
@@ -1024,10 +1289,7 @@ impl Compose {
                 ClipboardEntry::Image(image) if !fits_inline(image.bytes.len()) => {
                     refused = true;
                     window.push_notification(
-                        format!(
-                            "The pasted image is over {}. Save it to a file and attach that instead.",
-                            format::format_size(INLINE_MAX)
-                        ),
+                        text!("compose.pasted_too_large", size = format::format_size(INLINE_MAX)),
                         cx,
                     );
                 }
@@ -1061,9 +1323,10 @@ impl Compose {
         for path in &large {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             window.push_notification(
-                format!(
-                    "{name} is over {}, so it is attached rather than shown in the text.",
-                    format::format_size(INLINE_MAX)
+                text!(
+                    "compose.image_too_large",
+                    name = name,
+                    size = format::format_size(INLINE_MAX)
                 ),
                 cx,
             );
@@ -1075,6 +1338,8 @@ impl Compose {
         if images.is_empty() {
             return;
         }
+        let (mail, draft) = (self.mail.downgrade(), self.draft.id);
+        let paths = images.clone();
         let reading = cx.background_spawn(async move {
             images
                 .into_iter()
@@ -1086,13 +1351,13 @@ impl Compose {
                         .into_owned();
                     std::fs::read(&path)
                         .map(|bytes| inline_image(name.clone(), mail_mime::content_type(&name), bytes))
-                        .map_err(|error| format!("{name} can't be added: {error}"))
+                        .map_err(|error| text!("attachment.cant_add", name = name, error = error))
                 })
                 .collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let read = reading.await;
-            this.update_in(cx, |this, window, cx| {
+            let shown = this.update_in(cx, |this, window, cx| {
                 let mut images = Vec::new();
                 for image in read {
                     match image {
@@ -1101,8 +1366,13 @@ impl Compose {
                     }
                 }
                 this.show_images(images, window, cx);
-            })
-            .ok();
+            });
+            if shown.is_err() {
+                mail.update(cx, |mail, cx| {
+                    mail.bring_files(draft, NewFiles::InText(paths), cx);
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -1121,19 +1391,19 @@ impl Compose {
         self.changed(cx);
     }
 
-    fn title(&self) -> &'static str {
+    fn title(&self) -> SharedString {
         match self.draft.answers {
-            None => "New message",
-            Some((_, Answer::Reply)) => "Reply",
-            Some((_, Answer::ReplyAll)) => "Reply all",
-            Some((_, Answer::Forward)) => "Forward",
+            None => text!("compose.title.new"),
+            Some((_, Answer::Reply)) => text!("compose.title.reply"),
+            Some((_, Answer::ReplyAll)) => text!("compose.title.reply_all"),
+            Some((_, Answer::Forward)) => text!("compose.title.forward"),
         }
     }
 
     /// The panel's strip, or the pane's title with Close alone at its right.
-    fn render_title(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_title(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.floats() {
-            return compose_panel::strip(self.name(cx), self.is_large(), cx).into_any_element();
+            return compose_panel::strip(self, window, cx).into_any_element();
         }
         let space = cx.theme().spacing_tokens();
         h_flex()
@@ -1146,48 +1416,44 @@ impl Compose {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Close))
-                    .accessibility_label("Close and keep the draft")
-                    .hint(Hint::new("Close and keep the draft").key(&Close, KEY_CONTEXT), cx)
+                    .accessibility_label(text!("compose.close"))
+                    .hint(Hint::new(text!("compose.close")).key(&Close, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.ask_close(window, cx))),
             )
             .into_any_element()
     }
 
     /// What the lock's tooltip says: what being encrypted means, or why it isn't.
-    fn encrypt_tooltip(&self) -> String {
-        let said = self.encryption_said();
-        if self.keys.own && !self.draft.encrypt && !self.draft.sign {
-            format!("{}. Right-click to sign.", said.trim_end_matches('.'))
-        } else {
-            said
-        }
-    }
-
-    fn encryption_said(&self) -> String {
+    fn encrypt_tooltip(&self) -> SharedString {
         let encrypt = self.draft.encrypt;
         if !encrypt && !encrypt_offered(&self.keys) && !self.keys.own {
-            "Not encrypted: generate a key in Settings to encrypt and sign".into()
-        } else if !self.keys.missing.is_empty() {
-            let state = if encrypt {
-                "Can't be encrypted yet."
-            } else {
-                "Not encrypted."
-            };
-            format!("{state} {}", lacking(&self.keys))
-        } else if encrypt {
-            "Encrypted: only the recipients can read it".into()
-        } else {
-            "Not encrypted".into()
+            return text!("compose.encrypt.needs_key");
         }
+        let offers_sign = self.keys.own && !encrypt && !self.draft.sign;
+        let state = match (self.keys.missing.is_empty(), encrypt) {
+            (true, true) => return text!("compose.encrypt.on"),
+            (true, false) if !offers_sign => return text!("compose.encrypt.off"),
+            (_, false) => text!("compose.encrypt.off_because"),
+            (false, true) => text!("compose.encrypt.cant_yet"),
+        };
+        let sentences: Vec<_> = [state]
+            .into_iter()
+            .chain(lacking(&self.keys))
+            .chain(offers_sign.then(|| text!("compose.encrypt.right_click")))
+            .collect();
+        paragraph(&sentences).into()
     }
 
     /// When the draft was saved, or that it couldn't be.
     fn render_saved(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
         let (words, colour) = if self.failed_keeps > 0 {
-            ("Not saved".to_owned(), theme.danger)
+            (text!("compose.unsaved"), theme.danger)
         } else {
-            (format!("Saved {}", self.saved.as_ref()?), theme.muted_foreground)
+            (
+                text!("compose.saved", when = self.saved.as_ref()?),
+                theme.muted_foreground,
+            )
         };
         Some(
             div()
@@ -1216,7 +1482,7 @@ impl Compose {
             let (signed, offered) = (compose.draft.sign, compose.keys.own || compose.draft.sign);
             let this = this.clone();
             menu.item(
-                PopupMenuItem::new("Sign this message")
+                PopupMenuItem::new(text!("compose.sign.this"))
                     .checked(signed)
                     .disabled(!offered)
                     .on_click(move |_, _, cx| {
@@ -1232,9 +1498,13 @@ impl Compose {
         let theme = cx.theme();
         let space = theme.spacing_tokens();
         let (word, lock, colour) = if self.draft.encrypt {
-            ("Encrypted", IconName::Lock, theme.success)
+            (text!("compose.encrypted"), IconName::Lock, theme.success)
         } else {
-            ("Not encrypted", IconName::LockOpen, theme.muted_foreground)
+            (
+                text!("compose.encrypt.off"),
+                IconName::LockOpen,
+                theme.muted_foreground,
+            )
         };
         h_flex()
             .id("compose-bar")
@@ -1249,16 +1519,24 @@ impl Compose {
                         Button::new("compose-send")
                             .primary()
                             .icon(Icon::new(IconName::Send))
-                            .label("Send")
-                            .hint(Hint::new("Send").key(&Send, KEY_CONTEXT).beside_label(true), cx)
+                            .label(text!("compose.send"))
+                            .hint(
+                                Hint::new(text!("compose.send"))
+                                    .key(&Send, KEY_CONTEXT)
+                                    .beside_label(true),
+                                cx,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.send(&[], None, window, cx))),
                     )
                     .child(
                         Button::new("compose-send-later")
                             .primary()
                             .icon(Icon::new(IconName::ChevronUp))
-                            .accessibility_label("Send later")
-                            .hint(Hint::new("Send later").key(&SendLater, KEY_CONTEXT), cx)
+                            .accessibility_label(text!("compose.send_later"))
+                            .hint(
+                                Hint::new(text!("compose.send_later")).key(&SendLater, KEY_CONTEXT),
+                                cx,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.send_later(window, cx))),
                     ),
             )
@@ -1267,19 +1545,22 @@ impl Compose {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Paperclip))
-                    .accessibility_label("Attach files")
-                    .hint(Hint::new("Attach files").key(&AttachFiles, KEY_CONTEXT), cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_files(window, cx))),
+                    .accessibility_label(text!("compose.attach"))
+                    .hint(
+                        Hint::new(text!("compose.attach")).key(&AttachFiles, KEY_CONTEXT),
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
             )
             .child(
                 Button::new("compose-formatting")
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::ALargeSmall))
-                    .accessibility_label("Formatting")
+                    .accessibility_label(text!("compose.formatting"))
                     .selected(self.formatting)
                     .toggled(self.formatting)
-                    .hint(Hint::new("Formatting"), cx)
+                    .hint(Hint::new(text!("compose.formatting")), cx)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.formatting = !this.formatting;
                         cx.notify();
@@ -1290,7 +1571,7 @@ impl Compose {
                     .ghost()
                     .small()
                     .flex_none()
-                    .accessibility_label(word)
+                    .accessibility_label(word.clone())
                     .toggled(self.draft.encrypt)
                     .child(Icon::new(lock).small().text_color(colour))
                     .child(div().whitespace_nowrap().text_color(colour).child(word))
@@ -1309,8 +1590,8 @@ impl Compose {
                     .ghost()
                     .small()
                     .icon(Icon::new(IconName::Trash))
-                    .accessibility_label("Discard draft")
-                    .hint(Hint::new("Discard draft").key(&Discard, KEY_CONTEXT), cx)
+                    .accessibility_label(text!("compose.discard"))
+                    .hint(Hint::new(text!("compose.discard")).key(&Discard, KEY_CONTEXT), cx)
                     .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
             )
     }
@@ -1333,8 +1614,13 @@ impl Compose {
         if !self.expanded {
             let (recipients, subject) = self.summed_up(cx);
             let summary = match &from {
-                Some(from) => format!("From {from} · To {recipients} · {subject}"),
-                None => format!("To {recipients} · {subject}"),
+                Some(from) => text!(
+                    "compose.summary_from",
+                    from = from,
+                    recipients = recipients,
+                    subject = subject
+                ),
+                None => text!("compose.summary", recipients = recipients, subject = subject),
             };
             return h_flex()
                 .id("compose-header")
@@ -1350,18 +1636,28 @@ impl Compose {
                 .text_role(TextRole::List)
                 .when_some(from, |header, from| {
                     header
-                        .child(div().text_color(theme.muted_foreground).child("From"))
+                        .child(div().text_color(theme.muted_foreground).child(text!("mail.from")))
                         .child(div().flex_none().child(from))
                         .child(div().text_color(theme.muted_foreground).child("·"))
                 })
-                .child(div().text_color(theme.muted_foreground).child("To"))
+                .child(div().text_color(theme.muted_foreground).child(text!("mail.to")))
                 .child(div().min_w_0().truncate().child(recipients))
                 .child(div().text_color(theme.muted_foreground).child("·"))
                 .child(div().flex_1().min_w_0().truncate().child(subject))
                 .on_click(cx.listener(|this, _, window, cx| this.edit_recipients(window, cx)))
                 .into_any_element();
         }
-        let row = |label: &'static str, focused: bool, field: AnyElement| {
+        let labels = [
+            text!("mail.from"),
+            text!("mail.to"),
+            text!("mail.cc"),
+            text!("mail.bcc"),
+            text!("mail.subject"),
+        ];
+        let label_width = theme::compose_label_width()
+            .to_pixels(window.rem_size())
+            .max(theme::widest_label(labels, window));
+        let row = |label: SharedString, focused: bool, field: AnyElement| {
             h_flex()
                 .gap(space.sm)
                 .min_h(theme::compose_row_height())
@@ -1369,7 +1665,7 @@ impl Compose {
                 .border_color(if focused { theme.ring } else { theme.border })
                 .child(
                     div()
-                        .w(theme::compose_label_width())
+                        .w(label_width)
                         .flex_none()
                         .text_role(TextRole::List)
                         .text_color(theme.muted_foreground)
@@ -1377,7 +1673,7 @@ impl Compose {
                 )
                 .child(div().flex_1().min_w_0().child(field))
         };
-        let copy_toggle = |id: &'static str, label: &'static str, name: &'static str, shown: bool| {
+        let copy_toggle = |id: &'static str, label: SharedString, name: SharedString, shown: bool| {
             (!shown).then(|| {
                 Button::new(id)
                     .ghost()
@@ -1387,17 +1683,29 @@ impl Compose {
             })
         };
         let focused = |field: &Entity<RecipientInput>| field.read(cx).is_focused(window, cx);
-        let to = row("To", focused(&self.to), self.to.clone().into_any_element())
-            .children(
-                copy_toggle("compose-show-cc", "Cc", "Add Cc recipients", self.cc_shown).map(|cc| {
-                    cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))
-                }),
+        let to = row(
+            text!("mail.to"),
+            focused(&self.to),
+            self.to.clone().into_any_element(),
+        )
+        .children(
+            copy_toggle(
+                "compose-show-cc",
+                text!("mail.cc"),
+                text!("compose.add_cc"),
+                self.cc_shown,
             )
-            .children(
-                copy_toggle("compose-show-bcc", "Bcc", "Add Bcc recipients", self.bcc_shown).map(|bcc| {
-                    bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))
-                }),
-            );
+            .map(|cc| cc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(false, window, cx)))),
+        )
+        .children(
+            copy_toggle(
+                "compose-show-bcc",
+                text!("mail.bcc"),
+                text!("compose.add_bcc"),
+                self.bcc_shown,
+            )
+            .map(|bcc| bcc.on_click(cx.listener(|this, _, window, cx| this.show_copy_row(true, window, cx)))),
+        );
         v_flex()
             .px(space.xl)
             .when_some(from, |rows, from| {
@@ -1406,21 +1714,25 @@ impl Compose {
                 } else {
                     div().child(from).into_any_element()
                 };
-                rows.child(row("From", false, from))
+                rows.child(row(text!("mail.from"), false, from))
             })
             .child(to)
             .when(self.cc_shown, |rows| {
-                rows.child(row("Cc", focused(&self.cc), self.cc.clone().into_any_element()))
+                rows.child(row(
+                    text!("mail.cc"),
+                    focused(&self.cc),
+                    self.cc.clone().into_any_element(),
+                ))
             })
             .when(self.bcc_shown, |rows| {
                 rows.child(row(
-                    "Bcc",
+                    text!("mail.bcc"),
                     focused(&self.bcc),
                     self.bcc.clone().into_any_element(),
                 ))
             })
             .child(row(
-                "Subject",
+                text!("mail.subject"),
                 self.subject.focus_handle(cx).is_focused(window),
                 div()
                     .id("compose-subject")
@@ -1446,9 +1758,9 @@ impl Compose {
             .track_focus(&self.from)
             .label(from.to_owned())
             .dropdown_caret(true)
-            .accessibility_label(format!("From {from}"))
+            .accessibility_label(text!("compose.from", from = from))
             .hint(
-                Hint::new("Send from another address")
+                Hint::new(text!("compose.choose_from"))
                     .key(&ChooseFrom, KEY_CONTEXT)
                     .beside_label(true),
                 cx,
@@ -1489,7 +1801,7 @@ impl Compose {
             div()
                 .id("compose-signature")
                 .test_support()
-                .aria_label(format!("Signature: {signature}"))
+                .aria_label(text!("compose.signature", signature = signature))
                 .flex_none()
                 .max_h(theme::quote_height())
                 .overflow_y_scroll()
@@ -1508,12 +1820,13 @@ impl Compose {
         }
         let space = cx.theme().spacing_tokens();
         let plain = self.draft.plain;
-        let formats = FORMATS.map(|(format, _, id, label, icon)| {
+        let formats = FORMATS.map(|(format, _, id, icon)| {
+            let label = format_label(format);
             Button::new(id)
                 .ghost()
                 .small()
                 .icon(Icon::new(icon))
-                .accessibility_label(label)
+                .accessibility_label(label.clone())
                 .hint(Hint::new(label).key(&*format_action(format), BODY_CONTEXT), cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.format(format, window, cx)))
         });
@@ -1530,11 +1843,11 @@ impl Compose {
                     Button::new("compose-plain")
                         .ghost()
                         .small()
-                        .label("Plain text")
+                        .label(text!("compose.plain"))
                         .selected(plain)
                         .toggled(plain)
                         .hint(
-                            Hint::new("Plain text")
+                            Hint::new(text!("compose.plain"))
                                 .key(&TogglePlainText, KEY_CONTEXT)
                                 .beside_label(true),
                             cx,
@@ -1549,13 +1862,13 @@ impl Compose {
     fn notes(&self, draft: &LocalDraft) -> Notes {
         let mut notes = key_notes(draft, &self.keys);
         let differs = match (draft.encrypt, draft.sign) {
-            (true, false) => Some("Sign is off: this message goes out encrypted but not signed."),
-            (false, true) => Some("Signed, but not encrypted."),
+            (true, false) => Some(text!("compose.key.sign_off")),
+            (false, true) => Some(text!("compose.key.only_signed")),
             _ => None,
         };
         if let Some(line) = differs.filter(|_| self.keys.own) {
             notes.about_sign = Some(notes.lines.len());
-            notes.lines.push((line.into(), false));
+            notes.lines.push((line, false));
         }
         notes
     }
@@ -1565,7 +1878,7 @@ impl Compose {
             mut lines,
             about_sign,
         } = self.notes(&self.headers(cx));
-        lines.extend(self.problem.clone().map(|problem| (problem, true)));
+        lines.extend(self.problem.clone().map(|problem| (problem.into(), true)));
         if lines.is_empty() {
             return None;
         }
@@ -1575,20 +1888,20 @@ impl Compose {
                 .ghost()
                 .small()
                 .flex_none()
-                .label("Open Settings")
+                .label(text!("compose.open_settings"))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenKeySettings)))
         });
         let sign = if self.draft.sign {
-            "Turn off Sign"
+            text!("compose.sign.turn_off")
         } else {
-            "Turn on Sign"
+            text!("compose.sign.turn_on")
         };
         let mut sign_toggle = Some(
             Button::new("compose-sign")
                 .ghost()
                 .small()
                 .flex_none()
-                .label(sign)
+                .label(sign.clone())
                 .hint(
                     Hint::new(sign).key(&ToggleSign, KEY_CONTEXT).beside_label(true),
                     cx,
@@ -1625,14 +1938,14 @@ impl Compose {
 
     /// What becomes of the formatting and images of a draft an agent wrote as HTML, whose plain
     /// text is what the pane shows.
-    fn formatting_note(&self, cx: &App) -> Option<&'static str> {
+    fn formatting_note(&self, cx: &App) -> Option<SharedString> {
         if self.draft.written_html.is_empty() {
             return None;
         }
         Some(if self.written_html(&self.body.read(cx).value()).is_empty() {
-            "The agent's formatting and images are dropped, because the message was changed."
+            text!("compose.agent_formatting_dropped")
         } else {
-            "Goes out with the agent's formatting and images. Changing the text drops them."
+            text!("compose.agent_formatting")
         })
     }
 
@@ -1679,7 +1992,7 @@ impl Compose {
 
     /// The note on what the message carries, counting only the images the text or quote still
     /// shows.
-    fn size_note(&self, cx: &App) -> (String, bool) {
+    fn size_note(&self, cx: &App) -> (SharedString, bool) {
         let text = self.body.read(cx).value();
         let (images, image_bytes) = self.shown_images(&text).fold((false, 0), |(_, total), image| {
             (
@@ -1814,7 +2127,9 @@ impl Render for Compose {
             }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.step_back(window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.step_back(window, cx)))
-            .on_action(cx.listener(|this, _: &AttachFiles, window, cx| this.pick_files(window, cx)))
+            .on_action(cx.listener(|this, _: &NextDraft, _, cx| this.step_draft(true, cx)))
+            .on_action(cx.listener(|this, _: &PreviousDraft, _, cx| this.step_draft(false, cx)))
+            .on_action(cx.listener(|this, _: &AttachFiles, _, cx| this.pick_files(cx)))
             .on_action(cx.listener(|this, _: &Discard, window, cx| this.discard(window, cx)))
             .on_action(cx.listener(|this, _: &EditRecipients, window, cx| this.edit_recipients(window, cx)))
             .on_action(cx.listener(|this, _: &ChooseFrom, window, cx| this.choose_from(window, cx)))
@@ -1835,7 +2150,7 @@ impl Render for Compose {
             .on_action(cx.listener(Self::ignore_word))
             .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .child(self.render_title(cx))
+            .child(self.render_title(window, cx))
             .child(content);
         let pane = on_files(pane, cx);
         if self.floats() {
@@ -1850,6 +2165,7 @@ impl Render for Compose {
 mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
+    use std::sync::mpsc;
 
     use engine::Address;
     use gpui_kit::test::TestWindowExt as _;
@@ -1964,7 +2280,11 @@ mod tests {
     fn shown_notes(compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<(String, bool)> {
         cx.update(|cx| {
             let compose = compose.read(cx);
-            compose.notes(&compose.draft).lines
+            let lines = compose.notes(&compose.draft).lines;
+            lines
+                .into_iter()
+                .map(|(line, warns)| (line.into(), warns))
+                .collect()
         })
     }
 
@@ -2107,12 +2427,7 @@ mod tests {
                 (kept.encrypt, kept.sign)
             })
         };
-        cx.update(|cx| {
-            compose.update(cx, |compose, cx| {
-                compose.changed(cx);
-                compose.autosave(cx);
-            });
-        });
+        autosaved(cx, &compose);
         let before = stored(cx);
         mail.update(cx, |mail, cx| ada_with_a_key(mail, true, cx));
         cx.update(|cx| {
@@ -2163,14 +2478,22 @@ mod tests {
             mail.reload(cx);
             (account, prepare(mail, account, cx))
         });
+        let (window, compose) = compose_window(cx, &mail, draft).await;
+        (directory, mail, account, window, compose)
+    }
+
+    async fn compose_window(
+        cx: &mut TestAppContext,
+        mail: &Entity<Mail>,
+        draft: LocalDraft,
+    ) -> (AnyWindowHandle, Entity<Compose>) {
         let shared = mail.clone();
         let opening = cx.update(|cx| {
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
                 cx.new(|cx| Compose::new(shared, draft, window, cx))
             })
         });
-        let (window, compose) = opening.await.expect("open the compose window");
-        (directory, mail, account, window, compose)
+        opening.await.expect("open the compose window")
     }
 
     /// A compose window on a new draft of the demo account, with grace@ typed in To.
@@ -2303,6 +2626,62 @@ mod tests {
             kept.map(|kept| (kept.origin, kept.acceptance)),
             Some((engine::KeyOrigin::Wkd, engine::Acceptance::Undecided))
         );
+    }
+
+    /// Keys online that answer each request with `key`, once it is let go.
+    struct HeldKeys {
+        let_go: Mutex<mpsc::Receiver<()>>,
+        key: Vec<u8>,
+    }
+
+    impl mail_pgp::KeyClient for HeldKeys {
+        fn get(&self, _: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
+            if let Ok(let_go) = self.let_go.lock() {
+                let_go.recv().ok();
+            }
+            Ok(Some(self.key.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn a_key_found_after_its_draft_was_switched_away_from_and_back_reaches_the_new_editor(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let bob_key = mail_pgp::PublicKey::from_armored(BOB_KEY).unwrap();
+        let (let_go, held) = mpsc::channel();
+        let keys = HeldKeys {
+            let_go: Mutex::new(held),
+            key: bob_key.to_bytes().unwrap(),
+        };
+        let (_directory, mail, _account, window, before) = opened_with(
+            cx,
+            |profile| profile.keys = Arc::new(keys),
+            |mail, account, cx| {
+                mail.change_settings(|settings| settings.find_keys = true, cx)
+                    .unwrap();
+                LocalDraft {
+                    account,
+                    to: Vec::new(),
+                    ..draft()
+                }
+            },
+        )
+        .await;
+        add(cx, window, "bob@example.org, ");
+        cx.run_until_parked();
+        let after = cx
+            .update_window(window, |_, window, cx| {
+                before.update(cx, |before, cx| before.flush(cx).detach());
+                let id = before.read(cx).draft_id();
+                let kept = mail.read(cx).store().draft(id).unwrap().expect("kept");
+                cx.new(|cx| Compose::new(mail.clone(), kept, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| after.read(cx).keys.unknown.len()), 1);
+        let_go.send(()).unwrap();
+        wait_until(cx, |cx| after.read(cx).keys.unaccepted == ["bob@example.org"]);
     }
 
     /// Looks bob@ up twice in a row with the fixture answering `routes`: whether each looked him
@@ -2487,7 +2866,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    async fn escape_closes_the_pane_and_keeps_the_draft_here_and_on_the_server(cx: &mut TestAppContext) {
+    async fn close_closes_the_pane_and_keeps_the_draft_here_and_on_the_server(cx: &mut TestAppContext) {
         let (_directory, mail, account, window, compose) = typed_in(cx).await;
         let closed = Rc::new(Cell::new(false));
         cx.update(|cx| {
@@ -2495,11 +2874,11 @@ mod tests {
             cx.subscribe(&compose, move |_, _: &Closed, _| closed.set(true))
                 .detach();
         });
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.press("escape", cx);
-        })
-        .unwrap();
+        press(window, &["escape"], cx);
+        cx.run_until_parked();
+        assert!(!closed.get(), "Esc only folds it");
+        cx.update_window(window, |_, window, cx| window.click("compose-close", cx))
+            .unwrap();
         cx.run_until_parked();
         let kept = mail.update(cx, |mail, _| mail.draft_for(account, None));
         assert_eq!(
@@ -2646,7 +3025,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             compose.update(cx, |compose, cx| {
                 compose.paste(&ClipboardItem::new_image(&image), window, cx);
-                compose.keep(cx).expect("the draft is kept");
+                compose.keep_now(cx).expect("the draft is kept");
             });
         })
         .unwrap();
@@ -2669,6 +3048,65 @@ mod tests {
             ),
             (true, true, b"png".as_slice(), 0)
         );
+    }
+
+    #[gpui_kit::test]
+    async fn a_save_under_way_is_given_up_for_a_later_one_and_for_a_send(cx: &mut TestAppContext) {
+        for sends in [false, true] {
+            let (_directory, mail, _account, window, compose) = written("See you at nine", cx).await;
+            compose.update(cx, |compose, cx| compose.keep(cx).detach());
+            cx.update_window(window, |_, window, cx| window.input(" sharp", cx))
+                .unwrap();
+            cx.update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| match sends {
+                    true => compose.send(&[], None, window, cx),
+                    false => compose.keep_now(cx).expect("the draft is kept"),
+                });
+            })
+            .unwrap();
+            cx.run_until_parked();
+            let id = cx.update(|cx| compose.read(cx).draft_id());
+            let kept = mail.update(cx, |mail, _| mail.store().draft(id).unwrap().unwrap());
+            assert_eq!(
+                (kept.text.as_str(), kept.sending),
+                ("See you at nine sharp", sends)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn files_that_come_once_the_editor_is_gone_are_in_the_drafts_next_one(cx: &mut TestAppContext) {
+        let (directory, mail, _account, window, compose) = written("See ", cx).await;
+        let [notes, chart] = ["notes.txt", "chart.png"].map(|name| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        });
+        let draft = cx
+            .update_window(window, |_, window, cx| {
+                compose.update(cx, |compose, cx| {
+                    compose.pick_files(cx);
+                    compose.drop_into_text(vec![chart], window, cx);
+                    compose.draft(cx)
+                })
+            })
+            .unwrap();
+        drop(compose);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![notes]));
+        cx.run_until_parked();
+
+        let (_window, reopened) = compose_window(cx, &mail, draft).await;
+        cx.run_until_parked();
+        let names = cx.update(|cx| {
+            let draft = reopened.read(cx).draft(cx);
+            let attached = draft.attachments.into_iter().map(|file| file.name);
+            attached
+                .chain(draft.inline.into_iter().map(|image| image.name))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["notes.txt", "chart.png"]);
     }
 
     #[gpui_kit::test]
@@ -2912,16 +3350,16 @@ mod tests {
                 attachments_note(1, true, 1_000),
             ],
             [
-                ("1 file, 20.0 MB".to_owned(), false),
+                ("1 file, 20.0 MB".into(), false),
                 (
-                    "3 files, 20.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
+                    "3 files, 20.0 MB in total. Many mail servers refuse messages over 20.0 MB.".into(),
                     true
                 ),
                 (
-                    "Images, 40.0 MB in total. Many mail servers refuse messages over 20.0 MB.".to_owned(),
+                    "Images, 40.0 MB in total. Many mail servers refuse messages over 20.0 MB.".into(),
                     true
                 ),
-                ("1 file and images, 1 KB".to_owned(), false),
+                ("1 file and images, 1 KB".into(), false),
             ]
         );
     }
@@ -2987,9 +3425,10 @@ mod tests {
         cx.update(|cx| {
             compose.update(cx, |compose, cx| {
                 compose.changed(cx);
-                compose.autosave(cx);
+                compose.autosave(cx).detach();
             });
         });
+        cx.run_until_parked();
     }
 
     const BAR: [&str; 7] = [
@@ -3137,12 +3576,16 @@ mod tests {
             assert_eq!(said == "Not saved", fails, "{said}");
             assert_eq!(said.starts_with("Saved "), !fails, "{said}");
             autosaved(cx, &compose);
+            let asked = |cx: &mut TestAppContext| {
+                cx.run_until_parked();
+                cx.update_window(window, |_, window, cx| window.has_active_dialog(cx))
+                    .unwrap()
+            };
             press(window, &["escape"], cx);
-            cx.run_until_parked();
-            let asked = cx
-                .update_window(window, |_, window, cx| window.has_active_dialog(cx))
+            assert_eq!((asked(cx), closed.get()), (false, false), "Esc only folds it");
+            cx.update_window(window, |_, window, cx| window.click("compose-close", cx))
                 .unwrap();
-            assert_eq!((asked, closed.get()), (fails, !fails));
+            assert_eq!((asked(cx), closed.get()), (fails, !fails));
         }
     }
 

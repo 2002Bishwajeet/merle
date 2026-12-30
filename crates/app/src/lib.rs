@@ -33,6 +33,7 @@ mod gravatar;
 mod import_dialog;
 mod inbox;
 mod inbox_tabs;
+mod keyboard_sheet;
 mod keys;
 mod later;
 pub mod mail;
@@ -75,8 +76,8 @@ pub use format::follow_system_clock;
 use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, TaskExt as _, TitlebarOptions, WeakEntity,
-    WindowBounds, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, SharedString, TaskExt as _,
+    TitlebarOptions, WeakEntity, WindowBounds, WindowOptions,
 };
 
 pub use assets::AppAssets;
@@ -88,8 +89,8 @@ pub use mail::{Mail, MailEvent};
 pub use mail_render::Remote;
 pub use profile::Profile;
 pub use reader::{
-    Body, BodyView, NO_SELECTION, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader,
-    ReaderEvent, RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified,
+    Body, BodyView, NextInThread, OpenMessage, Placeholder, PreviousInThread, Reader, ReaderEvent,
+    RetryRemoteContent, ThreadEntry, ToggleRemoteContent, ToggleSimplified, no_selection,
 };
 #[cfg(debug_assertions)]
 pub use spelling::check_system_spelling;
@@ -116,6 +117,11 @@ pub fn init(cx: &mut App) {
     menu::init(cx);
     #[cfg(any(debug_assertions, feature = "driver"))]
     gallery::init(cx);
+}
+
+/// What the window says when the mail can't be opened.
+pub fn cant_open(error: &str) -> SharedString {
+    text!("app.cant_open", error = error)
 }
 
 /// The main window's size, centred, and title. On macOS the title bar is transparent, the
@@ -163,7 +169,9 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         | MailEvent::RulesRan(..)
         | MailEvent::Sent(_)
         | MailEvent::Queued(_)
-        | MailEvent::NotSent(..) => {}
+        | MailEvent::NotSent(..)
+        | MailEvent::KeysLookedUp
+        | MailEvent::FilesWaiting(_) => {}
     })
     .detach();
     cx.set_global(KeptMail(mail));
@@ -180,6 +188,8 @@ enum Show {
     Updates,
     /// A message to write.
     Compose,
+    /// The keys, in the sheet that lists them.
+    Keyboard,
 }
 
 impl Show {
@@ -191,6 +201,11 @@ impl Show {
             // Compose would open behind the dialog.
             Self::Compose if window.has_active_dialog(cx) => {}
             Self::Compose => inbox.update(cx, |inbox, cx| inbox.new_message(&NewMessage, window, cx)),
+            Self::Keyboard => {
+                inbox.update(cx, |inbox, cx| {
+                    inbox.show_keyboard(&inbox::ShowKeyboard, window, cx);
+                });
+            }
         }
     }
 }
@@ -225,6 +240,11 @@ pub(crate) fn check_for_updates(cx: &mut App) {
 /// Brings the Inbox window up as [`open_inbox`] does, with a message to write.
 pub(crate) fn compose_message(cx: &mut App) {
     bring_up(Some(Show::Compose), cx);
+}
+
+/// Brings the Inbox window up as [`open_inbox`] does, with the keyboard sheet over it.
+pub(crate) fn show_keyboard(cx: &mut App) {
+    bring_up(Some(Show::Keyboard), cx);
 }
 
 /// Has every account look for new mail now, window or no window.

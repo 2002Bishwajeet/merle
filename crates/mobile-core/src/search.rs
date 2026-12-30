@@ -530,7 +530,7 @@ mod tests {
         let (sender, ended) = std::sync::mpsc::channel();
         let asking = search.clone();
         let (asked, connecting) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let asker = std::thread::spawn(move || {
             let silent = async {
                 asked.send(()).unwrap();
                 pending().await
@@ -543,6 +543,8 @@ mod tests {
         search.stop();
         let stopped = ended.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(stopped.unwrap(), before);
+        // It holds the store, which must not close while the process ends.
+        asker.join().unwrap();
         assert_eq!(ask(&search, &server).unwrap(), before);
     }
 

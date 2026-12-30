@@ -6,9 +6,10 @@ use engine::MailKey;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, SharedString, Window};
 use mail_mime::Unsubscribe;
-use mail_service::unsubscribe::{email, one_click, question};
+use mail_service::unsubscribe::{email, one_click};
 
 use crate::mail::Mail;
+use crate::reasons::said;
 
 /// Asks whether to leave the list `sender`'s message at `key` came from `how` it offers, and
 /// does it if so. `asked` runs once the list has been asked, which can't be taken back.
@@ -26,10 +27,10 @@ pub(crate) fn confirm(
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (mail, how, asked) = (mail.clone(), how.clone(), asked.clone());
         alert
-            .title(format!("Unsubscribe from {sender}?"))
+            .title(text!("unsubscribe.ask", sender = sender))
             .description(description.clone())
-            .ok_text(ok)
-            .cancel_text("Cancel")
+            .ok_text(ok.clone())
+            .cancel_text(text!("dialog.cancel"))
             .show_cancel(true)
             .on_ok(move |_, window, cx| {
                 if unsubscribe(&mail, key, how.clone(), window, cx) {
@@ -38,6 +39,24 @@ pub(crate) fn confirm(
                 true
             })
     });
+}
+
+/// What the confirmation says happens, and its button.
+fn question(how: &Unsubscribe) -> (SharedString, SharedString) {
+    match how {
+        Unsubscribe::OneClick(_) => (
+            text!("unsubscribe.one_click", list = how.target()),
+            text!("action.unsubscribe"),
+        ),
+        Unsubscribe::Mail { to, .. } => (
+            text!("unsubscribe.mail", to = to),
+            text!("unsubscribe.send_email"),
+        ),
+        Unsubscribe::Browser(_) => (
+            text!("unsubscribe.browser", site = how.target()),
+            text!("unsubscribe.open_page"),
+        ),
+    }
 }
 
 /// Returns whether the list is being asked: not when the email failed, nor when the browser opened
@@ -56,8 +75,8 @@ fn unsubscribe(
             window
                 .spawn(cx, async move |cx| {
                     let notice = match posting.await {
-                        Ok(()) => format!("Unsubscribed. {target} took you off the list."),
-                        Err(error) => format!("Unsubscribing didn't work: {error}. Try again later."),
+                        Ok(()) => text!("unsubscribe.done", target = target),
+                        Err(error) => text!("unsubscribe.failed", error = said(error)),
                     };
                     cx.update(|window, cx| window.push_notification(notice, cx)).ok();
                 })
@@ -68,8 +87,8 @@ fn unsubscribe(
             let sent = mail.update(cx, |mail, cx| send(mail, key, to.clone(), subject, body, cx));
             let handed_over = sent.is_ok();
             let notice = match sent {
-                Ok(()) => format!("The unsubscribe email to {to} is on its way."),
-                Err(error) => format!("The unsubscribe email wasn't sent: {error}"),
+                Ok(()) => text!("unsubscribe.sent", to = to),
+                Err(error) => text!("unsubscribe.not_sent", error = error),
             };
             window.push_notification(notice, cx);
             handed_over
@@ -90,18 +109,17 @@ fn send(
     body: String,
     cx: &mut gpui_kit::Context<Mail>,
 ) -> Result<(), String> {
-    let account = mail
-        .accounts()
-        .iter()
-        .find(|state| state.account.id == key.account)
-        .ok_or("the account is gone")?;
+    let identities = mail
+        .identities(key.account)
+        .ok_or(text!("error.account_gone"))?
+        .clone();
     let envelope = mail
         .store()
         .message_at(key.mailbox, key.uid)
-        .map_err(|error| error.to_string())?
+        .map_err(said)?
         .map_or_default(|message| message.envelope);
-    let of = (key.account, &account.account.identities.clone());
-    let draft = email(mail.new_draft_id(), of, &envelope, to, subject, body);
+    let from = (key.account, &identities);
+    let draft = email(mail.new_draft_id(), from, &envelope, to, subject, body);
     mail.send(draft, cx).map(drop)
 }
 
@@ -191,6 +209,43 @@ mod tests {
                     "please remove me"
                 )]
             )
+        );
+    }
+
+    #[test]
+    fn the_question_names_who_is_asked_and_how() {
+        let asked = [
+            Unsubscribe::OneClick("https://lists.example/u".into()),
+            Unsubscribe::Mail {
+                to: "leave@lists.example".into(),
+                subject: "unsubscribe".into(),
+                body: "unsubscribe".into(),
+            },
+            Unsubscribe::Browser("https://lists.example/u".into()),
+        ]
+        .map(|how| {
+            let (description, ok) = question(&how);
+            let (english, button) = mail_service::unsubscribe::question(&how);
+            assert_eq!((&*description, &*ok), (&*english, button));
+            (description, ok)
+        });
+        assert_eq!(
+            asked,
+            [
+                (
+                    "lists.example is asked to take you off the list.".into(),
+                    "Unsubscribe".into()
+                ),
+                (
+                    "An email asking to unsubscribe is sent to leave@lists.example from your address.".into(),
+                    "Send email".into()
+                ),
+                (
+                    "The list's page on lists.example opens in your browser, where you finish unsubscribing."
+                        .into(),
+                    "Open page".into()
+                ),
+            ]
         );
     }
 }

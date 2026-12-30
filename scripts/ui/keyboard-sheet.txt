@@ -1,0 +1,60 @@
+# The keyboard sheet "?" opens (#670), in light and dark: at 1280x800, at 900x700, with keys shown on buttons
+# from its foot, and at Largest, where its columns scroll.
+seed 30
+wait-idle
+key j
+key enter
+wait-idle
+appearance light
+key ?
+expect keyboard-sheet
+wait 600
+screenshot keyboard-sheet-light.png
+appearance dark
+wait 300
+screenshot keyboard-sheet-dark.png
+key escape
+wait 600
+expect-gone keyboard-sheet
+resize 900x700
+wait-idle
+appearance dark
+key ?
+wait 600
+screenshot keyboard-sheet-900-dark.png
+appearance light
+wait 300
+screenshot keyboard-sheet-900-light.png
+click sheet-show-keys
+wait 600
+screenshot keyboard-sheet-900-keys-on.png
+click sheet-show-keys
+key escape
+wait 600
+text-size largest
+wait-idle
+key ?
+wait 600
+screenshot keyboard-sheet-largest-light.png
+appearance dark
+wait 300
+screenshot keyboard-sheet-largest-dark.png
+# In a lower window the columns scroll and the foot stays.
+key escape
+wait 600
+resize 900x520
+wait-idle
+appearance dark
+key ?
+wait 600
+expect keyboard-sheet
+screenshot keyboard-sheet-scrolls-dark.png
+key pagedown
+wait 300
+screenshot keyboard-sheet-scrolled-dark.png
+appearance light
+wait 300
+screenshot keyboard-sheet-scrolled-light.png
+key escape
+wait 600
+text-size default

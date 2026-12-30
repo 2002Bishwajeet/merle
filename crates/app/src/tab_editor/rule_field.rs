@@ -13,11 +13,11 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div,
 };
 
-use super::said_wrong;
 use crate::components::{Avatar, Hint, Hinted as _};
 use crate::mail::Mail;
 use crate::reasons::said;
 use crate::recipients::{suggestions, under_field};
+use crate::settings::controls::failed_line;
 use crate::theme::{self, StyledText as _, TextRole};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,6 +338,9 @@ impl Render for RuleField {
             (false, false) => theme.muted,
         };
         let label = self.kind.label();
+        let label_width = theme::rule_label_width()
+            .to_pixels(window.rem_size())
+            .max(theme::widest_label(Kind::ALL.map(Kind::label), window));
         let ring = theme::accounts::field_ring();
         let field = h_flex()
             .id(id.clone())
@@ -385,7 +388,7 @@ impl Render for RuleField {
             .child(
                 h_flex()
                     .flex_none()
-                    .w(theme::rule_label_width())
+                    .w(label_width)
                     .h(theme::form_control_height())
                     .text_role(TextRole::List)
                     .child(label),
@@ -396,7 +399,7 @@ impl Render for RuleField {
                     .min_w_0()
                     .gap(space.xs)
                     .child(field)
-                    .children(refused.map(|refused| said_wrong(&id, &refused, cx))),
+                    .children(refused.map(|refused| failed_line(&id, &refused, cx))),
             )
     }
 }

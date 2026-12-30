@@ -37,7 +37,7 @@ pub(super) fn show(notice: Notice, requests: Sender<Request>) {
         .summary(&notice.title)
         .body(&notice.body)
         .icon("mail-unread")
-        .action(DEFAULT_ACTION, "Open")
+        .action(DEFAULT_ACTION, &text!("notify.open"))
         .hint(Hint::Category("email.arrived".into()))
         .hint(if notice.sound {
             Hint::SoundName("message-new-email".into())
@@ -142,9 +142,7 @@ pub(super) fn print(title: String, pdf: Bytes, window: &Window, cx: &mut App) ->
         };
         match answer.await {
             Ok(()) | Err(ashpd::Error::Response(ResponseError::Cancelled)) => Ok(()),
-            Err(ashpd::Error::PortalNotFound(_)) => {
-                Err("this desktop has no print dialog. Save it as a PDF and print that".to_owned())
-            }
+            Err(ashpd::Error::PortalNotFound(_)) => Err(text!("print.no_dialog").into()),
             Err(error) => Err(error.to_string()),
         }
     })
@@ -198,7 +196,7 @@ impl ksni::Tray for Tray {
     fn title(&self) -> String {
         match self.state.unread {
             None | Some(0) => APP_NAME.into(),
-            Some(unread) => format!("{APP_NAME} ({unread} unread)"),
+            Some(unread) => plural!("tray.title", unread).into(),
         }
     }
 
@@ -230,14 +228,14 @@ impl ksni::Tray for Tray {
     fn menu(&self) -> Vec<MenuItem<Self>> {
         vec![
             StandardItem {
-                label: "Open Merle".into(),
+                label: text!("tray.open").into(),
                 activate: Box::new(|tray: &mut Self| tray.request(Request::Open(None))),
                 ..StandardItem::default()
             }
             .into(),
             MenuItem::Separator,
             CheckmarkItem {
-                label: "Do not disturb".into(),
+                label: text!("tray.do_not_disturb").into(),
                 checked: self.state.quiet,
                 activate: Box::new(|tray: &mut Self| tray.request(Request::SetQuiet(!tray.state.quiet))),
                 ..CheckmarkItem::default()
@@ -250,7 +248,7 @@ impl ksni::Tray for Tray {
             }
             .into(),
             CheckmarkItem {
-                label: "Keep running when closed".into(),
+                label: text!("tray.keep_running").into(),
                 checked: self.state.keep_running,
                 activate: Box::new(|tray: &mut Self| {
                     tray.request(Request::SetKeepRunning(!tray.state.keep_running));
@@ -260,7 +258,7 @@ impl ksni::Tray for Tray {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Quit".into(),
+                label: text!("tray.quit").into(),
                 activate: Box::new(|tray: &mut Self| tray.request(Request::Quit)),
                 ..StandardItem::default()
             }

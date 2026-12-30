@@ -1,5 +1,5 @@
 //! The menu bar, which GPUI shows on macOS only: the app menu with About, Check for
-//! Updates, Settings, Hide and Quit, then File and Window.
+//! Updates, Settings, Hide and Quit, then File, Window and Help.
 
 use gpui_kit::{App, KeyBinding, Menu, MenuItem, actions};
 
@@ -14,6 +14,9 @@ actions!(
         /// Checks for updates and says what it found, also before an account is added.
         CheckForUpdates,
         Hide,
+        /// Help > Keyboard. Not `ShowKeyboard`: AppKit would give the item its `?`, and with no
+        /// modifier the menu takes it from a text field.
+        KeyboardHelp,
         Quit,
         CloseWindow,
         Minimize,
@@ -37,12 +40,18 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &NewMessage, cx| cx.defer(crate::compose_message));
     // As above, but for a closed window: sync goes on without one.
     cx.on_action(|_: &CheckForMail, cx| crate::check_for_mail(cx));
+    cx.on_action(|_: &KeyboardHelp, cx| cx.defer(crate::show_keyboard));
     cx.on_action(|_: &CloseWindow, cx| on_key_window(WindowCommand::Close, cx));
     cx.on_action(|_: &Minimize, cx| on_key_window(WindowCommand::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| on_key_window(WindowCommand::Zoom, cx));
     if crate::MACOS {
         cx.bind_keys(bindings());
     }
+    show(cx);
+}
+
+/// Sets the menu bar, in the language in use.
+pub(crate) fn show(cx: &App) {
     cx.set_menus(menus());
 }
 
@@ -87,43 +96,49 @@ fn bindings() -> [KeyBinding; 5] {
     ]
 }
 
-fn menus() -> [Menu; 3] {
-    [app_menu(), file_menu(), window_menu()]
+fn menus() -> [Menu; 4] {
+    [app_menu(), file_menu(), window_menu(), help_menu()]
 }
 
 /// macOS names the first menu after the app, whatever its name here.
 fn app_menu() -> Menu {
     Menu::new("Merle").items([
-        MenuItem::action("About Merle", About),
-        MenuItem::action("Check for Updates…", CheckForUpdates),
+        MenuItem::action(text!("menu.about"), About),
+        MenuItem::action(text!("menu.updates"), CheckForUpdates),
         MenuItem::separator(),
-        MenuItem::action("Settings…", OpenSettings),
+        MenuItem::action(text!("menu.settings"), OpenSettings),
         MenuItem::separator(),
-        MenuItem::action("Hide Merle", Hide),
-        MenuItem::action("Quit Merle", Quit),
+        MenuItem::action(text!("menu.hide"), Hide),
+        MenuItem::action(text!("menu.quit"), Quit),
     ])
 }
 
 fn file_menu() -> Menu {
-    Menu::new("File").items([
-        MenuItem::action("New Message", NewMessage),
-        MenuItem::action("Check for New Mail", CheckForMail),
-        MenuItem::action("Save as PDF…", SavePdf),
-        MenuItem::action("Print…", PrintMessage),
-        MenuItem::action("Close Window", CloseWindow),
+    Menu::new(text!("menu.file")).items([
+        MenuItem::action(text!("menu.new_message"), NewMessage),
+        MenuItem::action(text!("menu.check_mail"), CheckForMail),
+        MenuItem::action(text!("menu.save_pdf"), SavePdf),
+        MenuItem::action(text!("menu.print"), PrintMessage),
+        MenuItem::action(text!("menu.close"), CloseWindow),
     ])
 }
 
-/// macOS adds its own window commands and the open windows to the menu of this name.
+/// macOS adds its own window commands and the open windows to this menu, which GPUI knows by its English name:
+/// in another language it has only ours.
 fn window_menu() -> Menu {
-    Menu::new("Window").items([
-        MenuItem::action("Minimize", Minimize),
-        MenuItem::action("Zoom", Zoom),
+    Menu::new(text!("menu.window")).items([
+        MenuItem::action(text!("menu.minimize"), Minimize),
+        MenuItem::action(text!("menu.zoom"), Zoom),
     ])
+}
+
+fn help_menu() -> Menu {
+    Menu::new(text!("menu.help")).items([MenuItem::action(text!("keyboard.title"), KeyboardHelp)])
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Entity, Keystroke, TestAppContext};
 
@@ -316,6 +331,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_help_menu_has_keyboard(cx: &mut TestAppContext) {
+        let _directory = start_with_account(cx, false);
+        let help = menus().into_iter().last().unwrap();
+        let named: Vec<_> = help
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        // With the window closed it opens one, with the sheet over it.
+        pick(&KeyboardHelp, cx);
+        let window = cx.windows()[0];
+        let sheet = cx
+            .update_window(window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert_eq!(
+            (help.name.as_ref(), named, sheet),
+            ("Help", vec!["Keyboard".to_owned()], true)
+        );
+    }
+
+    #[gpui_kit::test]
     fn the_menus_show_the_usual_macos_keys(cx: &mut TestAppContext) {
         let shown = cx.update(|cx| {
             gpui_kit::init(cx);
@@ -338,6 +377,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         });
+        assert!(
+            shown.iter().flatten().all(|key| key.modifiers.modified()),
+            "a menu key with no modifier is taken from text fields"
+        );
         let key = |chord| Some(Keystroke::parse(chord).unwrap());
         assert_eq!(
             shown,
@@ -353,6 +396,7 @@ mod tests {
                 key(keys::PRINT),
                 key("cmd-w"),
                 key("cmd-m"),
+                None,
                 None,
             ]
         );

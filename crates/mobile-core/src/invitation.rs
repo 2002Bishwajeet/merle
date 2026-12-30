@@ -151,15 +151,15 @@ pub(crate) fn invitation(
         .map(|(index, _)| index)
         .collect();
     let invitation = Invitation {
-        title: card.title,
+        title: card.title.to_string(),
         ends: ends(card.starts.as_ref(), card.ends.as_ref()),
         starts: card.starts.as_ref().and_then(time),
-        repeats: card.repeats,
+        repeats: card.repeats.map(|repeats| repeats.to_string()),
         place: card.place,
-        people: card.people,
+        people: card.people.map(|people| people.to_string()),
         cancelled: card.cancelled,
-        notes: card.notes,
-        answers: card.answers,
+        notes: card.notes.iter().map(ToString::to_string).collect(),
+        answers: card.answers.map(|answers| answers.to_string()),
         answer: card.answer.map(Into::into),
         calendar: calendars
             .first()
