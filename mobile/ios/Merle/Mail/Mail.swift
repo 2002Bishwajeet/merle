@@ -149,18 +149,19 @@ actor Mail {
     func draft(_ thread: UInt64, in folder: Folder) throws -> Writing { try store.editDraft(folder: folder.id, thread: thread) }
 
     /// The drafts of `account` that only this phone has.
-    func draftsHere(_ account: UInt64) throws -> [DraftSummary] { try store.draftsHere(account: account) }
+    func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }
 
-    /// Does `work` to a message being written.
+    /// Does `work` to a message being written. After one that ends the writing, `wake` has the sync send or save it.
     func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
         try work(writing)
     }
 
-    /// Ends the writing of a message with `work`, which leaves the running sync something to send or save.
-    func end<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {
-        defer { running?.wake() }
-        return try work(writing)
+    /// Attaches a copy of `file` beside the queue: what is typed goes on being kept while a large one is copied.
+    nonisolated func attach(_ file: URL, to writing: Writing) async throws {
+        try await blocking { _ = try writing.attach(name: file.lastPathComponent, path: file.path(percentEncoded: false)) }
     }
+
+    func wake() { running?.wake() }
 
     #if DEBUG
     func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }

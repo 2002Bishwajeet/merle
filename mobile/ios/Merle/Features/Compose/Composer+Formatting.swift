@@ -21,14 +21,12 @@ extension Composer {
         )
     }
 
-    func toggleBold() { let on = !looks.bold; restyle { $0.bold = on } }
-    func toggleItalic() { let on = !looks.italic; restyle { $0.italic = on } }
-
-    private func restyle(_ change: (inout FontLook) -> Void) {
+    func toggle(_ look: WritableKeyPath<FontLook, Bool>) {
+        let isOn = selection.typingAttributes(in: body).font.look[keyPath: look]
         body.transformAttributes(in: &selection) { attributes in
-            var look = attributes.font.look
-            change(&look)
-            attributes.font = look.font
+            var next = attributes.font.look
+            next[keyPath: look] = !isOn
+            attributes.font = next.font
         }
     }
 
@@ -54,15 +52,10 @@ extension Composer {
             if let link = linked(at: cursor) {
                 body[link].link = url
             } else {
-                var next = selection.typingAttributes(in: body)
-                var link = AttributedString(words, attributes: next)
+                var link = AttributedString(words, attributes: selection.typingAttributes(in: body))
                 link.link = url
                 body.replaceSelection(&selection, with: link)
-                // What is typed after the link isn't part of it.
-                next.link = nil
-                if case .insertionPoint(let end) = selection.indices(in: body) {
-                    selection = AttributedTextSelection(insertionPoint: end, typingAttributes: next)
-                }
+                endLink()
             }
         } else {
             body.transformAttributes(in: &selection) { $0.link = url }
@@ -77,9 +70,18 @@ extension Composer {
         }
     }
 
-    /// The link the cursor is in or behind.
+    /// Has what is typed behind a link not become part of it.
+    func endLink() {
+        guard case .insertionPoint(let cursor) = selection.indices(in: body), linked(at: cursor) == nil else { return }
+        var next = selection.typingAttributes(in: body)
+        guard next.link != nil else { return }
+        next.link = nil
+        selection = AttributedTextSelection(insertionPoint: cursor, typingAttributes: next)
+    }
+
+    /// The link the cursor is in.
     private func linked(at cursor: AttributedString.Index) -> Range<AttributedString.Index>? {
-        body.runs[\.link].first { $0.0 != nil && $0.1.lowerBound <= cursor && cursor <= $0.1.upperBound }?.1
+        body.runs[\.link].first { $0.0 != nil && $0.1.lowerBound < cursor && cursor < $0.1.upperBound }?.1
     }
 
     /// What is chosen, from its first to its last place, in UTF-16 units as Rust counts.
@@ -97,19 +99,12 @@ extension Composer {
 
     /// Makes `edits`, the last one first, and keeps the cursor or what is chosen where it was in the text.
     private func apply(_ edits: [TextEdit]) {
-        var (start, end) = (Int(place.lowerBound), Int(place.upperBound))
-        var text = body
-        for edit in edits {
-            let from = text.utf16.index(text.startIndex, offsetBy: Int(edit.start))
-            let to = text.utf16.index(text.startIndex, offsetBy: Int(edit.end))
-            text.characters.replaceSubrange(from..<to, with: edit.text)
-            let longer = edit.text.utf16.count - Int(edit.end - edit.start)
-            if edit.start <= start { start = max(Int(edit.start), start + longer) }
-            if edit.start <= end { end = max(Int(edit.start), end + longer) }
+        body.transform(updating: &selection) { text in
+            for edit in edits {
+                let from = text.utf16.index(text.startIndex, offsetBy: Int(edit.start))
+                let to = text.utf16.index(from, offsetBy: Int(edit.end - edit.start))
+                text.characters.replaceSubrange(from..<to, with: edit.text)
+            }
         }
-        body = text
-        let place = { text.utf16.index(text.startIndex, offsetBy: $0) }
-        selection = start == end
-            ? AttributedTextSelection(insertionPoint: place(end)) : AttributedTextSelection(range: place(start)..<place(end))
     }
 }

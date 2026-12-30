@@ -144,8 +144,7 @@ impl RichText {
             return html;
         }
         let mut list = None;
-        let mut start = 0;
-        for line in self.text.split('\n') {
+        for (start, line) in lines(&self.text) {
             let item = Item::of(line);
             let kind = item.as_ref().map(|item| item.tag);
             if list != kind {
@@ -170,7 +169,6 @@ impl RichText {
             html.push_str(open);
             self.line_html(&line[marker..], start + units(&line[..marker]), &mut html);
             html.push_str(close);
-            start += units(line) + 1;
         }
         html.extend(list.map(|tag| format!("</{tag}>")));
         html
@@ -289,7 +287,7 @@ fn units(text: &str) -> u32 {
 
 /// The marks in `html`, walked beside the lines of `text`; `None` where the two part.
 fn marks(text: &str, html: &str) -> Option<Vec<Mark>> {
-    let mut lines = text.split('\n');
+    let mut lines = lines(text);
     let mut marks: Vec<Mark> = Vec::new();
     let mut open: Vec<(u32, Look)> = Vec::new();
     let (mut at, mut line_end) = (0, None);
@@ -300,10 +298,9 @@ fn marks(text: &str, html: &str) -> Option<Vec<Mark>> {
             rest = after;
             match tag {
                 "div" | "li" => {
-                    let line = lines.next()?;
-                    at = line_end.map_or(0, |end: u32| end + 1);
-                    line_end = Some(at + units(line));
-                    at += units(&line[..Item::of(line).map_or(0, |item| item.marker)]);
+                    let (start, line) = lines.next()?;
+                    line_end = Some(start + units(line));
+                    at = start + units(&line[..Item::of(line).map_or(0, |item| item.marker)]);
                 }
                 "/div" | "/li" if line_end == Some(at) => {}
                 "br" | "ul" | "/ul" | "/ol" => {}

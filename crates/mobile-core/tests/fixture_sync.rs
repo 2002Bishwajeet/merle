@@ -326,7 +326,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     let write = |to: &str, subject: &str| {
         let writing = store.clone().write(account).unwrap();
         let mut fields = writing.draft().unwrap().fields;
-        fields.to = typed_people(to, true).people;
+        fields.to = typed_people(Vec::new(), to, true).people;
         fields.subject = subject.to_owned();
         fields.body = RichText {
             text: "See you Thursday\n• the map".to_owned(),
@@ -341,7 +341,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     };
 
     // Closed first, so that the server has a copy in Drafts for sending to delete.
-    write(BOB.email, "The plan").put_away().unwrap();
+    assert!(write(BOB.email, "The plan").put_away().unwrap());
     store.sync(account, ALICE.password).unwrap();
     let saved = || {
         let drafts = folder_of(&store, FolderRole::Drafts);
@@ -356,9 +356,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     let writing = store.clone().edit_draft(drafts, thread).unwrap();
     let path = directory.path().join("picked");
     std::fs::write(&path, b"%PDF-1.4\n").unwrap();
-    writing
-        .attach("Plan.pdf".to_owned(), &path.to_string_lossy())
-        .unwrap();
+    writing.attach("Plan.pdf", &path.to_string_lossy()).unwrap();
 
     let (syncing, next) = watch(&store, account, ALICE.password);
     let id = writing.draft().unwrap().id;

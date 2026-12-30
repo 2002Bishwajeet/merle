@@ -2,19 +2,30 @@ import SwiftUI
 
 /// To, Cc or Bcc: the people in it, and what is being typed.
 struct AddressField: View {
-    let title: LocalizedStringKey
     let field: Composer.Field
     let composer: Composer
     @FocusState.Binding var focus: Composer.Field?
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var title: LocalizedStringKey {
+        switch field {
+        case .cc: "Cc"
+        case .bcc: "Bcc"
+        default: "To"
+        }
+    }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let line =
+            textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        line {
             Text(title).foregroundStyle(Color.mute).accessibilityHidden(true)
             FlowLayout {
                 ForEach(composer.people[field] ?? [], id: \.self) { person in
                     PersonChip(person: person) { composer.remove(person, from: field) }
                 }
-                TextField(title, text: Binding { composer.typed[field] ?? "" } set: { composer.typed[field] = $0 }, prompt: Text(verbatim: ""))
+                TextField(title, text: words, prompt: Text(verbatim: ""))
                     .focused($focus, equals: field)
                     .keyboardType(.emailAddress)
                     .textContentType(.emailAddress)
@@ -27,6 +38,7 @@ struct AddressField: View {
                     .accessibilityLabel(title)
             }
         }
+        .padding(.vertical, textSize.isAccessibilitySize ? 8 : 0)
         .frame(minHeight: 52)
         .contentShape(.rect)
         .onTapGesture { focus = field }
@@ -34,16 +46,8 @@ struct AddressField: View {
         .onChange(of: focus) { old, _ in if old == field { composer.leave(field) } }
     }
 
-    /// Return takes the first suggestion, then what was typed as it is, and on an empty field it goes on.
-    private func submit() {
-        if let first = composer.suggestions.first {
-            composer.add(first.person, to: field)
-        } else if composer.typed[field]?.isEmpty == false {
-            composer.leave(field)
-        } else {
-            focus = .subject
-            return
-        }
-        focus = field
-    }
+    private var words: Binding<String> { Binding { composer.typed[field] ?? "" } set: { composer.typed[field] = $0 } }
+
+    /// Return stays for the next person, and on an empty field it goes on.
+    private func submit() { focus = composer.enter(in: field) ? field : .subject }
 }

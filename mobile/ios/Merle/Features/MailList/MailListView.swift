@@ -7,8 +7,7 @@ struct MailListView: View {
     let session: Session
     let open: (UInt64) -> Void
     let compose: () -> Void
-    /// Opens a draft, with the reason it wasn't sent if it came back.
-    let openDraft: (UInt64, String?) -> Void
+    let openDraft: (UInt64) -> Void
     @State private var choosesMailbox = false
     @State private var signsInAgain = false
     @Namespace private var zoom
@@ -17,12 +16,12 @@ struct MailListView: View {
         List {
             SyncNotice(link: session.link) { signsInAgain = true }.plainRow()
             ForEach(session.unsent) { message in
-                Notice(words: message.reason, action: "Open message") { openDraft(message.id, message.reason) }.plainRow()
+                Notice(words: message.reason, action: "Open message") { openDraft(message.id) }.plainRow()
             }
             if list.isRead, list.lines.isEmpty, list.draftsHere.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
                 QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
             }
-            if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere) { openDraft($0, nil) }.plainRow() }
+            if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere, open: openDraft).plainRow() }
             ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
         }
         .listStyle(.plain)

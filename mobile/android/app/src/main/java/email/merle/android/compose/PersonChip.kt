@@ -23,7 +23,7 @@ import email.merle.core.Person
 
 /** Someone the message goes to, with a way to take them out. */
 @Composable
-fun PersonChip(person: Person, remove: () -> Unit) = Surface(Modifier.padding(vertical = 4.dp), CircleShape, MaterialTheme.colorScheme.secondaryContainer) {
+fun PersonChip(person: Person, remove: () -> Unit) = Surface(Modifier.padding(vertical = 4.dp), CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh) {
     Row(Modifier.padding(start = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Avatar(person, 24.dp)
         Text(person.name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,4 +1,5 @@
 import Observation
+import UIKit
 
 /// Whose mail is on this phone, and the sync that keeps it coming while the app is on screen. It outlives every
 /// screen: the ones that need mail get it from here.
@@ -34,6 +35,10 @@ final class Session {
     private(set) var unsent: [Unsent] = []
     private var list: MailList?
     private var isOnScreen = false
+    /// Messages handed over that no server has taken or refused yet.
+    private var handed: Set<UInt64> = []
+    /// The time the system gives the sync to send them after the app left the screen.
+    private var finishing = UIBackgroundTaskIdentifier.invalid
     private var syncing: Task<Void, Never>?
     private var reading: Task<Void, Never>?
     private var isStale = false
@@ -82,7 +87,37 @@ final class Session {
     func isOnScreen(_ isOnScreen: Bool) {
         guard isOnScreen != self.isOnScreen else { return }
         self.isOnScreen = isOnScreen
+        if isOnScreen, isFinishing { return finish() }
+        if !isOnScreen, isSending {
+            finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
+            if isFinishing { return }
+        }
         restart()
+    }
+
+    /// The message `draft` waits to be sent, which goes on when the app leaves the screen.
+    func handedOver(_ draft: UInt64) { handed.insert(draft) }
+
+    var isFinishing: Bool { finishing != .invalid }
+
+    private var isSending: Bool {
+        switch link {
+        case .waiting, .refused, .ended: false
+        case .connecting, .gettingMail, .inStep: !handed.isEmpty
+        }
+    }
+
+    /// Ends the time in the background, and the sync with it unless the app is on screen again.
+    private func finish() {
+        guard isFinishing else { return }
+        let time = finishing
+        finishing = .invalid
+        if !isOnScreen { restart() }
+        let stopping = isOnScreen ? nil : syncing
+        Task {
+            await stopping?.value
+            UIApplication.shared.endBackgroundTask(time)
+        }
     }
 
     /// Checks for new mail, and starts a sync that ended again.
@@ -120,10 +155,13 @@ final class Session {
             link = .inStep
             readAgain()
         case .problem(let words): list?.toast = Toast(text: words)
-        case .sent:
+        case .sent(let draft):
+            handed.remove(draft)
+            forget(draft)
             list?.toast = Toast(text: String(localized: "Sent"))
             readAgain()
         case .notSent(let draft, let words):
+            handed.remove(draft)
             forget(draft)
             unsent.append(Unsent(id: draft, reason: words))
             readAgain()
@@ -131,10 +169,15 @@ final class Session {
         case .refused(let reason): link = .refused(reason)
         case .ended(let reason): link = .ended(reason)
         }
+        if !isSending { finish() }
     }
 
-    /// The message `draft`, which wasn't sent, is being seen to.
-    func forget(_ draft: UInt64) { unsent.removeAll { $0.id == draft } }
+    /// The message `draft` is being seen to: why it wasn't sent, if it wasn't.
+    @discardableResult
+    func forget(_ draft: UInt64) -> String? {
+        guard let place = unsent.firstIndex(where: { $0.id == draft }) else { return nil }
+        return unsent.remove(at: place).reason
+    }
 
     /// Reads the list again, a few times a second at most: a first sync changes it with every message.
     private func readAgain() {

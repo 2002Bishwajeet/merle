@@ -26,17 +26,15 @@ struct ToolsBar: View {
         }
         .fileImporter(isPresented: $picksFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { picked in
             switch picked {
-            case .success(let files): Task { for file in files { await composer.attach(file) } }
-            case .failure(let error): composer.fail(error.words)
+            case .success(let files): files.forEach { composer.attach($0) }
+            case .failure(let error): composer.problem = error.words
             }
         }
         // As JPEG where a photo isn't one, which every mail app opens.
         .photosPicker(isPresented: $picksPhoto, selection: $photos, preferredItemEncoding: .compatible)
         .onChange(of: photos) {
-            let picked = photos
-            guard !picked.isEmpty else { return }
-            photos = []
-            Task { for photo in picked { await attach(photo) } }
+            photos.forEach { composer.attach($0) }
+            if !photos.isEmpty { photos = [] }
         }
     }
 
@@ -61,15 +59,5 @@ struct ToolsBar: View {
             .contentShape(.rect)
         }
         .accessibilityLabel(words)
-    }
-
-    private func attach(_ photo: PhotosPickerItem) async {
-        do {
-            guard let file = try await photo.loadTransferable(type: PickedPhoto.self)?.file else { return }
-            await composer.attach(file)
-            try FileManager.default.removeItem(at: file.deletingLastPathComponent())
-        } catch {
-            composer.fail(error.words)
-        }
     }
 }

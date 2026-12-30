@@ -26,11 +26,9 @@ struct SuggestionRow: View {
                     .foregroundStyle(Color.ok)
                 }
             }
-            .padding(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
-            .background(isFirst ? Color.selected : .clear, in: .rect(cornerRadius: 12))
-            .contentShape(.rect)
+            .padding(8)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle(background: isFirst ? .selected : .clear))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }

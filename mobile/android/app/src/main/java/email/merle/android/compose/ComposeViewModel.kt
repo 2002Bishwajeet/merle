@@ -10,6 +10,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import email.merle.android.R
 import email.merle.android.compose.ComposeUiState.Ending
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
@@ -207,7 +208,12 @@ class ComposeViewModel(
         when {
             problem != null -> _uiState.update { it.copy(problem = Words.Said(problem)) }
             !asItIs && state.questions.isNotEmpty() -> _uiState.update { it.copy(asks = true) }
-            else -> end { it.send(); Ending.Sent }
+            else -> end {
+                it.send()
+                // Before the sync hears of it: its "Sent" comes after this.
+                mail.tell(Words.Own(R.string.sending))
+                Ending.Sent
+            }
         }
     }
 

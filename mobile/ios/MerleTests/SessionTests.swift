@@ -74,8 +74,37 @@ struct SessionTests {
         // Tried again, it comes back once.
         session.hear(.notSent(draft: 7, words: "still nobody"))
         #expect(session.unsent.map(\.reason) == ["too large", "still nobody"])
-        session.forget(7)
+        #expect(session.forget(7) == "still nobody")
         #expect(session.unsent.map(\.id) == [9])
+        // Corrected and sent some other way, it is no longer unsent.
+        session.hear(.sent(draft: 9))
+        #expect(session.unsent.isEmpty)
+        #expect(session.forget(9) == nil)
+    }
+
+    @Test func theSyncGoesOnInTheBackgroundUntilWhatWasHandedOverIsSent() async throws {
+        let session = try await signedIn()
+        session.isOnScreen(true)
+        session.isOnScreen(false)
+        #expect(!session.isFinishing, "there is nothing to send")
+
+        session.isOnScreen(true)
+        session.handedOver(7)
+        session.isOnScreen(false)
+        #expect(session.isFinishing)
+        session.hear(.changed)
+        #expect(session.isFinishing)
+        session.hear(.sent(draft: 7))
+        #expect(!session.isFinishing)
+
+        session.isOnScreen(true)
+        session.handedOver(8)
+        session.isOnScreen(false)
+        session.isOnScreen(true)
+        #expect(!session.isFinishing, "it is on screen again")
+        session.isOnScreen(false)
+        session.hear(.waiting(reason: "no network"))
+        #expect(!session.isFinishing, "it can't be sent now")
     }
 
     @Test func aMissingPasswordAsksToSignInAgain() async throws {

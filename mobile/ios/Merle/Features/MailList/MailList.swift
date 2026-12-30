@@ -20,7 +20,7 @@ final class MailList {
     private(set) var lines: [Line] = []
     private(set) var rows: [UInt64: ThreadSummary] = [:]
     /// In Drafts, those that only this phone has.
-    private(set) var draftsHere: [DraftSummary] = []
+    private(set) var draftsHere: [ThreadSummary] = []
     var toast: Toast?
 
     private var loading: Set<UInt64> = []
