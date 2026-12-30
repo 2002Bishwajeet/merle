@@ -1,13 +1,6 @@
 import Foundation
 import Observation
 
-/// What the app just did, and the change to take back where there is one.
-struct Toast {
-    let id = UUID()
-    let text: String
-    var change: Undoable?
-}
-
 /// A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen.
 @MainActor @Observable
 final class MailList {
@@ -15,16 +8,6 @@ final class MailList {
         case opening
         case ready
         case failed(String)
-    }
-
-    struct Line: Identifiable, Equatable, Sendable {
-        enum ID: Hashable, Sendable {
-            case day(Date)
-            case thread(UInt64)
-        }
-
-        let id: ID
-        let position: Int
     }
 
     /// How many rows are asked for at once, and how far from the row on screen they are kept.
@@ -160,53 +143,5 @@ final class MailList {
     /// For what the mockups show and nobody has built yet.
     func notBuilt(_ name: String) {
         toast = Toast(text: "\(name) isn't built yet")
-    }
-}
-
-extension MailList.Line {
-    /// `listed`, newest first, with a heading above the first conversation of each day.
-    static func lines(of listed: [Listed], in calendar: Calendar) -> [Self] {
-        var lines: [Self] = []
-        lines.reserveCapacity(listed.count + listed.count / 8)
-        var day: DateInterval?
-        for conversation in listed {
-            if let date = conversation.date, day.map({ date < $0.start || date >= $0.end }) ?? true,
-                let its = calendar.dateInterval(of: .day, for: date)
-            {
-                day = its
-                lines.append(Self(id: .day(its.start), position: lines.count))
-            }
-            lines.append(Self(id: .thread(conversation.id), position: lines.count))
-        }
-        return lines
-    }
-}
-
-extension Folder {
-    var canArchive: Bool { ![.archive, .trash, .junk, .drafts].contains(role) }
-    var canTrash: Bool { role != .trash }
-
-    var title: String {
-        switch role {
-        case .inbox: String(localized: "Inbox")
-        case .sent: String(localized: "Sent")
-        case .drafts: String(localized: "Drafts")
-        case .trash: String(localized: "Trash")
-        case .archive: String(localized: "Archive")
-        case .junk: String(localized: "Junk")
-        case .other: name
-        }
-    }
-
-    var icon: String {
-        switch role {
-        case .inbox: "inbox"
-        case .sent: "send"
-        case .drafts: "file-pen"
-        case .trash: "trash"
-        case .archive: "archive"
-        case .junk: "octagon-alert"
-        case .other: "folder"
-        }
     }
 }

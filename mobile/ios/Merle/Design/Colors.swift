@@ -40,21 +40,3 @@ private extension UIColor {
         self.init(red: channel(16), green: channel(8), blue: channel(0), alpha: 1)
     }
 }
-
-extension TrustTone {
-    var color: Color {
-        switch self {
-        case .good: .ok
-        case .unchecked: .mute
-        case .failed: .failed
-        }
-    }
-
-    @MainActor var icon: Icon {
-        switch self {
-        case .good: Icon("badge-check")
-        case .unchecked: Icon("triangle-alert")
-        case .failed: Icon("shield-alert")
-        }
-    }
-}

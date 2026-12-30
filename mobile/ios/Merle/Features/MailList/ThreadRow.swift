@@ -1,0 +1,82 @@
+import SwiftUI
+
+struct ThreadRow: View {
+    let thread: ThreadSummary?
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var unread: Bool { thread?.unread == true }
+    private var weight: Font.Weight { unread ? .semibold : .regular }
+
+    var body: some View {
+        Group {
+            if textSize.isAccessibilitySize { large } else { usual }
+        }
+        .padding(.horizontal, 20)
+        .overlay(alignment: .topLeading) {
+            if unread {
+                Circle().fill(Color.cta).frame(width: 8, height: 8).padding(EdgeInsets(top: 32, leading: 4, bottom: 0, trailing: 0))
+            }
+        }
+        .redacted(reason: thread == nil ? .placeholder : [])
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var usual: some View {
+        HStack(spacing: 12) {
+            if let thread { Avatar(thread.person) } else { Circle().fill(Color.field).frame(width: 40, height: 40) }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    name.lineLimit(1)
+                    if let thread, thread.messages > 1 {
+                        Text(thread.messages, format: .number).font(.footnote).foregroundStyle(Color.mute)
+                    }
+                    Spacer(minLength: 0)
+                    if thread?.starred == true { Icon(.starFill, size: 14).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 } }
+                    time
+                }
+                Text("\(subject)  \(Text(preview).foregroundStyle(Color.mute))").font(.subheadline).lineLimit(1)
+            }
+        }
+        .frame(minHeight: 72)
+    }
+
+    /// The largest text has a line for each thing, and no avatar or preview.
+    private var large: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            name.lineLimit(2)
+            time
+            subject.font(.subheadline).lineLimit(3)
+        }
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var name: some View { Text(thread?.person.name ?? "Someone").fontWeight(weight) }
+    private var subject: Text { Text(thread?.subject ?? String(localized: "No subject")).fontWeight(weight) }
+    private var preview: String {
+        guard let thread else { return "The start of the message" }
+        return thread.encrypted ? String(localized: "Encrypted message") : thread.snippet
+    }
+
+    private var time: some View {
+        Text(thread?.date?.formatted(date: .omitted, time: .shortened) ?? "")
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(unread ? Color.ink : Color.mute)
+            .fixedSize()
+    }
+
+    private var spoken: String {
+        guard let thread else { return "" }
+        return [
+            unread ? String(localized: "Unread") : nil,
+            thread.person.name,
+            thread.subject ?? String(localized: "No subject"),
+            preview,
+            thread.date?.formatted(date: .omitted, time: .shortened),
+            thread.messages > 1 ? String(localized: "\(thread.messages) messages") : nil,
+            thread.starred ? String(localized: "Starred") : nil,
+        ].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
