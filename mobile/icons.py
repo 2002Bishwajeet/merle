@@ -12,8 +12,8 @@ from pathlib import Path
 ICONS = {
     name: name
     for name in (
-        "archive arrow-left badge-check check chevron-down chevron-left chevron-right circle-check ellipsis file-pen "
-        "folder folders image-off inbox lock octagon-alert paperclip reply search send settings shield-alert square-pen star "
+        "archive arrow-left badge-check chevron-down chevron-right circle-check ellipsis file-pen "
+        "folder folders inbox lock octagon-alert paperclip reply search send shield-alert square-pen star "
         "trash triangle-alert"
     ).split()
 } | {"close": "x"}

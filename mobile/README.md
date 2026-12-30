@@ -2,6 +2,8 @@
 
 Two native apps, SwiftUI for iPhone and Jetpack Compose for Android, on the engine the desktop app uses. The Rust code runs on the phone, so mail syncs, is stored and is decrypted there, without a server of ours.
 
+The iPhone app is built on the system's bars and Liquid Glass, the Android app on Material 3 Expressive, both in the desktop's colours. Each has a folder for the list, the reader and the protection sheet, and one, `design`, for what they share.
+
 | Path | What it is |
 |---|---|
 | `../crates/mobile-core` | The calls both apps make, as plain records and one object. UniFFI writes the Swift and Kotlin for it. |
@@ -14,7 +16,7 @@ Today both apps open an encrypted store on the phone, page through 10,000 made-u
 
 ## iPhone
 
-Needs a Mac with Xcode, Rust and `brew install xcodegen`.
+For iOS 26 and later. Needs a Mac with Xcode, Rust and `brew install xcodegen`.
 
 ```sh
 mobile/build-ios.sh
@@ -27,7 +29,7 @@ Run `mobile/build-ios.sh` again after a change in Rust or in `project.yml`.
 
 ## Android
 
-Needs Rust, a JDK 21, the Android SDK with NDK 27.1.12297006, and `cargo install cargo-ndk`. Gradle builds the Rust side itself.
+For Android 9 and later. Needs Rust, a JDK 21, the Android SDK with NDK 27.1.12297006, and `cargo install cargo-ndk`. Gradle builds the Rust side itself.
 
 ```sh
 cd mobile/android

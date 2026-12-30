@@ -1,0 +1,136 @@
+package email.merle.android.list
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ListItemShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import email.merle.android.R
+import email.merle.android.design.Avatar
+import email.merle.android.design.Mark
+import email.merle.android.design.isLargeText
+import email.merle.android.design.scaled
+import email.merle.android.design.timeOf
+import email.merle.core.ThreadSummary
+
+/** A conversation in the list. [thread] is null until its row is loaded. */
+@Composable
+fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, open: () -> Unit) {
+    val isLarge = isLargeText
+    val spoken = spokenOf(thread)
+    val archiveLabel = stringResource(R.string.archive)
+    SegmentedListItem(
+        onClick = open,
+        shapes = shapes,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = spoken
+            if (archive != null) customActions = listOf(CustomAccessibilityAction(archiveLabel) { archive(); true })
+        },
+        leadingContent = if (isLarge) null else ({ Sender(thread) }),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The largest text has a line for each thing, and no avatar or preview.
+        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread) else ShortText(thread) }
+    }
+}
+
+/** What TalkBack says for a row. */
+@Composable
+private fun spokenOf(thread: ThreadSummary?): String {
+    if (thread == null) return ""
+    val messages = thread.messages.toInt()
+    return listOfNotNull(
+        stringResource(R.string.unread).takeIf { thread.unread },
+        thread.person.name,
+        thread.shownSubject,
+        thread.preview,
+        thread.time,
+        if (messages > 1) pluralStringResource(R.plurals.messages, messages, messages) else null,
+        stringResource(R.string.starred).takeIf { thread.starred },
+    ).filter(String::isNotEmpty).joinToString(", ")
+}
+
+private val ThreadSummary.shownSubject: String @Composable get() = subject ?: stringResource(R.string.no_subject)
+private val ThreadSummary.preview: String @Composable get() = if (encrypted) stringResource(R.string.encrypted_message) else snippet
+private val ThreadSummary.time: String @Composable get() = date?.let { timeOf(it) }.orEmpty()
+private val ThreadSummary?.weight get() = if (this?.unread == true) FontWeight.SemiBold else FontWeight.Normal
+
+@Composable
+private fun Sender(thread: ThreadSummary?) = Box(contentAlignment = Alignment.CenterStart) {
+    if (thread == null) {
+        Box(Modifier.size(40.dp.scaled).background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape))
+    } else {
+        Avatar(thread.person)
+    }
+    if (thread?.unread == true) Box(Modifier.offset(x = (-12).dp).size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+}
+
+@Composable
+private fun ShortText(thread: ThreadSummary?) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Text(
+                thread?.person?.name.orEmpty(),
+                Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = thread.weight,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (thread != null && thread.messages > 1uL) {
+                Text(thread.messages.toString(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+        if (thread?.starred == true) Mark(R.drawable.ic_star_fill, colors.onSurface, size = 14.dp, modifier = Modifier.padding(horizontal = 6.dp))
+        Text(thread?.time.orEmpty(), style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
+    }
+    val subject = thread?.shownSubject.orEmpty()
+    val preview = thread?.preview.orEmpty()
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = thread.weight)) { append(subject) }
+            withStyle(SpanStyle(colors.onSurfaceVariant)) { append("  $preview") }
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun TallText(thread: ThreadSummary?) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+    val isUnread = thread?.unread == true
+    Text(thread?.person?.name.orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = thread.weight, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (isUnread) Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+        Text(thread?.time.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
+    }
+    Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 3, overflow = TextOverflow.Ellipsis)
+}

@@ -2,7 +2,6 @@
 <resources>
     <string name="app_name">Merle</string>
     <string name="undo">Undo</string>
-    <string name="close">Close</string>
     <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
     <string name="not_built">%1$s isn\'t built yet</string>

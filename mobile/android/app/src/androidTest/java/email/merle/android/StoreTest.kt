@@ -4,6 +4,19 @@ import android.net.Uri
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import email.merle.android.data.StoreKey
+import email.merle.android.data.addSampleMail
+import email.merle.android.data.words
+import email.merle.android.list.KEPT
+import email.merle.android.list.Line
+import email.merle.android.list.MailListUiState
+import email.merle.android.list.PAGE
+import email.merle.android.list.linesOf
+import email.merle.android.reader.ReaderUiState
+import email.merle.android.reader.linked
+import email.merle.android.reader.opens
+import email.merle.android.reader.opensWith
+import email.merle.android.reader.read
 import email.merle.core.Body
 import email.merle.core.FolderRole
 import email.merle.core.KeyState
@@ -70,10 +83,10 @@ class StoreTest {
         val nora = store.threads(inbox.id, ids).first { it.person.name.startsWith("Nora") }
         val conversation = store.conversation(inbox.id, nora.id)
         val newest = store.openMessage(conversation.messages.last().id, false)
-        val reader = ReaderState(nora.id, inbox, conversation, mapOf(newest.id to newest))
+        val reader = ReaderUiState(inbox, conversation, mapOf(newest.id to newest))
         assertEquals(6, conversation.messages.size)
         assertEquals(4, reader.parts.size)
-        assertEquals(ReaderState.Part.More(3), reader.parts[1])
+        assertEquals(ReaderUiState.Part.More(3), reader.parts[1])
         assertEquals(6, reader.copy(showsAll = true).parts.size)
     }
 
@@ -98,7 +111,7 @@ class StoreTest {
 
     @Test
     fun rowsFarFromTheScreenAreLetGo() {
-        val state = (0 until 1_000 step PAGE).fold(ListState(lines = List(1_000) { Line.Thread(it.toULong()) })) { state, position ->
+        val state = (0 until 1_000 step PAGE).fold(MailListUiState(lines = List(1_000) { Line.Thread(it.toULong()) })) { state, position ->
             state.with(state.pageAt(position).map(::row), position)
         }
         assertFalse(0uL in state.rows)

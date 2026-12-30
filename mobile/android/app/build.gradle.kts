@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -8,6 +9,8 @@ android {
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
+    // Without it Gradle packages the Rust library with its symbol table, 1 MB of the download.
+    ndkVersion = "27.1.12297006"
 
     defaultConfig {
         applicationId = "email.merle.android"
@@ -72,6 +75,8 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.viewmodel.compose)
+    implementation(libs.navigation.compose)
+    implementation(libs.serialization.core)
     implementation(libs.jna) { artifact { type = "aar" } }
 
     androidTestImplementation(libs.test.junit)
