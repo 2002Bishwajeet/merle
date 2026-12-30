@@ -26,6 +26,8 @@ pub enum SyncNews {
     Problem { words: String },
     /// A message that was handed over is on its way to who it is for.
     Sent { draft: u64 },
+    /// A message that is due waits for the server, and goes as soon as it can be reached.
+    Queued { draft: u64 },
     /// A message wasn't sent, or may not have been. It is being written again, and `words` say why.
     NotSent { draft: u64, words: String },
     /// The server can't be reached or trusted. The sync tries again by itself.
@@ -75,12 +77,12 @@ impl MailStore {
             self.place.clone(),
             sender,
         );
-        let (wake, place) = (worker.waker(), self.place.clone());
+        let (wake, place, queued) = (worker.waker(), self.place.clone(), self.queued.clone());
         runtime.spawn(async move {
             let mut failed = HashSet::new();
             while let Some(report) = reports.recv().await {
                 if let Report::Sending(_, drafts) = report {
-                    let news: Vec<SyncNews> = drafts.into_iter().filter_map(of_sending).collect();
+                    let news = of_sending(drafts, &mut queued.lock().unwrap_or_else(PoisonError::into_inner));
                     // What can't be tidied now is by the next sync.
                     if let Ok(mut store) = Store::open(&place.0, &place.1) {
                         tidy(&mut store, &account, &news).ok();
@@ -191,10 +193,17 @@ fn tidy(store: &mut Store, account: &Account, news: &[SyncNews]) -> Result<(), M
     Ok(())
 }
 
-fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
+/// Those in `queued` were said to wait already: every try reports them again.
+fn of_sending(drafts: Vec<(u64, Sending)>, queued: &mut HashSet<u64>) -> Vec<SyncNews> {
+    let news = drafts.into_iter().map(of_draft);
+    news.filter(|news| !matches!(news, SyncNews::Queued { draft } if !queued.insert(*draft)))
+        .collect()
+}
+
+fn of_draft((draft, sending): (u64, Sending)) -> SyncNews {
     let words = match sending {
-        Sending::Sent => return Some(SyncNews::Sent { draft }),
-        Sending::Waiting => return None,
+        Sending::Sent => return SyncNews::Sent { draft },
+        Sending::Waiting => return SyncNews::Queued { draft },
         Sending::Failed { subject, why } => {
             let message = match subject.as_str() {
                 "" => "the message".to_owned(),
@@ -213,7 +222,7 @@ fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
             )
         }
     };
-    Some(SyncNews::NotSent { draft, words })
+    SyncNews::NotSent { draft, words }
 }
 
 fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
@@ -308,6 +317,16 @@ mod tests {
             total: 1,
         };
         assert_eq!(heard(arrived), Some(SyncNews::Changed));
+    }
+
+    #[test]
+    fn a_message_waiting_for_the_server_is_told_once() {
+        let mut queued = HashSet::from([7]);
+        let mut tell = |drafts: Vec<(u64, Sending)>| of_sending(drafts, &mut queued);
+        let both = vec![(7, Sending::Waiting), (8, Sending::Waiting)];
+        assert_eq!(tell(both.clone()), [SyncNews::Queued { draft: 8 }]);
+        assert_eq!(tell(both), []);
+        assert_eq!(tell(vec![(8, Sending::Sent)]), [SyncNews::Sent { draft: 8 }]);
     }
 
     #[test]

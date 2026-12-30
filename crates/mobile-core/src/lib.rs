@@ -24,9 +24,9 @@ mod tabs;
 mod testing;
 mod unsubscribe;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use engine::{Account, AccountId, Address, Category, Mailbox, MailboxId, MailboxRole, ThreadId};
@@ -46,7 +46,7 @@ pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone}
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
 pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
-pub use sending::{Leaving, ScheduledMessage};
+pub use sending::{Leaving, ScheduledGroup};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
@@ -239,6 +239,8 @@ pub struct MailStore {
     store: Mutex<Store>,
     /// Where it is, for the connections a sync opens beside it.
     place: (PathBuf, Key),
+    /// The messages the news said are waiting for the server, so it says so once for each.
+    queued: Arc<Mutex<HashSet<u64>>>,
 }
 
 #[uniffi::export]
@@ -259,6 +261,7 @@ impl MailStore {
         Ok(Self {
             store: Mutex::new(store),
             place,
+            queued: Arc::default(),
         })
     }
 
@@ -358,6 +361,10 @@ impl MailStore {
 impl MailStore {
     fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn queued(&self) -> MutexGuard<'_, HashSet<u64>> {
+        self.queued.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

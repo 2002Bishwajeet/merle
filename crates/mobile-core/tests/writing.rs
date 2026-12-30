@@ -454,9 +454,14 @@ fn handed_over(store: &Arc<MailStore>, subject: &str, at: Option<SystemTime>) ->
 }
 
 fn scheduled(store: &MailStore) -> Vec<(u64, Leaving)> {
-    let scheduled = store.scheduled().unwrap().into_iter();
-    scheduled
-        .map(|message| (message.row.id, message.leaving))
+    let groups = store.scheduled().unwrap().into_iter();
+    groups
+        .flat_map(|group| {
+            group
+                .messages
+                .into_iter()
+                .map(move |message| (message.id, group.leaving))
+        })
         .collect()
 }
 
@@ -499,7 +504,7 @@ fn a_scheduled_message_can_be_changed_moved_or_sent_now() {
     let (_directory, store) = samples();
     let at = tomorrow();
     let draft = handed_over(&store, "Lisbon in March", Some(at));
-    let row = store.scheduled().unwrap().remove(0).row;
+    let row = store.scheduled().unwrap().remove(0).messages.remove(0);
     assert_eq!(
         (row.id, row.subject.as_deref(), row.person.email.as_str()),
         (draft, Some("Lisbon in March"), "nora@example.org")
@@ -521,6 +526,124 @@ fn a_scheduled_message_can_be_changed_moved_or_sent_now() {
 }
 
 #[test]
+fn a_time_that_has_passed_while_it_was_picked_sends_nothing() {
+    let (_directory, store) = samples();
+    let passed = SystemTime::now() - Duration::from_secs(60);
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("nora@example.org"));
+    assert!(matches!(
+        writing.send(Some(passed)),
+        Err(MailError::CannotDo { .. })
+    ));
+    assert_eq!(scheduled(&store), []);
+    let at = tomorrow();
+    assert_eq!(writing.send(Some(at)).unwrap(), at, "it can still be sent");
+
+    let draft = writing.draft().unwrap().id;
+    assert!(matches!(
+        store.send_at(draft, Some(passed)),
+        Err(MailError::CannotDo { .. })
+    ));
+    assert_eq!(scheduled(&store), [(draft, Leaving::At { at })]);
+}
+
+#[test]
+fn sending_says_when_the_time_to_undo_is_over() {
+    let (directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("nora@example.org"));
+    let leaves = writing.send(None).unwrap();
+    let kept = beside(&directory).next_send_at(engine::AccountId(account(&store)));
+    assert_eq!(kept.unwrap(), Some(leaves));
+}
+
+#[test]
+fn what_goes_out_in_the_same_minute_or_waits_for_the_server_is_one_group() {
+    let (_directory, store) = samples();
+    let minute = tomorrow()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60;
+    let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(minute * 60 + seconds);
+    let first = handed_over(&store, "First", Some(at(1)));
+    let next_minute = handed_over(&store, "Next minute", Some(at(60)));
+    let second = handed_over(&store, "Second", Some(at(59)));
+    let waiting = [
+        handed_over(&store, "Waiting", None),
+        handed_over(&store, "Waiting too", None),
+    ];
+    store.send_undoable_now().unwrap();
+    let groups = store.scheduled().unwrap().into_iter();
+    let ids = groups.map(|group| {
+        group
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        [waiting.to_vec(), vec![first, second], vec![next_minute]]
+    );
+}
+
+#[test]
+fn a_scheduled_message_is_deleted_and_one_being_written_is_not() {
+    let (_directory, store) = samples();
+    let draft = handed_over(&store, "Never mind", Some(tomorrow()));
+    store.delete_scheduled(draft).unwrap();
+    assert_eq!(scheduled(&store), []);
+    assert!(
+        store.clone().open_draft(draft).is_err(),
+        "it isn't left in Drafts"
+    );
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.subject = "Kept".to_owned());
+    let kept = writing.draft().unwrap().id;
+    assert!(matches!(store.delete_scheduled(kept), Err(MailError::Gone)));
+    assert!(store.open_draft(kept).is_ok());
+}
+
+#[test]
+fn why_a_message_is_encrypted_or_not_is_said() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    let to = |typed: &str| {
+        changed(&writing, |fields| fields.to = people(typed));
+        writing.state().encryption
+    };
+    let rule = "Everyone needs a key before Merle can encrypt.";
+    assert_eq!(writing.state().encryption, rule);
+    let nora = "Nora Lindqvist <nora@example.org>";
+    assert_eq!(to(nora), format!("{rule} Nora has none that Merle knows."));
+    assert_eq!(
+        to(&format!(
+            "{nora}, pim@example.org, \"Conti, Paola\" <paola@example.net>, ines@example.org"
+        )),
+        format!("{rule} Nora, pim@example.org and Conti, Paola have none that Merle knows.")
+    );
+    store.find_key("paola@example.net").unwrap();
+    writing.check_keys().unwrap();
+    assert_eq!(to("paola@example.net"), rule, "hers was found and isn't in use");
+    assert_eq!(to("ines@example.org"), "Only the people it goes to can read it.");
+    let off = writing.set_encrypted(false).unwrap();
+    assert_eq!(off.encryption, "Everyone has a key, so Merle can encrypt it.");
+}
+
+#[test]
+fn someone_in_two_fields_is_named_once_by_their_first_name() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| {
+        fields.to = people("Nora Lindqvist <nora@example.org>");
+        fields.cc = people("NORA@example.org, pim@example.org");
+    });
+    let given: Vec<_> = writing.recipients().into_iter().map(|to| to.given).collect();
+    assert_eq!(given, ["Nora", "pim@example.org"]);
+}
+
+#[test]
 fn everyone_a_message_goes_to_is_named_with_their_key() {
     let (_directory, store) = samples();
     let writing = store.clone().write(account(&store)).unwrap();
@@ -537,7 +660,12 @@ fn everyone_a_message_goes_to_is_named_with_their_key() {
         keys(),
         [
             ("ines@example.org".to_owned(), RecipientKey::Ready),
-            ("nora@example.org".to_owned(), RecipientKey::Missing)
+            (
+                "nora@example.org".to_owned(),
+                RecipientKey::Missing {
+                    domain: "example.org".to_owned()
+                }
+            )
         ]
     );
 
@@ -557,7 +685,7 @@ fn everyone_a_message_goes_to_is_named_with_their_key() {
         writing.check_keys().unwrap()
     };
     decide(KeyDecision::Rejected);
-    assert_eq!(keys()[0].1, RecipientKey::Missing);
+    assert!(matches!(keys()[0].1, RecipientKey::Missing { .. }));
     changed(&writing, |fields| fields.cc.clear());
     assert!(
         decide(KeyDecision::Accepted).encrypted,
@@ -572,9 +700,12 @@ fn a_key_found_online_is_used_once_it_is_accepted() {
     let writing = store.clone().write(account(&store)).unwrap();
     changed(&writing, |fields| fields.to = people("paola@example.net"));
     let key = || writing.recipients().remove(0).key;
-    assert_eq!(key(), RecipientKey::Missing);
+    let missing = RecipientKey::Missing {
+        domain: "example.net".to_owned(),
+    };
+    assert_eq!(key(), missing);
 
-    assert!(store.find_key("Paola@example.net").unwrap());
+    assert_eq!(store.find_key("Paola@example.net").unwrap(), None);
     assert!(!writing.check_keys().unwrap().encrypted, "nobody accepted it");
     let RecipientKey::NotInUse { key: found } = key() else {
         panic!("it isn't kept: {:?}", key());
@@ -586,7 +717,13 @@ fn a_key_found_online_is_used_once_it_is_accepted() {
     assert!(writing.check_keys().unwrap().encrypted);
     assert_eq!(key(), RecipientKey::Ready);
 
-    assert!(!store.find_key("nora@example.org").unwrap());
+    let kept = store.find_key("paola@example.net").unwrap().unwrap();
+    assert!(
+        kept.ends_with("but kept the one you already decided on."),
+        "{kept}"
+    );
+    let nothing = store.find_key("nora@example.org").unwrap();
+    assert_eq!(nothing.as_deref(), Some("No key found for nora@example.org."));
     let failed = store.find_key("offline@example.net").unwrap_err().to_string();
     assert_eq!(
         failed,

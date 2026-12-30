@@ -7,14 +7,17 @@ use crate::{MailError, MailStore};
 
 #[uniffi::export]
 impl MailStore {
-    /// Asks the domain of `email`, then keys.openpgp.org, for its key; both see the address. True when there is one,
-    /// which [`Writing::recipients`](crate::Writing::recipients) then has, unused until the user decides on it.
-    /// Blocks on the network.
-    pub fn find_key(&self, email: &str) -> Result<bool, MailError> {
+    /// Asks the domain of `email`, then keys.openpgp.org, for its key; both see the address. One found is with
+    /// [`Writing::recipients`](crate::Writing::recipients) then, unused until the user decides on it. Otherwise gives
+    /// what to say about it. Blocks on the network.
+    pub fn find_key(&self, email: &str) -> Result<Option<String>, MailError> {
         // On a connection of its own, as the network can take a while.
         let mut store = Store::open(&self.place.0, &self.place.1)?;
         match openpgp::find_key(&mut store, &client(), email) {
-            Ok(lookup) => Ok(lookup.found != Found::Nothing),
+            Ok(lookup) => Ok(match lookup.found {
+                Found::Nothing | Found::BesideDecided(_) => Some(lookup.to_string()),
+                Found::Kept(_) | Found::BesideUndecided { .. } => None,
+            }),
             Err(LookupFailed::Store(error)) => Err(error.into()),
             Err(LookupFailed::Unanswered { .. }) => Err(MailError::CannotDo {
                 why: format!(

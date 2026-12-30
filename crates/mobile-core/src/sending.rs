@@ -1,11 +1,13 @@
 //! Messages handed over to be sent: those that wait for their time or for the server, and how long one can be
 //! taken back. [`MailStore::open_draft`] takes one back.
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use mail_store::Departure;
+use engine::LocalDraft;
+use mail_store::{Departure, Store};
 
-use crate::compose::summary;
+use crate::compose::{discard, summary};
+use crate::filing::cannot;
 use crate::{MailError, MailStore, ThreadSummary};
 
 /// When a message handed over goes out.
@@ -30,38 +32,76 @@ impl From<Departure> for Leaving {
     }
 }
 
-/// A message under Scheduled. Its `row.id` is the draft's.
+impl Leaving {
+    /// Whether both go out in the same minute, or wait for the same thing.
+    fn is_with(self, other: Self) -> bool {
+        let minute = |at: SystemTime| {
+            at.duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs() / 60)
+        };
+        match (self, other) {
+            (Self::At { at }, Self::At { at: other }) => minute(at) == minute(other),
+            _ => self == other,
+        }
+    }
+}
+
+/// The messages under Scheduled that go out together. The `id` of each is the draft's.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct ScheduledMessage {
-    pub row: ThreadSummary,
+pub struct ScheduledGroup {
     pub leaving: Leaving,
+    pub messages: Vec<ThreadSummary>,
+}
+
+/// The time picked for something still to come. It may have passed while the user was deciding.
+pub(crate) fn to_come(at: SystemTime) -> Result<SystemTime, MailError> {
+    if at > SystemTime::now() {
+        Ok(at)
+    } else {
+        Err(cannot("Pick a time that hasn't passed yet."))
+    }
 }
 
 #[uniffi::export]
 impl MailStore {
     /// The messages of every account that go out later, or wait for the server, soonest first. One that can
     /// still be undone isn't among them yet.
-    pub fn scheduled(&self) -> Result<Vec<ScheduledMessage>, MailError> {
-        let scheduled = self.lock().scheduled_drafts()?;
-        let message = |(draft, departure): (_, Departure)| ScheduledMessage {
-            row: summary(draft, None),
-            leaving: departure.into(),
-        };
-        Ok(scheduled.into_iter().map(message).collect())
+    pub fn scheduled(&self) -> Result<Vec<ScheduledGroup>, MailError> {
+        let mut groups: Vec<ScheduledGroup> = Vec::new();
+        for (draft, departure) in self.lock().scheduled_drafts()? {
+            let (message, leaving) = (summary(draft, None), Leaving::from(departure));
+            match groups.iter_mut().find(|group| group.leaving.is_with(leaving)) {
+                Some(group) => group.messages.push(message),
+                None => groups.push(ScheduledGroup {
+                    leaving,
+                    messages: vec![message],
+                }),
+            }
+        }
+        Ok(groups)
     }
 
     /// Sends the message `draft`, handed over before, at another time, or now without one. The running sync is
     /// woken for it.
     pub fn send_at(&self, draft: u64, at: Option<SystemTime>) -> Result<(), MailError> {
+        let at = at.map(to_come).transpose()?;
         let mut store = self.lock();
-        let handed_over = store.draft(draft)?.is_some_and(|draft| draft.sending);
-        if !handed_over {
-            return Err(MailError::Gone);
+        handed_over(&store, draft)?;
+        if !store.reschedule(draft, at)? {
+            return Err(MailError::BeingSent);
         }
-        match store.reschedule(draft, at)? {
-            true => Ok(()),
-            false => Err(MailError::BeingSent),
+        self.queued().remove(&draft);
+        Ok(())
+    }
+
+    /// Deletes the message `draft`, handed over before, here and from the server's Drafts: it isn't sent.
+    pub fn delete_scheduled(&self, draft: u64) -> Result<(), MailError> {
+        let mut store = self.lock();
+        let message = handed_over(&store, draft)?;
+        if !store.unsend(draft)? {
+            return Err(MailError::BeingSent);
         }
+        discard(&mut store, &message)
     }
 
     /// Ends the time to undo of every message, as leaving the app does; how many there were. The running sync is
@@ -79,4 +119,11 @@ impl MailStore {
     pub fn set_undo_seconds(&self, seconds: u32) -> Result<(), MailError> {
         Ok(self.lock().set_undo_send_seconds(seconds)?)
     }
+}
+
+fn handed_over(store: &Store, draft: u64) -> Result<LocalDraft, MailError> {
+    store
+        .draft(draft)?
+        .filter(|draft| draft.sending)
+        .ok_or(MailError::Gone)
 }

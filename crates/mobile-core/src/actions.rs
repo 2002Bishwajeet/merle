@@ -12,6 +12,7 @@ use mail_store::{DeletedTab, FormerCategory, Store};
 
 use crate::filing::{away, cannot};
 use crate::reader::copies_of;
+use crate::sending::to_come;
 use crate::session::save_back_from_trash;
 use crate::tabs::category;
 use crate::{MailError, MailStore, place_of};
@@ -301,9 +302,7 @@ fn snooze(
     threads: &BTreeSet<ThreadId>,
     until: SystemTime,
 ) -> Result<Vec<Step>, MailError> {
-    if until <= SystemTime::now() {
-        return Err(cannot("Pick a time that hasn't passed yet."));
-    }
+    to_come(until)?;
     let mut steps = Vec::new();
     for &thread in threads {
         if !store.thread_messages(folder, thread)?.is_empty() {

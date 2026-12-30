@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
     AccountId, Address, Answer, Identities, LARGE_ATTACHMENTS, LocalDraft, MailboxId, MailboxRole, MessageId,
@@ -15,7 +15,7 @@ use mail_service::{draft_save, runtime, stream_part};
 use mail_store::Store;
 
 use crate::protection::sender_key;
-use crate::sending::Leaving;
+use crate::sending::{Leaving, to_come};
 use crate::sync::{WHOLE_MESSAGE_MAX, explain};
 use crate::{MailError, MailStore, Person, RichText, SenderKey, ThreadSummary, count, place_of};
 
@@ -78,6 +78,8 @@ pub struct DraftFile {
 pub struct DraftState {
     pub encrypted: bool,
     pub can_encrypt: bool,
+    /// Why it is encrypted or isn't, for the sheet that says so.
+    pub encryption: String,
     pub notes: Vec<DraftNote>,
     /// Why it can't be sent as it stands: to show once Send is tapped.
     pub problem: Option<String>,
@@ -170,6 +172,8 @@ pub(crate) fn summary(draft: LocalDraft, date: Option<SystemTime>) -> ThreadSumm
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Recipient {
     pub person: Person,
+    /// The first of their names, or the address of someone without one.
+    pub given: String,
     pub key: RecipientKey,
 }
 
@@ -184,7 +188,10 @@ pub enum RecipientKey {
     Unusable {
         why: String,
     },
-    Missing,
+    /// None is known. Looking for one asks `domain` first.
+    Missing {
+        domain: String,
+    },
 }
 
 /// A message being written. Each change is kept on the phone at once, so nothing is lost when the app ends.
@@ -595,17 +602,17 @@ impl Writing {
                 .then(|| sender_key(address, &store))
             {
                 Some(Some(key)) => RecipientKey::NotInUse { key },
-                _ => RecipientKey::Missing,
+                _ => RecipientKey::Missing {
+                    domain: email.rsplit('@').next().unwrap_or_default().to_owned(),
+                },
             }
         };
-        let mut going_to = written.typed_out();
-        going_to.to.append(&mut going_to.cc);
-        going_to.to.append(&mut going_to.bcc);
         let recipient = |address: &Address| Recipient {
             person: Person::of(Some(address)),
+            given: given(address).to_owned(),
             key: key(address),
         };
-        going_to.to.iter().map(recipient).collect()
+        written.going_to().iter().map(recipient).collect()
     }
 
     /// When the message was to go out, if it was under Scheduled until it was opened here: it isn't sent any more
@@ -628,9 +635,10 @@ impl Writing {
     }
 
     /// Hands the message over to be sent, by the running sync once it is woken: `at` a time, or without one when
-    /// [`MailStore::undo_seconds`] are over. Refused with [`MailError::CannotSend`] as long as something stops it.
+    /// [`MailStore::undo_seconds`] are over. Refused with [`MailError::CannotSend`] as long as something stops it,
+    /// and when `at` has passed. Gives when it goes.
     #[uniffi::method(default(at = None))]
-    pub fn send(&self, at: Option<SystemTime>) -> Result<(), MailError> {
+    pub fn send(&self, at: Option<SystemTime>) -> Result<SystemTime, MailError> {
         let mut written = self.lock();
         if written.over {
             return Err(MailError::Gone);
@@ -642,15 +650,23 @@ impl Writing {
             return Err(MailError::CannotSend { why });
         }
         written.keep(&mut store)?;
-        match at {
-            Some(at) => store.schedule(written.draft.id, at)?,
+        let id = written.draft.id;
+        let leaves = match at {
+            Some(at) => {
+                let at = to_come(at)?;
+                store.schedule(id, at)?;
+                at
+            }
             None => {
                 let undo = Duration::from_secs(store.undo_send_seconds()?.into());
-                store.hand_over(written.draft.id, Some(SystemTime::now() + undo))?;
+                let leaves = whole_seconds(SystemTime::now() + undo);
+                store.hand_over(id, Some(leaves))?;
+                leaves
             }
-        }
+        };
+        self.mail.queued().remove(&id);
         written.over = true;
-        Ok(())
+        Ok(leaves)
     }
 
     /// Ends the writing and leaves the message in Drafts, there and on the server; one with nothing in it is
@@ -726,6 +742,57 @@ impl Written {
         }
     }
 
+    /// Everyone it goes to, each once.
+    fn going_to(&self) -> Vec<Address> {
+        let mut going_to: Vec<Address> = Vec::new();
+        for address in self.typed_out().recipients() {
+            if !going_to
+                .iter()
+                .any(|to| to.email.eq_ignore_ascii_case(&address.email))
+            {
+                going_to.push(address);
+            }
+        }
+        going_to
+    }
+
+    /// Why it is encrypted or isn't.
+    fn encryption(&self, notes: &[DraftNote]) -> String {
+        let keys = &self.keys;
+        let kind = if keys.smime { "certificate" } else { "key" };
+        let going_to = self.going_to();
+        if keys.missing.is_empty() && !going_to.is_empty() {
+            return match (self.draft.encrypt, compose::encrypt_offered(keys)) {
+                (true, _) => match notes.iter().find(|note| note.stops) {
+                    Some(note) => note.words.clone(),
+                    None => "Only the people it goes to can read it.".to_owned(),
+                },
+                (false, true) => format!("Everyone has a {kind}, so Merle can encrypt it."),
+                (false, false) if keys.lapsed => {
+                    "Your own key has expired or was revoked, so Merle can't encrypt.".to_owned()
+                }
+                (false, false) => "You need a key of your own before Merle can encrypt.".to_owned(),
+            };
+        }
+        let rule = format!("Everyone needs a {kind} before Merle can encrypt.");
+        let known = |email: &String| {
+            keys.unaccepted.contains(email) || keys.unusable.iter().any(|(unusable, _)| unusable == email)
+        };
+        let without: Vec<&str> = going_to
+            .iter()
+            .filter(|to| keys.missing.contains(&to.email) && !known(&to.email))
+            .map(given)
+            .collect();
+        match without.split_last() {
+            None => rule,
+            Some((one, [])) => format!("{rule} {one} has none that Merle knows."),
+            Some((last, others)) => format!(
+                "{rule} {} and {last} have none that Merle knows.",
+                others.join(", ")
+            ),
+        }
+    }
+
     fn keep(&mut self, store: &mut Store) -> Result<(), MailError> {
         self.behind = true;
         store.put_draft(&self.draft)?;
@@ -779,6 +846,7 @@ impl Written {
         DraftState {
             encrypted: self.draft.encrypt,
             can_encrypt: compose::encrypt_offered(&self.keys),
+            encryption: self.encryption(&notes),
             notes,
             problem: self.stopped_by(),
             question: (!questions.is_empty()).then(|| questions.join(" ")),
@@ -826,7 +894,7 @@ pub(crate) fn save_to_server(
     Ok(store.draft_queued_for_server(draft)?)
 }
 
-fn discard(store: &mut Store, draft: &LocalDraft) -> Result<(), MailError> {
+pub(crate) fn discard(store: &mut Store, draft: &LocalDraft) -> Result<(), MailError> {
     store.remove_draft(draft.id)?;
     Ok(store.delete_draft_saves(draft.account, draft.id)?)
 }
@@ -847,6 +915,27 @@ fn addresses(people: Vec<Person>) -> Vec<Address> {
     people.into_iter().map(address).collect()
 }
 
+/// The first of someone's names: "Paola" of "Paola Conti". The whole of one written "Conti, Paola", and the address
+/// of someone without one.
+fn given(address: &Address) -> &str {
+    let name = address
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    match name {
+        Some(name) if name.contains(',') => name,
+        Some(name) => name.split_whitespace().next().unwrap_or(name),
+        None => &address.email,
+    }
+}
+
+/// `time` rounded up to a whole second, as the store keeps it.
+fn whole_seconds(time: SystemTime) -> SystemTime {
+    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    UNIX_EPOCH + Duration::from_secs(since.as_secs() + u64::from(since.subsec_nanos() > 0))
+}
+
 fn file(file: &engine::AttachedFile) -> Option<DraftFile> {
     Some(DraftFile {
         id: file.kept?,
@@ -864,6 +953,28 @@ mod tests {
 
     use super::*;
     use crate::{KeyDecision, Look, Mark};
+
+    #[test]
+    fn a_message_sent_again_can_wait_for_the_server_again() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("mail.db");
+        let store = Arc::new(MailStore::open(path.to_str().unwrap(), vec![7; 32]).unwrap());
+        store.add_sample_mail(1).unwrap();
+        let writing = store.clone().write(store.accounts().unwrap()[0].id).unwrap();
+        let mut fields = writing.draft().unwrap().fields;
+        fields.to = vec![Person::of(Some(&Address {
+            name: None,
+            email: "nora@example.org".into(),
+        }))];
+        writing.change(fields).unwrap();
+        let draft = writing.draft().unwrap().id;
+        store.queued().insert(draft);
+        writing.send(None).unwrap();
+        assert!(!store.queued().contains(&draft));
+        store.queued().insert(draft);
+        store.send_at(draft, None).unwrap();
+        assert!(!store.queued().contains(&draft));
+    }
 
     #[test]
     fn formatted_text_is_saved_as_html_with_plain_text_beside_it() {
