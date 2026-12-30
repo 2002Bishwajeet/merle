@@ -6,10 +6,11 @@ use engine::{Action, Error, KeyOrigin, Refusal, RuleRefused, StoreMode, TabRefus
 use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
-use mail_render::NotUnsubscribed;
 use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
+use mail_service::meeting::NotAnswered;
 use mail_service::openpgp::{Found, Lookup, LookupFailed};
 use mail_service::trust::{Doubt, Undecryptable};
+use mail_service::unsubscribe::NotUnsubscribed;
 use mail_service::{NotSent, Stopped, Unprotected, homebase};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
@@ -313,6 +314,19 @@ impl Said for NotUnsubscribed {
             Self::HostNotFound => text!("unsubscribe.host_not_found").into(),
             Self::Failed(detail) => detail.clone(),
         }
+    }
+}
+
+impl Said for NotAnswered {
+    fn said(&self) -> String {
+        match self {
+            Self::NotAGuest => text!("meeting.refused.not_a_guest"),
+            Self::NoOrganizer => text!("meeting.refused.no_organiser"),
+            Self::NoAnswer => text!("meeting.refused.no_answer"),
+            Self::NoKey => text!("meeting.refused.no_key"),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
     }
 }
 
@@ -810,7 +824,7 @@ pub(crate) mod tests {
         };
         let other_key = mail_pgp::Error::OtherKey("B0B2".into(), "B0B1".into());
         let key_too_large = mail_pgp::Error::KeyTooLarge("B0B1".into());
-        let errors: [(String, &dyn Said); 22] = [
+        let errors: [(String, &dyn Said); 26] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -829,6 +843,10 @@ pub(crate) mod tests {
                 NotUnsubscribed::HostNotFound.to_string(),
                 &NotUnsubscribed::HostNotFound,
             ),
+            (NotAnswered::NotAGuest.to_string(), &NotAnswered::NotAGuest),
+            (NotAnswered::NoOrganizer.to_string(), &NotAnswered::NoOrganizer),
+            (NotAnswered::NoAnswer.to_string(), &NotAnswered::NoAnswer),
+            (NotAnswered::NoKey.to_string(), &NotAnswered::NoKey),
             (Uneditable::Encrypted.to_string(), &Uneditable::Encrypted),
             (Uneditable::Attachments.to_string(), &Uneditable::Attachments),
             (Uneditable::Formatted.to_string(), &Uneditable::Formatted),

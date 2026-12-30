@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use engine::{Categories, Category, MailboxId, Settings, TabRule, Uid};
+use engine::{Categories, Category, MailboxId, Settings, TabRefused, TabRule, Uid};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -25,11 +25,11 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use mail_store::{TakenBy, ThreadRow};
 
-use crate::components::{Hint, Hinted as _, error_line, muted_line, page_field, small_button};
+use crate::components::{Hint, Hinted as _, muted_line, page_field, small_button};
 use crate::format;
 use crate::mail::{Mail, MailEvent, TabsHold};
 use crate::reasons::said;
-use crate::settings::controls::{open_button, rows, saved_stamp};
+use crate::settings::controls::{failed_line, open_button, rows, saved_stamp};
 use crate::settings::{SAVED_FOR, category_label, category_name};
 use crate::texts::listed;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -339,7 +339,7 @@ impl TabEditor {
                 1 => text!("tabs.new").to_string(),
                 n => format!("{} {n}", text!("tabs.new")),
             })
-            .find_map(|name| categories.free_name(None, &name).ok())
+            .find_map(|name| name_to_keep(categories, None, &name).ok())
             .unwrap_or_default();
         let added = self.mail.update(cx, |mail, cx| mail.add_tab(&name, cx));
         match added {
@@ -459,7 +459,7 @@ impl TabEditor {
             InputEvent::Change => {
                 let refused = self.open.as_ref().and_then(|open| {
                     let typed = open.name.read(cx).value();
-                    let named = self.categories(cx).free_name(Some(open.category), &typed);
+                    let named = name_to_keep(self.categories(cx), Some(open.category), &typed);
                     let refused = named.err().filter(|_| !typed.trim().is_empty())?;
                     Some((typed, not_saved(&said(refused))))
                 });
@@ -482,12 +482,15 @@ impl TabEditor {
         if typed == if open.fresh { "" } else { &kept } {
             return None;
         }
-        let name = match category_label(tab) == typed {
-            true => tab.label(),
-            false => typed,
-        };
         let mut named = Ok(());
-        let rename = |settings: &mut Settings| named = settings.categories.rename(tab, name);
+        let rename = |settings: &mut Settings| {
+            named = name_to_keep(&settings.categories, Some(tab), typed).and_then(|name| {
+                let tabs = &mut settings.categories.tabs;
+                let renamed = tabs.iter_mut().find(|kept| kept.category == tab);
+                renamed.ok_or(TabRefused::Deleted)?.name = name;
+                Ok(())
+            });
+        };
         let saved = self.mail.update(cx, |mail, cx| mail.change_settings(rename, cx));
         let kept = saved.map_err(said).and(named.map_err(said));
         if let (Ok(()), Some(open)) = (&kept, &mut self.open) {
@@ -633,6 +636,26 @@ impl TabEditor {
             cx.emit(TabEditorEvent::Delete(tab, name));
         }
     }
+}
+
+/// What the tab `tab`, or with `None` a new one, is kept as when the user calls it `typed`, unless
+/// another tab shows that name.
+fn name_to_keep(categories: &Categories, tab: Option<Category>, typed: &str) -> Result<String, TabRefused> {
+    let typed = typed.trim();
+    let kept = match tab {
+        Some(tab) if category_label(tab) == typed => tab.label(),
+        _ => typed,
+    };
+    let will_show = match tab {
+        Some(tab) if tab.label() == kept => category_label(tab),
+        _ => kept.to_owned().into(),
+    };
+    let mut shown = categories.clone();
+    for other in &mut shown.tabs {
+        other.name = category_name(categories, other.category).into();
+    }
+    shown.free_name(tab, &will_show)?;
+    Ok(kept.to_owned())
 }
 
 fn not_saved(error: &str) -> SharedString {
@@ -806,7 +829,7 @@ impl TabEditor {
 
     fn render_failed(&self, id: &str, cx: &App) -> Option<AnyElement> {
         let (_, reason) = self.failed.as_ref().filter(|(control, _)| control == id)?;
-        Some(said_wrong(id, reason, cx))
+        Some(failed_line(id, reason, cx))
     }
 
     fn render_row(
@@ -1011,7 +1034,7 @@ impl TabEditor {
             .then(|| self.summary(cx).map(|summary| summary_line(summary, cx)))
             .flatten();
         let refused = open.refused(cx);
-        let refused = refused.map(|refused| said_wrong(&name_id(tab), refused, cx));
+        let refused = refused.map(|refused| failed_line(&name_id(tab), refused, cx));
         let body = v_flex()
             .w_full()
             .pl(theme::tab_grip_width())
@@ -1061,15 +1084,6 @@ impl TabEditor {
             }));
         Some(body.into_any_element())
     }
-}
-
-/// `reason` under the control `id`, whose last change wasn't saved.
-fn said_wrong(id: &str, reason: &SharedString, cx: &App) -> AnyElement {
-    error_line(reason.clone(), cx)
-        .id(SharedString::from(format!("failed/{id}")))
-        .test_support()
-        .aria_label(reason.clone())
-        .into_any_element()
 }
 
 fn summary_line(summary: SharedString, cx: &App) -> impl gpui_kit::Styled + IntoElement + use<> {

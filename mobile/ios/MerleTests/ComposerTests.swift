@@ -207,10 +207,11 @@ struct ComposerTests {
         let composer = try await Mail.withSamples().newMessage()
         composer.typed[.to] = "nora@example.org"
         composer.subject = "Lisbon"
-        async let closed: Void = composer.close()
-        async let sent: Void = composer.send()
-        async let closedAgain: Void = composer.close()
-        _ = await (closed, sent, closedAgain)
+        // `async let` would let any of the three begin first.
+        let closed = Task.immediate { await composer.close() }
+        let sent = Task.immediate { await composer.send() }
+        let closedAgain = Task.immediate { await composer.close() }
+        for ending in [closed, sent, closedAgain] { await ending.value }
         #expect(composer.ending == .inDrafts)
         #expect(composer.problem == nil)
         // What is typed as the screen goes away is late, and nothing goes on for it.
