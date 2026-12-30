@@ -169,7 +169,7 @@ mod tests {
     use mail_store::Store;
 
     use super::*;
-    use crate::inbox::{COPY_KEY, Inbox, LocalView, OpenSettings};
+    use crate::inbox::{COPY_KEY, ImportMail, Inbox, LocalView, OpenSettings};
     use crate::keys;
     use crate::mail::Mail;
 
@@ -505,6 +505,29 @@ mod tests {
         assert_eq!(
             (place.size, opened.focus(cx), opened.text(cx).as_deref()),
             (area(600., 472.), "list", Some("Hello Nora"))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn importing_mail_takes_large_back_to_the_panel(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.press(cx, &["c"]);
+        opened.click(cx, "compose-subject");
+        opened.write(cx, "Lisbon");
+        opened.click(cx, "compose-large");
+        opened.act(cx, |window, cx| {
+            window.dispatch_action(Box::new(ImportMail), cx);
+        });
+        assert!(opened.bounds(cx, "import-dialog").is_some());
+        opened.press(cx, &["escape"]);
+        opened.settle(cx);
+        assert!(opened.act(cx, |window, cx| !window.has_active_dialog(cx)));
+        let place = opened.bounds(cx, "compose-panel").expect("open");
+        let subject = opened.draft(cx).map(|draft| draft.subject);
+        assert_eq!(
+            (place.size, opened.focus(cx), subject.as_deref()),
+            (area(600., 472.), "list", Some("Lisbon")),
+            "the list has the focus only while nothing covers it"
         );
     }
 

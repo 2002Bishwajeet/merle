@@ -1897,7 +1897,8 @@ impl Inbox {
     }
 
     /// Opens the dialog that imports the mail in `paths`, or asks where it is.
-    fn import_mail(&self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn import_mail(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_large(window, cx);
         let opener = self.focus_in_view(cx);
         import_dialog::open(self.mail.clone(), paths, &opener, window, cx);
     }
