@@ -49,6 +49,7 @@
 //! failing-for 4320    move the start of the last account's trouble that many minutes back
 //! photo etching       drop a picture (or `text`, which is none) on the circle of the photo dialog
 //! import thunderbird  drop a folder with the made-up mail of another app on the window
+//! import contacts     put made-up contacts in the address book, as from a file
 //! google etching      have the last account signed in with Google, with that picture as its photo (or `none`)
 //! gravatar etching    have gravatar.com answer for the last account with that picture (or with `none`)
 //! body failed         show the open message's body failed to download (or fetching), if it isn't here
@@ -369,6 +370,7 @@ enum Command {
     FailingFor(Duration),
     Photo(&'static [u8]),
     ImportThunderbird,
+    ImportContacts,
     Google(Option<&'static [u8]>),
     Gravatar(Option<&'static [u8]>),
     Body(Waiting),
@@ -768,7 +770,12 @@ fn parse(line: &str) -> Result<Option<Command>, String> {
             _ => return Err(format!("photo: expected etching or text, got {argument:?}")),
         }),
         "import" if argument == "thunderbird" => Command::ImportThunderbird,
-        "import" => return Err(format!("import: expected thunderbird, got {argument:?}")),
+        "import" if argument == "contacts" => Command::ImportContacts,
+        "import" => {
+            return Err(format!(
+                "import: expected thunderbird or contacts, got {argument:?}"
+            ));
+        }
         "google" => Command::Google(etching_or_none(name, argument)?),
         "gravatar" => Command::Gravatar(etching_or_none(name, argument)?),
         "own-key" => Command::OwnKey(match argument {
@@ -1289,6 +1296,19 @@ impl Driver {
                     drop_file_at(window, point(size.width / 2., size.height / 2.), path, cx);
                     Ok(())
                 })?;
+                Ok(String::new())
+            }
+            Command::ImportContacts => {
+                let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+                let path = directory.path().join("contacts.vcf");
+                std::fs::write(&path, demo::CONTACTS).map_err(|error| error.to_string())?;
+                self.other_app = Some(directory);
+                let mail = self.mail.clone();
+                let importing = self
+                    .cx
+                    .update(|cx| mail.update(cx, |mail, cx| mail.import_contacts(vec![path], cx)));
+                self.cx.foreground_executor().spawn(importing).detach();
+                self.cx.run_until_parked();
                 Ok(String::new())
             }
             Command::Google(picture) => {

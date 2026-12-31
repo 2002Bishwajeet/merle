@@ -8,6 +8,7 @@ pub mod approval;
 pub mod autoconfig;
 pub mod avatar;
 pub mod compose;
+pub mod contacts;
 pub mod correspondents;
 pub mod diagnostics;
 mod download;

@@ -6759,6 +6759,7 @@ dependencies = [
 name = "mail-service"
 version = "0.2.0-alpha.4"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "engine",
  "env_logger",
@@ -6774,11 +6775,14 @@ dependencies = [
  "mail-smime",
  "mail-smtp",
  "mail-store",
+ "percent-encoding",
+ "quick-xml",
  "rustls",
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "ureq",
+ "url",
  "zeroize",
 ]
 
@@ -6857,6 +6861,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "unicode-normalization",
  "zeroize",
 ]
 

@@ -2,7 +2,7 @@
 //! the message beside it stays readable. Here are its place and size, its top strip, which drags it to
 //! the other corner, and Large, the same message over a scrim in the middle of the window.
 
-use engine::{AccountId, ComposeCorner, ComposePlace};
+use engine::{AccountId, Address, ComposeCorner, ComposePlace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -28,10 +28,17 @@ pub(crate) struct OpenDraft {
     pub(crate) account: AccountId,
     /// As of when it was last in front.
     pub(crate) name: SharedString,
-    /// Nobody has written in it, so the store doesn't have it.
-    pub(crate) blank: bool,
+    /// Whom it was opened to, while nobody has written in it, so the store doesn't have it.
+    pub(crate) blank: Option<Vec<Address>>,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     pub(crate) protection_chosen: bool,
+}
+
+impl OpenDraft {
+    /// A new message to nobody yet, which nobody has written in.
+    pub(crate) fn is_new(&self) -> bool {
+        self.blank.as_ref().is_some_and(Vec::is_empty)
+    }
 }
 
 /// The new messages open in the panel, in the order they were opened: tabs in its strip, or folded
