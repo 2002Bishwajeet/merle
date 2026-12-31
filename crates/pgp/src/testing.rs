@@ -406,7 +406,7 @@ impl TestKey {
             Some(subkey) => sign_data(&subkey.key, hash, on, &entity),
             None => sign_data(&self.0.primary_key, hash, on, &entity),
         };
-        build_signed(&draft, &entity, &signature)
+        build_signed(&draft, &entity, &signature, &hash.to_string())
     }
 
     /// Keeps the key in `store`, in place of an earlier state of it, and returns its public key.
