@@ -72,30 +72,64 @@ impl Net for HttpNet {
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn mx(&self, domain: &str) -> Option<String> {
-        use hickory_resolver::Resolver;
-        use hickory_resolver::proto::rr::RData;
+        use hickory_resolver::proto::rr::{RData, RecordType};
 
+        let exchanges = records(format!("{domain}."), RecordType::MX, |record| match record {
+            RData::MX(mx) => Some((mx.preference, mx.exchange.to_utf8())),
+            _ => None,
+        });
+        exchanges.into_iter().min().map(|(_, exchange)| exchange)
+    }
+}
+
+/// The host and port that `domain` names for `service` over TLS (RFC 6764 §3), such as `caldav`.
+///
+/// ponytail: none on phones, as for [`HttpNet`]'s mail exchangers, so such a server is typed in by hand there.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn srv(_: &str, _: &str) -> Option<(String, u16)> {
+    None
+}
+
+/// The host and port that `domain` names for `service` over TLS (RFC 6764 §3), such as `caldav`.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub fn srv(service: &str, domain: &str) -> Option<(String, u16)> {
+    use std::cmp::Reverse;
+
+    use hickory_resolver::proto::rr::{RData, RecordType};
+
+    let name = format!("_{service}s._tcp.{domain}.");
+    let servers = records(name, RecordType::SRV, |record| match record {
+        RData::SRV(srv) => Some((srv.priority, Reverse(srv.weight), srv.target.to_utf8(), srv.port)),
+        _ => None,
+    });
+    let (_, _, host, port) = servers.into_iter().min()?;
+    let host = host.trim_end_matches('.');
+    // The root as the target says there is no such service.
+    (!host.is_empty()).then(|| (host.to_owned(), port))
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn records<T>(
+    name: String,
+    kind: hickory_resolver::proto::rr::RecordType,
+    read: impl Fn(&hickory_resolver::proto::rr::RData) -> Option<T>,
+) -> Vec<T> {
+    let look_up = || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()?;
         runtime.block_on(async {
-            let resolver = Resolver::builder_tokio().ok()?.build().ok()?;
-            let lookup = tokio::time::timeout(TIMEOUT, resolver.mx_lookup(format!("{domain}.")))
+            let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()?;
+            let lookup = tokio::time::timeout(TIMEOUT, resolver.lookup(name, kind))
                 .await
                 .ok()?
                 .ok()?;
-            lookup
-                .answers()
-                .iter()
-                .filter_map(|record| match &record.data {
-                    RData::MX(mx) => Some((mx.preference, mx.exchange.to_utf8())),
-                    _ => None,
-                })
-                .min()
-                .map(|(_, exchange)| exchange)
+            let records = lookup.answers().iter();
+            Some(records.filter_map(|record| read(&record.data)).collect())
         })
-    }
+    };
+    look_up().unwrap_or_default()
 }
 
 #[cfg(test)]
