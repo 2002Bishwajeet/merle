@@ -438,7 +438,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use engine::autoconfig::{ISPDB, Net};
+    use engine::autoconfig::{ISPDB, Net, Unanswered};
     use engine::oauth::Provider;
     use engine::testing::FakeServer;
     use gpui_kit::{Entity, Subscription, TestAppContext};
@@ -456,13 +456,13 @@ mod tests {
     struct Shire;
 
     impl Net for Shire {
-        fn get(&self, url: &str) -> Option<String> {
-            (url == format!("{ISPDB}shire.example")).then(|| {
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+            Ok((url == format!("{ISPDB}shire.example")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"shire.example\"><incomingServer \
                  type=\"imap\"><hostname>127.0.0.1</hostname><port>993</port><socketType>SSL</socketType>\
                  <username>%EMAILADDRESS%</username></incomingServer></emailProvider></clientConfig>"
                     .to_owned()
-            })
+            }))
         }
 
         fn mx(&self, _: &str) -> Option<String> {

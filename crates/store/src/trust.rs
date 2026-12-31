@@ -29,7 +29,7 @@ const OWN_DOMAINS: &str =
     "SELECT lower(substr(email, instr(email, '@') + 1)) FROM identities WHERE account_id = ?1";
 /// `auth_results.signed_by` of a signature by a key that isn't kept, and of one by a key that was the sender's.
 const UNKNOWN_KEY: &str = "?";
-const FORMER_KEY: &str = "";
+pub const FORMER_KEY: &str = "";
 
 /// Who a message is from, as far as it was checked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -183,7 +183,7 @@ impl Store {
     }
 
     /// Notes which key made the OpenPGP signature of `message`: `signer`, when the signature checks out with it,
-    /// or one that isn't kept, whatever the signature claims. That one counts only against a sender whose key
+    /// [`FORMER_KEY`] when its key has ended, or one that isn't kept, whatever the signature claims. That one counts only against a sender whose key
     /// the user verified, and only while no signature of the message checked out.
     pub fn signed_by(&mut self, message: MessageId, signer: Option<&str>) -> Result<()> {
         let header = header_to_keep(&self.conn, message)?;

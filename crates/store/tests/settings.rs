@@ -387,22 +387,22 @@ fn an_imported_public_key_replaces_the_one_before_and_is_found_in_any_case() {
 type KeySteps = (&'static str, fn(&mut Store) -> mail_store::Result<()>, KeptKey);
 
 #[test]
-fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided_on() {
+fn mail_replaces_no_other_key_and_a_lookup_only_one_found_online_and_undecided() {
     const BOB: &str = "bob@example.org";
     let pending = |kept: KeptKey| KeptKey {
         pending: Some(b"offered".to_vec()),
         ..kept
     };
     let found = |key: &[u8], origin| kept(key, origin, Acceptance::Undecided);
-    let steps: [KeySteps; 9] = [
+    let steps: [KeySteps; 11] = [
         (
             "newer mail, then older",
             |store| {
-                store.collect_autocrypt_key(BOB, b"old", at(100))?;
-                store.collect_autocrypt_key(BOB, b"new", at(200))?;
+                store.collect_autocrypt_key(BOB, b"first", at(100))?;
+                store.collect_autocrypt_key(BOB, b"offered", at(200))?;
                 store.collect_autocrypt_key(BOB, b"older", at(150))
             },
-            found(b"new", KeyOrigin::Autocrypt),
+            pending(found(b"first", KeyOrigin::Autocrypt)),
         ),
         (
             "mail after an import",
@@ -454,7 +454,25 @@ fn a_key_from_mail_or_a_lookup_replaces_only_older_ones_the_user_has_not_decided
                 store.keep_found_key(BOB, b"found", KeyOrigin::Keyserver)?;
                 store.collect_autocrypt_key(BOB, b"offered", at(100))
             },
-            found(b"offered", KeyOrigin::Autocrypt),
+            pending(found(b"found", KeyOrigin::Keyserver)),
+        ),
+        (
+            "mail with the key of the lookup before",
+            |store| {
+                store.keep_found_key(BOB, b"found", KeyOrigin::Keyserver)?;
+                store.collect_autocrypt_key(BOB, b"found", at(100))
+            },
+            found(b"found", KeyOrigin::Autocrypt),
+        ),
+        (
+            "a lookup while a key from mail waits",
+            |store| {
+                store.keep_found_key(BOB, b"found", KeyOrigin::Wkd)?;
+                store.collect_autocrypt_key(BOB, b"offered", at(100))?;
+                assert!(!store.keep_found_key(BOB, b"offered", KeyOrigin::Wkd)?);
+                Ok(())
+            },
+            pending(found(b"found", KeyOrigin::Wkd)),
         ),
         (
             "mail after a rejected lookup",
@@ -590,8 +608,13 @@ fn decided(acceptance: Acceptance) -> Fixture {
 }
 
 #[test]
-fn a_decided_key_keeps_a_different_autocrypt_key_pending() {
-    for acceptance in [Acceptance::Accepted, Acceptance::Verified, Acceptance::Rejected] {
+fn a_kept_key_keeps_a_different_autocrypt_key_pending() {
+    for acceptance in [
+        Acceptance::Undecided,
+        Acceptance::Accepted,
+        Acceptance::Verified,
+        Acceptance::Rejected,
+    ] {
         let mut fixture = decided(acceptance);
         let store = &mut fixture.store;
         store
@@ -742,21 +765,20 @@ fn a_dismissed_key_stays_dismissed_until_newer_mail_offers_one() {
 }
 
 #[test]
-fn an_undecided_key_drops_its_pending_key_when_newer_mail_replaces_it() {
-    let mut fixture = decided(Acceptance::Accepted);
+fn newer_mail_replaces_the_pending_key_but_not_an_undecided_one() {
+    let mut fixture = decided(Acceptance::Undecided);
     let store = &mut fixture.store;
-    store
-        .collect_autocrypt_key("bob@example.org", b"other key", at(200))
-        .unwrap();
-    store
-        .set_acceptance("bob@example.org", b"key", Acceptance::Undecided)
-        .unwrap();
-    store
-        .collect_autocrypt_key("bob@example.org", b"third key", at(300))
-        .unwrap();
+    for (key, sent) in [(b"other key", 200), (b"third key", 300)] {
+        store
+            .collect_autocrypt_key("bob@example.org", key, at(sent))
+            .unwrap();
+    }
     assert_eq!(
         store.public_key("bob@example.org").unwrap(),
-        Some(kept(b"third key", KeyOrigin::Autocrypt, Acceptance::Undecided))
+        Some(KeptKey {
+            pending: Some(b"third key".to_vec()),
+            ..kept(b"key", KeyOrigin::Autocrypt, Acceptance::Undecided)
+        })
     );
 }
 

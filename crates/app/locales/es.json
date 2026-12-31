@@ -490,7 +490,7 @@
   "compose.key.lapsed_sign": "Este mensaje no se puede cifrar ni firmar. Crea o importa una clave en Ajustes, o desactiva «Firmar».",
   "compose.key.missing": "No hay clave para %{addresses}.",
   "compose.key.missing_certificate": "No hay certificado para %{addresses}.",
-  "compose.key.new_offered": "Un correo de %{addresses} ha ofrecido una clave nueva. Nada cambia hasta que la revises en Ajustes.",
+  "compose.key.new_offered": "Un correo de %{addresses} ha ofrecido una clave nueva. Revísala en Ajustes.",
   "compose.key.no_encryption": "La clave de %{address} no puede cifrar.",
   "compose.key.none_for": "No tienes ninguna clave para %{address}. Genera o importa una en Ajustes, o desactiva «Cifrar».",
   "compose.key.none_signs": "Ninguna de tus claves puede firmar para %{address}. Genera o importa una en Ajustes, o desactiva «Firmar».",

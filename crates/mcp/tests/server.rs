@@ -2744,6 +2744,20 @@ async fn read_message_reports_signature_and_encryption_state() {
 }
 
 #[tokio::test]
+async fn a_signature_by_a_revoked_key_is_not_verified() {
+    let bob = TestKey::new(&["bob@example.com"]);
+    let setup = with_second_message(&bob.sign_mail("bob@example.com", 5));
+    let client = connect(encrypting(&setup)).await;
+    let mut states = Vec::new();
+    for key in [bob.clone(), bob.revoke(10)] {
+        keep_key(&setup, "bob@example.com", &key.public_key());
+        let read = unfenced(&call(&client, "read_message", json!({"id": 2})).await);
+        states.push(read["signature"].clone());
+    }
+    assert_eq!(states, [json!("verified"), json!("unchecked")]);
+}
+
+#[tokio::test]
 async fn no_tool_reads_or_writes_the_recipient_allowlist() {
     let setup = setup();
     let client = connect(allowing(&setup, &["bob@example.com", "carol@example.com"])).await;
