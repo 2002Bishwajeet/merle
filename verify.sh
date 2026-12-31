@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-/home/biswa/.claude/plugins/cache/ergane-harness/ergane/0.2.18/bin/trail.sh guard
+[ ! -f "$(dirname "$0")/lane" ] || [ -n "${ERGANE_THROTTLED:-}" ] || { echo "verify.sh runs only through the throttle here: <ergane>/bin/throttle.sh bash .harness/verify.sh" >&2; exit 2; }
 
 # "The pop-out icon moves the reply to the panel with its text, caret and undo, and the message takes the whole reader again (UI test)."
 cargo nextest run -p app -E 'test(a_reply_popped_out_keeps_its_text_caret_and_undo)'

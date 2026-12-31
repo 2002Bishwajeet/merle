@@ -1,3 +1,4 @@
 ts	phase	decision	why	evidence	result
 1798723501	start	new branch from origin/main	no branch on origin	origin/main	ok
 1798725804	implement	pop-out keys on where a draft stands (in_strip), not on whether it answers; untouched replies kept whole in the strip; title row kept beside the icons	simplest reading of #686	crates/app/src/inbox.rs	driver compose flow passes; app tests run on CI
+1798731516	fix	open_drafts reset in the unsaved-draft test; original gives way before the reply bar; a focused reply moves to the panel; verify.sh guard line in place of the local path	CI test, texts, verify, diff-guard failures and review notes	crates/app/src/inbox.rs	clippy -p app and texts.py pass; app tests run on CI
