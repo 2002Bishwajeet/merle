@@ -1,6 +1,7 @@
 import PDFKit
 import Testing
 import UIKit
+import WebKit
 
 @testable import Merle
 
@@ -26,7 +27,7 @@ struct PaperMailTests {
     private func document(_ message: OpenedMessage) async throws -> PDFDocument {
         let paper = PaperMail(message)
         let renderer = UIPrintPageRenderer()
-        renderer.addPrintFormatter(await paper.formatter(), startingAtPageAt: 0)
+        renderer.addPrintFormatter(try #require(await paper.formatter()), startingAtPageAt: 0)
         let sheet = CGRect(x: 0, y: 0, width: 595, height: 842)
         renderer.setValue(sheet, forKey: "paperRect")
         renderer.setValue(sheet, forKey: "printableRect")
@@ -60,7 +61,7 @@ struct PaperMailTests {
         let blocked = try #require(reader.newest)
         let words = try await printed(blocked)
         #expect(words.contains("Atelier Vasseur") && words.contains("both proofs are ready"), "\(words)")
-        #expect(await !PaperMail(blocked).page().contains("https://vasseur.example/proof-a.jpg"))
+        #expect(try #require(await PaperMail(blocked).page()).contains("https://vasseur.example/proof-a.jpg") == false)
     }
 
     @Test func imagesFromTheNetworkStayOffThePaper() async throws {
@@ -70,7 +71,7 @@ struct PaperMailTests {
         guard case .html(let shown) = message.body else { throw CocoaError(.featureUnsupported) }
         #expect(message.images == .loaded && shown.contains("img-src data: https:"))
         let policy = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">"
-        #expect(await PaperMail(message).page().contains(policy))
+        #expect(try #require(await PaperMail(message).page()).contains(policy))
     }
 
     @Test func anEmailCannotCoverWhoItIsFrom() async throws {
@@ -113,7 +114,23 @@ struct PaperMailTests {
 
     @Test func nothingIsPrintedOnceItIsNotWanted() async throws {
         let message = try #require(try await open("Invoice 218", in: samples()).newest)
-        await PaperMail(message).print { false }
+        #expect(await PaperMail(message).print { false })
+        #expect(UIPrintInteractionController.shared.printFormatter == nil)
+    }
+
+    @Test func anEmailThatIsNotLaidOutIsNotPrintedAsAnEmptySheet() async throws {
+        var message = try #require(try await open("Invoice 218", in: samples()).newest)
+        let paper = PaperMail(message)
+        let ending = Task {
+            while !Task.isCancelled {
+                paper.webViewWebContentProcessDidTerminate(WKWebView())
+                await Task.yield()
+            }
+        }
+        #expect(await !paper.print { true })
+        ending.cancel()
+        message.body = .notDownloaded
+        #expect(await !PaperMail(message).print { true })
         #expect(UIPrintInteractionController.shared.printFormatter == nil)
     }
 

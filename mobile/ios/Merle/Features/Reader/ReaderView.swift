@@ -113,7 +113,10 @@ struct ReaderView: View {
     }
 
     private func print(_ message: OpenedMessage) {
-        Task { await PaperMail(message).print { reader.isShown } }
+        Task {
+            if await PaperMail(message).print(if: { reader.isShown }) { return }
+            list.toast = Toast(text: String(localized: "This email couldn't be laid out for printing. Try again."))
+        }
     }
 
     private func leave(_ work: @escaping () async -> Void) {
