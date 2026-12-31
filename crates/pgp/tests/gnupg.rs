@@ -512,11 +512,13 @@ impl GnuPg {
         std::fs::read(self.0.join("attribute")).unwrap()
     }
 
-    /// Runs `commands` in `gpg --edit-key email`.
+    /// Runs `commands` in `gpg --edit-key email`. On a key with a subkey of a kind it doesn't know, as ours have,
+    /// GnuPG 2.4 does as told and still exits with an error, so then the signatures have to show it did.
     fn edit_key(&self, email: &str, commands: &str) {
+        let before = self.checked(email);
         let commands = self.write("commands", commands.as_bytes());
         let edit = self.run(&["--command-file", &commands, "--edit-key", email]);
-        assert!(edit.status.success(), "{edit:?}");
+        assert!(edit.status.success() || self.checked(email) != before, "{edit:?}");
     }
 
     /// Adds `image` as a photo to Alice's key and returns her public key, armored.
