@@ -970,6 +970,11 @@ pub fn compose_bar_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
+/// The least the text of a message being written takes, whatever stands under it.
+pub fn compose_body_min_height() -> Rems {
+    rems(88. / REM_SIZE)
+}
+
 /// The least of the message that stays in view over the reply to it.
 pub fn original_min_height() -> Rems {
     rems(200. / REM_SIZE)

@@ -2040,7 +2040,7 @@ impl Compose {
             div()
                 .id("compose-quote")
                 .test_support()
-                .flex_none()
+                .min_h_0()
                 .max_h(theme::quote_height())
                 .overflow_y_scroll()
                 .p(space.sm)
@@ -2144,7 +2144,7 @@ impl Render for Compose {
                     .test_support()
                     .key_context(BODY_CONTEXT)
                     .flex_1()
-                    .min_h_0()
+                    .min_h(theme::compose_body_min_height())
                     .px(space.xl)
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
                         this.over_text = event.bounds.contains(&event.event.position);
@@ -2160,7 +2160,10 @@ impl Render for Compose {
                     .child(self.body.clone()),
             )
             .children(self.render_signature(cx))
-            .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
+            .children(
+                self.render_quote(cx)
+                    .map(|quote| v_flex().min_h_0().px(space.xl).child(quote)),
+            )
             .children(self.render_attachments(cx))
             .children(self.render_key_notes(cx))
             .children(self.render_formatting_note(cx))

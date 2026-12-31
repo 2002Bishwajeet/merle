@@ -1081,6 +1081,8 @@ mod tests {
             (true, None)
         );
         assert_eq!(opened.focus(cx), "panel");
+        let text = opened.bounds(cx, "compose-body").expect("the text");
+        assert!(text.size.height >= px(80.), "the quote leaves it room: {text:?}");
         opened.write(cx, "big ");
         let typed = opened.text(cx);
         opened.press(cx, &[keys::UNDO]);

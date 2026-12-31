@@ -76,18 +76,24 @@ appearance light
 screenshot compose-07-resumed-light.png
 # Popped out, the reply is a panel with its quote, and the message has the whole reader (#686).
 click compose-pop-out
+# It rises into the panel.
+wait 500
 wait-idle
 expect compose-panel
 expect-gone compose-original
 screenshot compose-23-popped-light.png
 appearance dark
 screenshot compose-23-popped-dark.png
+# Closing its tab brings the blank message beside it up, which Esc folds away again.
 click compose-close
+wait-idle
+key escape
 wait-idle
 # Under its message again, then another message is opened: the reply waits folded, and stays there.
 key r
 wait-idle
 expect compose-original
+key f6
 key f6
 key j
 wait-idle
@@ -103,6 +109,8 @@ key r
 wait-idle
 expect compose-panel
 click compose-close
+wait-idle
+key escape
 wait-idle
 key c
 wait-idle

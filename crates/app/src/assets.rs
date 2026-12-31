@@ -152,6 +152,7 @@ icon_assets!(
         Forward,
         Paperclip,
         SquarePen,
+        PictureInPicture2,
         BookUser,
         Lock,
         LockOpen,
@@ -318,6 +319,7 @@ mod tests {
             "icons/trash.svg",
             "icons/maximize-2.svg",
             "icons/minimize-2.svg",
+            "icons/picture-in-picture-2.svg",
             "icons/inbox.svg",
         ] {
             assert!(AppAssets.load(path).unwrap().is_some(), "{path}");
