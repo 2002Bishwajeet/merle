@@ -66,7 +66,7 @@ One word for one thing, everywhere. They are the ones Apple Mail uses in each la
 | Attachment | Anhang | Pièce jointe | Adjunto | Anexo | अटैचमेंट | Bilag |
 | Signature | Signatur | Signature | Firma | Assinatura | सिग्नेचर | Signatur |
 | Key | Schlüssel | Clé | Clave | Chave | कुंजी | Nøgle |
-| Passphrase | Passphrase | Phrase secrète | Frase de contraseña | Frase secreta | पासफ़्रेज़ | Adgangsudtryk |
+| Passphrase | Passphrase | Phrase secrète | Frase de contraseña | Frase secreta | पासफ़्रेज़ | Adgangsfrase |
 | Fingerprint | Fingerabdruck | Empreinte | Huella digital | Impressão digital | फ़िंगरप्रिंट | Fingeraftryk |
 | Revoked | Widerrufen | Révoquée | Revocada | Revogada | रद्द की गई | Tilbagekaldt |
 | Encrypted | Verschlüsselt | Chiffré | Cifrado | Criptografada | एन्क्रिप्टेड | Krypteret |
