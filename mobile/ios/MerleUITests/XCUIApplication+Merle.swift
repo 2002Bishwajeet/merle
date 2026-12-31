@@ -31,6 +31,25 @@ extension XCUIApplication {
         buttons["Accounts"].tap()
     }
 
+    /// Opens Settings, and there the page called `page`.
+    func openSettings(_ page: String? = nil) {
+        openAccounts()
+        choose("Settings")
+        XCTAssert(staticTexts["Settings"].waitForExistence(timeout: 5))
+        guard let page else { return }
+        openSetting(page)
+    }
+
+    /// Opens the page called `name` from Settings. The way back to the list may have the same name.
+    func openSetting(_ name: String) {
+        let row = scrollViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        for _ in 0..<8 where !row.isHittable { scroll() }
+        row.tap()
+        XCTAssert(staticTexts["Settings"].waitForNonExistence(timeout: 5))
+    }
+
+    func goBack() { navigationBars.buttons.firstMatch.tap() }
+
     func openTabs() {
         XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
         buttons["Mailboxes"].tap()

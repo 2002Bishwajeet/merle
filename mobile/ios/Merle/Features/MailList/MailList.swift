@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 /// A mailbox as the list shows it: its lines from top to bottom, and the rows near the ones on screen.
 @MainActor @Observable
@@ -15,6 +16,8 @@ final class MailList {
     let mail: Mail
     let search: Search
     var accounts: [MailAccount]
+    /// The photos chosen for them.
+    private(set) var photos: [UInt64: UIImage] = [:]
     /// The account whose mail is shown; nil for all of them.
     private(set) var scope: UInt64?
     private(set) var folders: [Folder] = []
@@ -55,6 +58,17 @@ final class MailList {
         self.accounts = accounts
         scope = accounts.count > 1 ? nil : accounts.first?.id
         search = Search(mail: mail)
+    }
+
+    func readPhotos() async {
+        do {
+            let ids = accounts.map(\.id)
+            photos = try await mail.settings { store in
+                try Dictionary(uniqueKeysWithValues: ids.compactMap { id in try store.accountPhoto(account: id).flatMap(UIImage.init).map { (id, $0) } })
+            }
+        } catch {
+            toast = Toast(text: error.words)
+        }
     }
 
     func choose(_ folder: Folder) async {

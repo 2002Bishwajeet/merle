@@ -10,6 +10,7 @@ struct MailListView: View {
     let openDraft: (UInt64) -> Void
     let openFound: (FoundEmail) -> Void
     let openTabs: () -> Void
+    let openSettings: () -> Void
     @State private var choosesMailbox = false
     @State private var choosesAccount = false
     @State private var signsInAgain: MailAccount?
@@ -73,7 +74,8 @@ struct MailListView: View {
             MailboxesView(list: list) { next = openTabs }.navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
         }
         .sheet(isPresented: $choosesAccount, onDismiss: goOn) {
-            AccountsView(list: list) { next = session.addAccount }.navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
+            AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings })
+                .navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
         }
         .sheet(item: $list.asked) { asked in
             if asked.action == .snooze {

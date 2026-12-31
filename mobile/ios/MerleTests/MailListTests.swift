@@ -55,7 +55,7 @@ struct MailListTests {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let before = footprint()
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openTabs: {}))
+        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openTabs: {}, openSettings: {}))
         window.isHidden = false
         try await until { !list.rows.isEmpty }
         try await Task.sleep(for: .seconds(2))

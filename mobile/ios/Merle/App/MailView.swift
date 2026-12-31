@@ -10,6 +10,7 @@ struct MailView: View {
         case conversation(Place)
         case tabs
         case tab(String)
+        case settings(SettingsPage)
     }
 
     private struct Place: Hashable {
@@ -28,7 +29,8 @@ struct MailView: View {
                 compose: compose,
                 openDraft: { draft in write { try await list.mail.draft(draft) } },
                 openFound: open,
-                openTabs: { path.append(.tabs) }
+                openTabs: { path.append(.tabs) },
+                openSettings: { path.append(.settings(.all)) }
             )
             .navigationDestination(for: Page.self) { page in
                 switch page {
@@ -38,13 +40,35 @@ struct MailView: View {
                     }
                 case .tabs: TabsView(list: list) { path.append(.tab($0)) }
                 case .tab(let id): TabPage(id: id, list: list, showMail: show)
+                case .settings(let page):
+                    SettingsPageView(page: page, list: list, session: session, open: { path.append(.settings($0)) }, openTabs: { path.append(.tabs) })
                 }
             }
         }
         .toast($session.toast) { toast in Task { await session.undo(toast) } }
         .fullScreenCover(item: $session.composer) { ComposeView(composer: $0, session: session) }
         .fullScreenCover(item: $session.adding) { SignInView(signIn: $0, session: session) }
-        .task { await session.goOn() }
+        .task { if session.wanted == nil { await session.goOn() } }
+        .onChange(of: session.wanted, initial: true) { if let wanted = session.wanted { Task { await show(wanted) } } }
+    }
+
+    /// What a notification that was tapped is about, in place of what is open.
+    private func show(_ wanted: NoticeTarget) async {
+        session.wanted = nil
+        await session.composer?.close()
+        // It couldn't be kept, and says so.
+        guard session.composer == nil else { return }
+        session.adding = nil
+        UIApplication.shared.closeSheets()
+        list.stopSelecting()
+        list.search.isOpen = false
+        await list.refresh()
+        if let email = wanted.email, let folder = await list.folder(of: email) {
+            path = [.conversation(Place(thread: email.thread, folder: folder, message: email.message))]
+        } else {
+            path = []
+            await list.openInbox(of: list.accounts.first { $0.id == wanted.account }?.id ?? list.scope)
+        }
     }
 
     /// The Inbox at `tab`.

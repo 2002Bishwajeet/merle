@@ -10,16 +10,17 @@ struct ThreadRow: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: Bool { thread?.unread == true }
+    private var isCompact: Bool { Theme.shared.looks.density == .compact }
     private var weight: Font.Weight { unread ? .semibold : .regular }
 
     var body: some View {
         Group {
-            if textSize.isAccessibilitySize { large } else { usual }
+            if textSize.isAccessibilitySize { large } else if isCompact { compact } else { usual }
         }
         .padding(.horizontal, 20)
         .overlay(alignment: .topLeading) {
             if unread {
-                Circle().fill(Color.cta).frame(width: 8, height: 8).padding(EdgeInsets(top: 32, leading: 4, bottom: 0, trailing: 0))
+                Circle().fill(Color.cta).frame(width: 8, height: 8).padding(EdgeInsets(top: isCompact ? 18 : 32, leading: 4, bottom: 0, trailing: 0))
             }
         }
         .redacted(reason: thread == nil ? .placeholder : [])
@@ -34,17 +35,42 @@ struct ThreadRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     name.lineLimit(1)
-                    if let thread, thread.messages > 1 {
-                        Text(thread.messages, format: .number).font(.footnote).foregroundStyle(Color.mute)
-                    }
+                    count
                     Spacer(minLength: 0)
-                    if thread?.starred == true { Icon(.starFill, size: 14).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 } }
+                    star
                     time
                 }
                 Text("\(subject)  \(Text(preview).foregroundStyle(Color.mute))").font(.subheadline).lineLimit(1)
             }
         }
         .frame(minHeight: 72)
+    }
+
+    /// One line without a photo, the sender in a column of its own.
+    private var compact: some View {
+        HStack(spacing: 8) {
+            if isSelected { Icon(.check, size: 18).foregroundStyle(Color.cta) }
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                name.font(.subheadline).lineLimit(1)
+                count
+            }
+            .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in width * 0.3 }
+            Text("\(subject)  \(Text(preview).foregroundStyle(Color.mute))")
+                .font(.subheadline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            star
+            time
+        }
+        .frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var count: some View {
+        if let thread, thread.messages > 1 { Text(thread.messages, format: .number).font(.footnote).foregroundStyle(Color.mute) }
+    }
+
+    @ViewBuilder private var star: some View {
+        if thread?.starred == true { Icon(.starFill, size: 14).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 } }
     }
 
     /// The largest text has a line for each thing, and no avatar or preview.
@@ -55,11 +81,11 @@ struct ThreadRow: View {
                 name.lineLimit(2)
             }
             if thread == nil || when != nil { time }
-            subject.font(.subheadline).lineLimit(3)
+            subject.font(.subheadline).lineLimit(isCompact ? 1 : 3)
             if let note { Text(note).font(.subheadline).foregroundStyle(Color.mute) }
         }
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, isCompact ? 6 : 12)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 
     private var name: some View { Text(thread?.person.name ?? "Someone").fontWeight(weight) }

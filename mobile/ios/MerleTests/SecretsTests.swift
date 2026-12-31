@@ -38,8 +38,11 @@ struct SecretsTests {
         try await mail.addSamples(1)
         let account = try #require(try await mail.accounts().first).id
         try passwords.save("in use", for: account)
+        // An account whose removal was cut short.
+        try passwords.save("removed", for: account + 1)
         _ = try Mail(directory: place, key: Data(count: 32), passwords: passwords)
         #expect(try passwords.load(account) == "in use")
+        #expect(try passwords.load(account + 1) == nil)
         try passwords.removeAll()
     }
 

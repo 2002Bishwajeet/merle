@@ -13,7 +13,7 @@ struct KeychainItem {
     }
 
     let service: String
-    /// `nil` for everything kept for the service, which can only be removed.
+    /// `nil` for everything kept for the service, which can only be listed.
     let account: String?
 
     private var item: [CFString: Any] {
@@ -33,6 +33,16 @@ struct KeychainItem {
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let secret = found as? Data else { throw Failure(status: status) }
         return secret
+    }
+
+    /// Whose secrets are kept for the service.
+    func accounts() throws -> [String] {
+        var found: CFTypeRef?
+        let wanted: [CFString: Any] = [kSecReturnAttributes: true, kSecMatchLimit: kSecMatchLimitAll]
+        let status = SecItemCopyMatching(item.merging(wanted) { $1 } as CFDictionary, &found)
+        if status == errSecItemNotFound { return [] }
+        guard status == errSecSuccess, let items = found as? [[CFString: Any]] else { throw Failure(status: status) }
+        return items.compactMap { $0[kSecAttrAccount] as? String }
     }
 
     func save(_ secret: Data) throws {

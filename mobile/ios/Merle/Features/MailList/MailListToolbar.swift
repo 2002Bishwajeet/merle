@@ -23,7 +23,7 @@ struct MailListToolbar: ToolbarContent {
         .matchedTransitionSource(id: Self.mailboxes, in: zoom)
         ToolbarItem(placement: .topBarTrailing) {
             Button(action: chooseAccount) {
-                if list.showsAll { Icon(.users) } else { Avatar(list.account.person, size: 36) }
+                if list.showsAll { Icon(.users) } else { Avatar(list.account.person, photo: list.photos[list.account.id], size: 36) }
             }
             .buttonStyle(.plain)
             .frame(minWidth: 44, minHeight: 44)

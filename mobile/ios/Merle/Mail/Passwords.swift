@@ -12,8 +12,14 @@ struct Passwords: Sendable {
 
     func remove(_ account: UInt64) throws { try item(account).remove() }
 
-    /// The Keychain outlives a deleted app: what an earlier install left is of no use to a new one.
-    func removeAll() throws { try KeychainItem(service: service, account: nil).remove() }
+    /// The Keychain outlives a deleted app, and an account whose removal was cut short: only the passwords of `accounts`
+    /// are of use.
+    func removeAll(but accounts: [UInt64] = []) throws {
+        let kept = Set(accounts.map(String.init))
+        for account in try KeychainItem(service: service, account: nil).accounts() where !kept.contains(account) {
+            try KeychainItem(service: service, account: account).remove()
+        }
+    }
 
     private func item(_ account: UInt64) -> KeychainItem { KeychainItem(service: service, account: String(account)) }
 }

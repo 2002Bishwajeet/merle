@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension TrustTone {
-    var color: Color {
+    @MainActor var color: Color {
         switch self {
         case .good: .ok
         case .unchecked: .mute

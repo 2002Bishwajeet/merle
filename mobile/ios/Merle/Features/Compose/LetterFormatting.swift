@@ -9,9 +9,11 @@ struct LetterFormatting: AttributedTextFormattingDefinition {
         let link: AttributeScopes.FoundationAttributes.LinkAttribute
     }
 
+    let link: Color
+
     var body: some AttributedTextFormattingDefinition<Scope> {
         OwnFont()
-        LinkColor()
+        LinkColor(color: link)
         LinkLine()
     }
 
@@ -26,7 +28,9 @@ struct LetterFormatting: AttributedTextFormattingDefinition {
         typealias Scope = LetterFormatting.Scope
         typealias AttributeKey = AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute
 
-        func constrain(_ container: inout Attributes) { container.foregroundColor = container.link == nil ? nil : .cta }
+        let color: Color
+
+        func constrain(_ container: inout Attributes) { container.foregroundColor = container.link == nil ? nil : color }
     }
 
     private struct LinkLine: AttributedTextValueConstraint {
