@@ -1362,7 +1362,7 @@ mod tests {
     use std::time::Duration;
 
     use engine::SyncEvent;
-    use engine::autoconfig::{ISPDB, Net};
+    use engine::autoconfig::{ISPDB, Net, Unanswered};
     use engine::oauth::Client;
     use engine::testing::{FakeServer, TokenEndpoint, test_client};
     use gpui_kit::component::ThemeMode;
@@ -1378,14 +1378,14 @@ mod tests {
     struct GmailNet;
 
     impl Net for GmailNet {
-        fn get(&self, url: &str) -> Option<String> {
-            (url == format!("{ISPDB}gmail.com")).then(|| {
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+            Ok((url == format!("{ISPDB}gmail.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"googlemail.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL\
                  </socketType><username>%EMAILADDRESS%</username></incomingServer>\
                  </emailProvider></clientConfig>"
                     .to_owned()
-            })
+            }))
         }
 
         fn mx(&self, domain: &str) -> Option<String> {

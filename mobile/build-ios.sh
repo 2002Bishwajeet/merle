@@ -6,17 +6,22 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
 out=mobile/ios/Generated
-if [ "${1:-debug}" = release ]; then
-  targets=(aarch64-apple-ios-sim aarch64-apple-ios) flags=(--release) profile=release
-else
-  targets=(aarch64-apple-ios-sim) flags=(--features sample) profile=debug
-fi
+profile=${1:-debug}
+case $profile in
+  debug) targets=(aarch64-apple-ios-sim) flags=(--features sample) ;;
+  release) targets=(aarch64-apple-ios-sim aarch64-apple-ios) flags=(--release) ;;
+  *) echo "debug or release, not $profile" >&2; exit 2 ;;
+esac
 rustup target add "${targets[@]}" >/dev/null 2>&1
 target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 libraries=()
 for target in "${targets[@]}"; do
   cargo rustc --locked -p mobile-core --lib --crate-type staticlib --target "$target" "${flags[@]}"
-  libraries+=("$target_dir/$target/$profile/libmobile_core.a")
+  library=$target_dir/$target/$profile/libmobile_core.a
+  if [ "$profile" = release ] && grep -q add_sample_mail "$library"; then
+    echo "$library has the sample mail, which a release must not have" >&2; exit 1
+  fi
+  libraries+=("$library")
 done
 rm -rf "$out"
 mkdir -p "$out/headers"

@@ -245,9 +245,12 @@ fn mail_from_an_address_with_only_expired_or_revoked_keys_is_refused() {
 }
 
 #[test]
-fn old_mail_still_opens_and_verifies_once_its_key_is_expired_or_revoked() {
+fn mail_still_opens_when_it_was_signed_after_its_key_ended() {
     let ann = ann();
-    for ended in [ann.clone().certify(1, Some(10)), ann.clone().revoke(1)] {
+    for (ended, status) in [
+        (ann.clone().certify(1, Some(10)), SignatureStatus::Expired),
+        (ann.clone().revoke(1), SignatureStatus::Revoked),
+    ] {
         let mut store = MemoryStore::default();
         let fingerprint: Fingerprint = ann.save(&mut store).fingerprint();
         let raw = ann_to_bob(Protection::SignAndEncrypt, &store).0.unwrap();
@@ -264,7 +267,7 @@ fn old_mail_still_opens_and_verifies_once_its_key_is_expired_or_revoked() {
             ),
             (
                 Some("Meet at noon.\r\n"),
-                SignatureStatus::Valid,
+                status,
                 Some(fingerprint),
                 Err(Error::NoSecretKey(ANN.into()))
             )

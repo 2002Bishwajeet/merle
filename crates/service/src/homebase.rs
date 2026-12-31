@@ -198,6 +198,7 @@ impl Kept {
 mod tests {
     use std::sync::Mutex;
 
+    use engine::autoconfig::Unanswered;
     use engine::{Address, Identities, Identity, Protocol, SmtpServer, TlsMode};
     use mail_mime::Draft;
     use mail_pgp::testing::TestKey;
@@ -245,8 +246,8 @@ mod tests {
     struct Autoconfig(&'static str);
 
     impl Net for Autoconfig {
-        fn get(&self, url: &str) -> Option<String> {
-            url.starts_with(self.0).then(|| {
+        fn get(&self, url: &str) -> std::result::Result<Option<String>, Unanswered> {
+            Ok(url.starts_with(self.0).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"rust-mail.test\"><incomingServer \
                  type=\"imap\"><hostname>mail.rust-mail.test</hostname><port>993</port><socketType>SSL\
                  </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
@@ -254,7 +255,7 @@ mod tests {
                  </socketType><username>%EMAILADDRESS%</username></outgoingServer></emailProvider>\
                  </clientConfig>"
                     .to_owned()
-            })
+            }))
         }
 
         fn mx(&self, _: &str) -> Option<String> {

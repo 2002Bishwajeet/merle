@@ -41,7 +41,7 @@ impl Correspondent {
         self.name.as_deref().unwrap_or(&self.email)
     }
 
-    /// Whether their mail offered another key than the one the user decided on.
+    /// Whether their mail offered another key than the one kept.
     pub fn sent_new_key(&self) -> bool {
         self.key.as_ref().is_some_and(|key| key.pending.is_some())
     }

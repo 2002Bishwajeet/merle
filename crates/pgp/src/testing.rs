@@ -4,15 +4,22 @@
 use std::num::NonZero;
 use std::time::SystemTime;
 
+use engine::Identity;
+use mail_mime::{Draft, build_body, build_signed};
 use pgp::composed::{
-    ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
+    ArmorOptions, DetachedSignature, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey,
+    SubkeyParamsBuilder,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
+pub use pgp::crypto::hash::HashAlgorithm;
+pub use pgp::packet::RevocationCode;
 use pgp::packet::{
     KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserAttribute,
     UserId,
 };
-use pgp::types::{ExpirationDuration, KeyDetails as _, Password, SignedUser, SignedUserAttribute, Timestamp};
+use pgp::types::{
+    ExpirationDuration, KeyDetails as _, Password, SignedUser, SignedUserAttribute, SigningKey, Timestamp,
+};
 
 use crate::{PublicKey, SecretKeyStore};
 
@@ -69,6 +76,12 @@ impl TestKey {
     /// As [`TestKey::new`], with an RSA encryption subkey, as many older keys have.
     pub fn with_rsa_subkey(emails: &[&str]) -> TestKey {
         TestKey::make(emails, KeyType::Rsa(2048), false)
+    }
+
+    /// As [`TestKey::new`], with an RSA primary key, which signs with any hash function.
+    pub fn rsa(emails: &[&str]) -> TestKey {
+        let encryption = KeyType::ECDH(ECCCurve::Curve25519Legacy);
+        TestKey::made_of(KeyType::Rsa(2048), emails, encryption, false)
     }
 
     /// A key for `emails` whose primary key only certifies, with subkeys to encrypt and to sign.
@@ -294,11 +307,21 @@ impl TestKey {
         self.bind(Subkey::Encryption, on, None)
     }
 
-    /// Revoked on day `on`: the whole key.
+    /// Revoked on day `on`, without a reason: the whole key.
     #[must_use]
-    pub fn revoke(mut self, on: u32) -> TestKey {
+    pub fn revoke(self, on: u32) -> TestKey {
+        self.revoke_with(on, Vec::new())
+    }
+
+    /// Revoked on day `on` for `reason`: the whole key.
+    #[must_use]
+    pub fn revoke_for(self, reason: RevocationCode, on: u32) -> TestKey {
+        self.revoke_with(on, vec![SubpacketData::RevocationReason(reason, "".into())])
+    }
+
+    fn revoke_with(mut self, on: u32, says: Vec<SubpacketData>) -> TestKey {
         let signature = self
-            .config(SignatureType::KeyRevocation, on, Vec::new())
+            .config(SignatureType::KeyRevocation, on, says)
             .sign_key(
                 &self.0.primary_key,
                 &Password::empty(),
@@ -309,10 +332,17 @@ impl TestKey {
         self
     }
 
-    /// Revoked on day `on`: `subkey` alone.
+    /// Revoked on day `on`, without a reason: `subkey` alone.
     #[must_use]
     pub fn revoke_subkey(self, subkey: Subkey, on: u32) -> TestKey {
         self.sign_subkey(subkey, SignatureType::SubkeyRevocation, on, Vec::new())
+    }
+
+    /// Revoked on day `on` for `reason`: `subkey` alone.
+    #[must_use]
+    pub fn revoke_subkey_for(self, reason: RevocationCode, subkey: Subkey, on: u32) -> TestKey {
+        let says = vec![SubpacketData::RevocationReason(reason, "".into())];
+        self.sign_subkey(subkey, SignatureType::SubkeyRevocation, on, says)
     }
 
     /// Revoked on day `on`: the `index`th user ID alone.
@@ -353,6 +383,30 @@ impl TestKey {
             .expect("a signature over a photo");
         photo.signatures.push(signature);
         self
+    }
+
+    /// A message from `from`, signed on day `on` with the signing subkey, or else the primary key.
+    pub fn sign_mail(&self, from: &str, on: u32) -> Vec<u8> {
+        self.sign_mail_with(HashAlgorithm::Sha256, from, on)
+    }
+
+    /// As [`TestKey::sign_mail`], with the hash function `hash`.
+    pub fn sign_mail_with(&self, hash: HashAlgorithm, from: &str, on: u32) -> Vec<u8> {
+        let draft = Draft {
+            text: "Meet at noon.\n".into(),
+            ..Draft::new(&Identity {
+                name: None,
+                email: from.into(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let entity = build_body(&draft);
+        let signature = match self.0.secret_subkeys.get(Subkey::Signing as usize) {
+            Some(subkey) => sign_data(&subkey.key, hash, on, &entity),
+            None => sign_data(&self.0.primary_key, hash, on, &entity),
+        };
+        build_signed(&draft, &entity, &signature)
     }
 
     /// Keeps the key in `store`, in place of an earlier state of it, and returns its public key.
@@ -430,4 +484,24 @@ impl TestKey {
         subkey.signatures.push(signature);
         self
     }
+}
+
+/// The armored detached signature that `key` makes over `data` on day `on` with `hash`.
+fn sign_data(key: &impl SigningKey, hash: HashAlgorithm, on: u32, data: &[u8]) -> String {
+    let mut config = SignatureConfig::from_key(&mut rand::rng(), key, SignatureType::Binary)
+        .expect("a signature by the key");
+    config.hash_alg = hash;
+    config.hashed_subpackets = [
+        SubpacketData::SignatureCreationTime(timestamp(on)),
+        SubpacketData::IssuerFingerprint(key.fingerprint()),
+    ]
+    .into_iter()
+    .map(|data| Subpacket::regular(data).expect("a subpacket"))
+    .collect();
+    let signature = config
+        .sign(key, &Password::empty(), data)
+        .expect("a signature over data");
+    DetachedSignature::new(signature)
+        .to_armored_string(ArmorOptions::default())
+        .expect("an armored signature")
 }

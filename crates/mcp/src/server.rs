@@ -272,7 +272,8 @@ enum Signature {
     Verified,
     UnknownKey,
     Bad,
-    /// Signed, but inside a message that was not decrypted.
+    /// Signed, but inside a message that was not decrypted, or in a way that shows nothing: by a key
+    /// that was revoked or had expired, or with a broken hash function.
     Unchecked,
 }
 
@@ -294,6 +295,9 @@ impl From<SignatureStatus> for Signature {
             SignatureStatus::Valid => Signature::Verified,
             SignatureStatus::Invalid => Signature::Bad,
             SignatureStatus::UnknownKey => Signature::UnknownKey,
+            SignatureStatus::Revoked | SignatureStatus::Expired | SignatureStatus::Uncheckable => {
+                Signature::Unchecked
+            }
         }
     }
 }

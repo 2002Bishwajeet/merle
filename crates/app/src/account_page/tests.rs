@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::autoconfig::{ISPDB, Net};
+use engine::autoconfig::{ISPDB, Net, Unanswered};
 use engine::oauth::Client;
 use engine::testing::{FakeServer, TokenEndpoint, test_client};
 use engine::{Error, SyncEvent};
@@ -22,18 +22,18 @@ const DEMO: &str = "demo1@example.org";
 struct KnownProviders;
 
 impl Net for KnownProviders {
-    fn get(&self, url: &str) -> Option<String> {
-        let host = match url.strip_prefix(ISPDB)? {
-            "gmail.com" => "imap.gmail.com",
-            "outlook.com" => "outlook.office365.com",
-            "example.net" => "127.0.0.1",
-            _ => return None,
+    fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+        let host = match url.strip_prefix(ISPDB) {
+            Some("gmail.com") => "imap.gmail.com",
+            Some("outlook.com") => "outlook.office365.com",
+            Some("example.net") => "127.0.0.1",
+            _ => return Ok(None),
         };
-        Some(format!(
+        Ok(Some(format!(
             "<clientConfig version=\"1.1\"><emailProvider id=\"p\"><incomingServer type=\"imap\">\
              <hostname>{host}</hostname><port>993</port><socketType>SSL</socketType>\
              <username>%EMAILADDRESS%</username></incomingServer></emailProvider></clientConfig>"
-        ))
+        )))
     }
 
     fn mx(&self, _: &str) -> Option<String> {

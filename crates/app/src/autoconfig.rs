@@ -1,5 +1,5 @@
 use engine::Secret;
-use engine::autoconfig::Net;
+use engine::autoconfig::{Net, Unanswered};
 use mail_service::homebase::{AppPassword, Approval, Error, Homebase, Mailbox};
 
 /// Answers nothing, to autoconfig, key lookups and what is asked of Homebase: for tests and scratch
@@ -7,8 +7,8 @@ use mail_service::homebase::{AppPassword, Approval, Error, Homebase, Mailbox};
 pub struct Offline;
 
 impl Net for Offline {
-    fn get(&self, _: &str) -> Option<String> {
-        None
+    fn get(&self, _: &str) -> Result<Option<String>, Unanswered> {
+        Err(Unanswered)
     }
 
     fn mx(&self, _: &str) -> Option<String> {
