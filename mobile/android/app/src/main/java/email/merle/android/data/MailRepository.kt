@@ -1,30 +1,44 @@
 package email.merle.android.data
 
+import email.merle.core.AccountDetails
 import email.merle.core.AnswerKind
 import email.merle.core.AttachedFile
+import email.merle.core.Chosen
 import email.merle.core.FileDownload
 import email.merle.core.InvitationAnswer
+import email.merle.core.Leaving
+import email.merle.core.ListAction
+import email.merle.core.Looks
 import email.merle.core.MailAccount
 import email.merle.core.MailException
+import email.merle.core.MailNotice
+import email.merle.core.MailRule
 import email.merle.core.MailSearch
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
 import email.merle.core.SearchResults
+import email.merle.core.ServerForm
 import email.merle.core.Servers
 import email.merle.core.SyncNews
 import email.merle.core.SyncWatcher
 import email.merle.core.Syncing
+import email.merle.core.ThreadSummary
 import email.merle.core.Undoable
 import email.merle.core.Writing
+import email.merle.core.checkForm
+import email.merle.core.checkPassword
 import java.io.File
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
@@ -45,6 +59,7 @@ import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,6 +68,12 @@ private const val ATTACHING = "attaching-"
 
 /** How long after a failure to wake what was snoozed it is tried again. */
 private const val WAKE_AGAIN_SECONDS = 10L
+
+/** How long looking for new mail may take, with the app closed. */
+private const val CHECK_SECONDS = 30u
+
+private const val SWITCHES = "switches"
+private const val HIDES_MAIL = "hidesMail"
 
 /**
  * The mail in [directory], open for as long as the app runs. Every call into the Rust side blocks, so none is made on
@@ -64,11 +85,19 @@ open class MailRepository(
     private val key: () -> ByteArray = StoreKey(File(directory, "key"))::load,
     private val prepare: (MailStore) -> Unit = {},
     private val copies: FileCopies = FileCopies(File(directory, "opened")),
+    val notifications: Notifications? = null,
+    private val plan: (CheckPlan) -> Unit = {},
 ) {
     private val opening = Mutex()
     private var store: MailStore? = null
-    private val syncing = Mutex()
-    @Volatile private var running: Syncing? = null
+    private val preferences = Preferences(File(directory, "preferences"))
+    private val syncing = ConcurrentHashMap<ULong, Mutex>()
+
+    /** For what has to be done though whoever asked for it is gone. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** The sync of each account that has one. */
+    private val running = ConcurrentHashMap<ULong, Syncing>()
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Says that mail changed, by the user or by a sync; once for changes that come faster than they are heard. */
@@ -96,14 +125,33 @@ open class MailRepository(
     /** The messages that weren't sent, until they are opened. */
     val unsent: StateFlow<List<Unsent>> = cameBack.asStateFlow()
 
-    suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
+    private val shownLooks = MutableStateFlow(preferences.looks)
 
-    /** Does [work] and says so, even when whoever asked for it is gone by then. A running sync takes it to the server. */
+    /** How the app looks, from the first frame on. */
+    val looks: StateFlow<Looks> = shownLooks.asStateFlow()
+
+    private val choosing = Mutex()
+
+    private val mailHidden = MutableStateFlow(preferences.load(SWITCHES)[HIDES_MAIL] == "true")
+
+    /** Whether the app switcher shows no mail. */
+    val hidesMail: StateFlow<Boolean> = mailHidden.asStateFlow()
+
+    /** Whether the app is in front, where nothing is told of by a notification. */
+    @Volatile private var isInFront = false
+    private val facing = Mutex()
+
+    /** The notification that was tapped last, until what it is about is open. */
+    val tapped = MutableStateFlow<NoticeTarget?>(null)
+
+    open suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
+
+    /** Does [work] and says so, even when whoever asked for it is gone by then. The running syncs take it to the servers. */
     suspend fun <T> change(work: (MailStore) -> T): T = read { store ->
         try {
             work(store)
         } finally {
-            running?.wake()
+            running.values.forEach(Syncing::wake)
             changes.tryEmit(Unit)
         }
     }
@@ -127,36 +175,123 @@ open class MailRepository(
         passwords.save(account, password)
     }
 
+    /** Signs in to an account's servers with the password this phone has. */
+    suspend fun testConnection(account: ULong) = read { store ->
+        val password = passwords.load(account).orEmpty()
+        checkPassword(password)
+        store.signInAgain(account, password)
+    }
+
+    /** Has [account] use the servers of [form], with the password [typed] or, without one, that it has. Its sync has ended. */
+    suspend fun changeServers(account: AccountDetails, typed: String, form: ServerForm) = alone(account.id) { store ->
+        val password = typed.ifEmpty { passwords.load(account.id).orEmpty() }
+        val gone = store.changeServers(account.id, password, checkForm(account.email, password, form, account.servers))
+        notifications?.takeAway(gone)
+        if (typed.isNotEmpty()) passwords.save(account.id, typed)
+    }
+
+    /** Takes [account], its mail, its password and its notifications off this phone. Its sync has ended. */
+    suspend fun removeAccount(account: ULong) = alone(account) { store ->
+        // From then on all that is on its way is among what is scheduled.
+        store.sendUndoableNow()
+        store.removeAccount(account)
+        try {
+            passwords.remove(account)
+        } finally {
+            notifications?.takeAwayAllOf(account)
+            val left = store.scheduled().flatMap { group -> group.messages.map(ThreadSummary::id) }
+            handedOver.update { sending -> sending.filterKeys(left::contains) }
+            cameBack.update { all -> all.filter { it.account != account } }
+        }
+    }
+
+    /** Does [work] once [account] has no sync, and before it gets another. */
+    private suspend fun alone(account: ULong, work: (MailStore) -> Unit) = syncing.getOrPut(account, ::Mutex).withLock { change(work) }
+
     /**
-     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. One runs at a
+     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. An account has one at a
      * time: another waits until the last has stopped.
      */
-    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit) = syncing.withLock {
+    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit) = syncing.getOrPut(account, ::Mutex).withLock {
         val news = Channel<SyncNews>(Channel.UNLIMITED)
+        // Until it is known who is in front, new mail would be told of by a notification.
+        facing.withLock {}
         try {
-            read { running = it.startSync(account, passwords.load(account), Feed(news)) }
+            read { running[account] = it.startSync(account, passwords.load(account), Feed(news, ::tellOf)) }
             for (one in news) {
-                when (one) {
-                    is SyncNews.Inbox, is SyncNews.Changed, is SyncNews.InStep, is SyncNews.Sent, is SyncNews.Queued, is SyncNews.NotSent -> changes.tryEmit(Unit)
-                    else -> Unit
-                }
-                if (one is SyncNews.Sent) forget(one.draft)
-                if (one is SyncNews.NotSent) {
-                    forget(one.draft)
-                    cameBack.update { it + Unsent(one.draft, one.words) }
-                }
+                heard(one, account)
                 hear(one)
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                running?.stop()
-                running = null
+                running.remove(account)?.stop()
             }
         }
     }
 
+    /** Keeps up with what a server did to the mail of [account], and to what was sent from it. */
+    private fun heard(news: SyncNews, account: ULong) {
+        when (news) {
+            is SyncNews.Inbox, is SyncNews.Changed, is SyncNews.InStep, is SyncNews.Sent, is SyncNews.Queued, is SyncNews.NotSent -> changes.tryEmit(Unit)
+            else -> Unit
+        }
+        if (news is SyncNews.Sent) forget(news.draft)
+        if (news is SyncNews.NotSent) {
+            forget(news.draft)
+            cameBack.update { it + Unsent(news.draft, news.words, account) }
+        }
+    }
+
+    /** Shows the notifications of new mail, which Rust says once, and takes back those that no longer hold. */
+    private fun tellOf(raise: List<MailNotice>, withdraw: List<ULong>) {
+        notifications?.takeAway(withdraw)
+        raise.forEach { notifications?.show(it) }
+    }
+
+    /** Says whether the app [isInFront], one after the other, though whoever says so may be gone by then. */
+    fun isInFront(isInFront: Boolean) {
+        this.isInFront = isInFront
+        scope.attempt({}) { facing.withLock { read { notifications?.takeAway(it.setInFront(isInFront, zone)) } } }
+    }
+
+    /** Looks once for new mail of every account while the app is closed, sends what is due, and tells of both. */
+    suspend fun check() {
+        if (isInFront) return
+        val accounts = read { it.accounts() }
+        supervisorScope { for (account in accounts) attempt({}) { check(account.id) } }
+        planChecks()
+    }
+
+    private suspend fun check(account: ULong) {
+        // Beside a sync it would find nothing. One goes on for a while after the app was left, and tells of new mail itself.
+        syncing.getOrPut(account, ::Mutex).withLock {}
+        facing.withLock {}
+        if (isInFront) return
+        read { store ->
+            val checked = store.checkMail(account, passwords.load(account), CHECK_SECONDS, zone)
+            tellOf(checked.raise, checked.withdraw)
+            val tells = store.noticeSettings().on
+            for (news in checked.sending) {
+                heard(news, account)
+                if (tells) notifications?.show(news, account)
+            }
+            changes.tryEmit(Unit)
+        }
+    }
+
+    /** Plans the checks while the app is closed: for notifications, and for the messages that wait to be sent. */
+    suspend fun planChecks() = read { store ->
+        val tells = notifications?.isAllowed == true && store.noticeSettings().on && store.accounts().isNotEmpty()
+        val now = Instant.now()
+        val leaving = store.scheduled().map { (it.leaving as? Leaving.At)?.at ?: now }
+        val times = leaving.filter { it > now } + listOfNotNull(if (tells) store.quietEnds(zone) else null)
+        plan(CheckPlan(isRegular = tells || leaving.any { it <= now }, at = times.minOrNull()))
+    }
+
+    private val zone: String get() = ZoneId.systemDefault().id
+
     /** Checks every folder for new mail now. */
-    suspend fun checkNow() = withContext(Dispatchers.IO) { running?.refresh() }
+    suspend fun checkNow() = withContext(Dispatchers.IO) { running.values.forEach(Syncing::refresh) }
 
     /**
      * Counts [draft] among what is being sent, and says so before the sync hears of it: its "Sent" comes after this. It can
@@ -218,9 +353,53 @@ open class MailRepository(
     /** Leaves the list [message] came from, which can take a server's time, and gives what to say then. */
     suspend fun unsubscribe(message: ULong): String = change { it.unsubscribe(message) }
 
-    suspend fun snooze(folder: ULong, thread: ULong, until: Instant): Undoable = change { store -> store.snooze(folder, thread, until).also { snoozes.tryEmit(Unit) } }
+    /** Does [action] with those of [chosen] that it can be done with, which the [Undoable] names. */
+    open suspend fun act(chosen: List<Chosen>, action: ListAction): Undoable = change { store ->
+        store.actOn(chosen, action).also { if (action is ListAction.Snooze) snoozes.tryEmit(Unit) }
+    }
 
-    suspend fun undo(change: Undoable) = change { store ->
+    /** Brings a conversation back now that was put off. */
+    suspend fun unsnooze(folder: ULong, thread: ULong): Undoable = change { store -> store.unsnooze(folder, thread).also { snoozes.tryEmit(Unit) } }
+
+    /** How many conversations of the Inbox [tab] would have with these [rules]. */
+    open suspend fun wouldHold(tab: String, rules: List<MailRule>): ULong = read { it.tabWouldHold(tab, rules) }
+
+    suspend fun preferences(group: String): Map<String, String> = withContext(Dispatchers.IO) { preferences.load(group) }
+
+    /** Shows [looks] at once, and keeps them. */
+    suspend fun choose(looks: Looks) {
+        shownLooks.value = looks
+        // Whoever chose may leave right after. What was chosen meanwhile is kept with it.
+        withContext(NonCancellable) {
+            choosing.withLock {
+                read { store ->
+                    try {
+                        val chosen = shownLooks.value
+                        store.setAppearance(chosen.appearance)
+                        store.setAccent(chosen.accent)
+                        store.setDensity(chosen.density)
+                    } catch (error: Exception) {
+                        shownLooks.value = store.looks()
+                        throw error
+                    } finally {
+                        preferences.looks = store.looks()
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun hideMail(hides: Boolean) {
+        setPreferences(SWITCHES, mapOf(HIDES_MAIL to "$hides"))
+        mailHidden.value = hides
+    }
+
+    suspend fun setPreferences(group: String, values: Map<String, String>) {
+        withContext(Dispatchers.IO) { preferences.save(group, values) }
+        changes.tryEmit(Unit)
+    }
+
+    open suspend fun undo(change: Undoable): Unit = change { store ->
         store.undo(change)
         snoozes.tryEmit(Unit)
     }
@@ -327,6 +506,7 @@ open class MailRepository(
 
     /** Forgets how the sending of [draft] went, and gives why it came back if it did. */
     fun forget(draft: ULong): String? {
+        notifications?.takeAwayNewsOf(draft)
         handedOver.update { it - draft }
         return cameBack.getAndUpdate { all -> all.filter { it.draft != draft } }.find { it.draft == draft }?.reason
     }
@@ -353,8 +533,11 @@ open class MailRepository(
             directory.listFiles { file -> file.name.startsWith(ATTACHING) }?.forEach(File::delete)
             copies.deleteAll()
             val opened = MailStore.open(File(directory, "mail.db").path, key())
-            if (opened.accounts().isEmpty()) passwords.removeAll()
+            passwords.removeAll(but = opened.accounts().map(MailAccount::id))
             prepare(opened)
+            val looks = opened.looks()
+            if (looks != shownLooks.value) preferences.looks = looks
+            shownLooks.value = looks
             opened.also { store = it }
         }
     }
@@ -376,9 +559,9 @@ private suspend fun <T> onCancel(stop: () -> Unit, work: suspend CoroutineScope.
     }
 }
 
-/** Hands a sync's news on in order, from the sync's own thread. */
-private class Feed(private val news: Channel<SyncNews>) : SyncWatcher {
+/** Hands a sync's news on in order, from the sync's own thread, and has the notifications shown at once: they are told once. */
+private class Feed(private val news: Channel<SyncNews>, private val tellOf: (List<MailNotice>, List<ULong>) -> Unit) : SyncWatcher {
     override fun heard(news: SyncNews) {
-        this.news.trySend(news)
+        if (news is SyncNews.Notices) tellOf(news.raise, news.withdraw) else this.news.trySend(news)
     }
 }

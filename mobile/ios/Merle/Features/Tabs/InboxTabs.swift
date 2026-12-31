@@ -12,11 +12,9 @@ final class InboxTabs {
     init(list: MailList) { self.list = list }
 
     func load() async {
-        do {
+        await list.attempt {
             let all = try await list.mail.tabSettings()
             if changing == 0 { self.all = all }
-        } catch {
-            list.toast = Toast(text: error.words)
         }
     }
 

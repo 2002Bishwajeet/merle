@@ -11,6 +11,7 @@ import email.merle.android.list.linesOf
 import email.merle.android.reader.linked
 import email.merle.android.reader.opens
 import email.merle.core.Body
+import email.merle.core.Chosen
 import email.merle.core.FolderRole
 import email.merle.core.KeyState
 import email.merle.core.Listed
@@ -54,19 +55,19 @@ class StoreTest {
         val noon = Instant.parse("2026-12-08T12:00:00Z")
         val listed = listOf(noon, noon.minusSeconds(3_600), noon.minusSeconds(86_400), null).mapIndexed { n, date -> Listed(n.toULong(), 1uL, date) }
         val expected = listOf(
-            Line.Day(LocalDate.of(2026, 12, 8)), Line.Thread(0u), Line.Thread(1u),
-            Line.Day(LocalDate.of(2026, 12, 7)), Line.Thread(2u), Line.Thread(3u),
+            Line.Day(LocalDate.of(2026, 12, 8)), Line.Thread(chosen(0)), Line.Thread(chosen(1)),
+            Line.Day(LocalDate.of(2026, 12, 7)), Line.Thread(chosen(2)), Line.Thread(chosen(3)),
         )
         assertEquals(expected, linesOf(listed, ZoneOffset.UTC))
     }
 
     @Test
     fun rowsFarFromTheScreenAreLetGo() {
-        val state = (0 until 1_000 step PAGE).fold(MailListUiState(lines = List(1_000) { Line.Thread(it.toULong()) })) { state, position ->
-            state.with(state.pageAt(position).map(::row), position)
+        val state = (0 until 1_000 step PAGE).fold(MailListUiState(lines = List(1_000) { Line.Thread(chosen(it)) })) { state, position ->
+            state.with(state.pageAt(position).associateWith { row(it.thread) }, position)
         }
-        assertFalse(0uL in state.rows)
-        assertTrue(990uL in state.rows)
+        assertFalse(chosen(0) in state.rows)
+        assertTrue(chosen(990) in state.rows)
         assertTrue(state.rows.size <= 2 * KEPT)
     }
 
@@ -77,6 +78,8 @@ class StoreTest {
         assertEquals(listOf("https://example.org/a"), links)
         assertFalse(opens(Uri.parse("intent://scan/#Intent;end")))
     }
+
+    private fun chosen(thread: Int) = Chosen(1u, thread.toULong())
 
     private fun row(id: ULong) = ThreadSummary(id, Person("Ada", "ada@example.org", "A", 0u), null, null, "", false, 1uL, false, false)
 

@@ -31,6 +31,34 @@ final class SettingsUITests: XCTestCase {
         XCTAssert(app.buttons["Dusk"].isSelected && app.buttons["Orange"].isSelected && !app.buttons["Blue"].isSelected)
     }
 
+    func testMailIsHiddenInTheAppSwitcherOnceThatIsChosen() {
+        let app = XCUIApplication.merle(samples: 50)
+        let cover = app.images["Merle"]
+        app.openMailbox("Archive")
+        app.showSwitcher()
+        XCTAssertFalse(cover.exists)
+        app.activate()
+
+        app.openSettings()
+        let hides = app.switches.matching(NSPredicate(format: "label CONTAINS 'Hide mail in the app switcher'")).firstMatch
+        for _ in 0..<4 where !hides.isHittable { app.scroll() }
+        XCTAssertEqual(hides.value as? String, "0")
+        hides.switches.firstMatch.tap()
+        XCTAssertEqual(hides.value as? String, "1")
+
+        app.terminate()
+        app.launch()
+        XCTAssert(app.buttons["Mailboxes"].waitForExistence(timeout: 15))
+        XCTAssertFalse(cover.exists)
+        app.buttons["Mailboxes"].tap()
+        XCTAssert(app.row(from: "Inbox tabs…").waitForExistence(timeout: 5))
+        app.showSwitcher()
+        XCTAssert(cover.waitForExistence(timeout: 5), "the mailboxes can be seen")
+        app.activate()
+        XCTAssert(cover.waitForNonExistence(timeout: 5))
+        XCTAssert(app.row(from: "Inbox tabs…").wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testTheReaderFollowsTheLook() {
         let app = XCUIApplication.merle(samples: 50)
         app.openSettings("Appearance")
@@ -46,6 +74,47 @@ final class SettingsUITests: XCTestCase {
             app.goBack()
             app.openSettings("Appearance")
         }
+    }
+
+    func testSelectingSnoozedDraftsAndTabsFollowTheLook() {
+        let app = XCUIApplication.merle(samples: 200)
+        let (minutes, lisbon, accent) = ("Minutes from Thursday", "Lisbon in March", 0xFB923C)
+        app.buttons["Compose"].tap()
+        app.fill(app.textFields["Subject"], with: "Porto")
+        app.buttons["Close"].tap()
+        app.openSettings("Appearance")
+        app.buttons["Dusk"].tap()
+        app.buttons["Orange"].tap()
+        app.scroll()
+        app.buttons["Compact, More messages at once"].tap()
+        app.goBack()
+        app.goBack()
+
+        app.select([minutes])
+        XCTAssertGreaterThan(app.row(from: minutes).share(of: 0x1E3350), 0.5, "the row")
+        XCTAssertGreaterThan(app.row(from: minutes).share(of: accent), 0.0005, "its mark")
+        app.buttons["Move"].tap()
+        XCTAssert(app.buttons["Primary, Here"].waitForExistence(timeout: 5))
+        app.buttons["Close"].tap()
+        app.buttons["Snooze"].tap()
+        app.choose("Tomorrow")
+        XCTAssert(app.text(containing: "Snoozed until").waitForExistence(timeout: 5))
+
+        app.openMailbox("Snoozed")
+        XCTAssertLessThan(app.row(from: minutes).frame.height, 50)
+        app.row(from: minutes).swipeLeft()
+        XCTAssert(app.buttons["Change time"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(app.buttons["Change time"].share(of: 0xC2410C), 0.3, "what a swipe shows")
+        app.openMailbox("Drafts")
+        XCTAssertLessThan(app.row(from: "Porto").frame.height, 50)
+        app.openMailbox("Inbox")
+        XCTAssert(app.row(from: lisbon).waitForExistence(timeout: 5))
+        app.openAccounts()
+        app.buttons["Close"].tap()
+
+        app.openTabs()
+        XCTAssertGreaterThan(app.share(of: 0x0F1318), 0.1, "behind the tabs")
+        XCTAssertGreaterThan(app.share(of: 0x151A21), 0.2, "the tabs")
     }
 
     func testWhatASwipeDoesAndTheTimeToUndoAreChosen() {

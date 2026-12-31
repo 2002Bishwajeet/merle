@@ -86,6 +86,7 @@ dependencies {
     implementation(libs.lifecycle.viewmodel.compose)
     implementation(libs.navigation.compose)
     implementation(libs.serialization.core)
+    implementation(libs.work.runtime)
     implementation(libs.jna) { artifact { type = "aar" } }
 
     debugImplementation(libs.compose.ui.test.manifest)

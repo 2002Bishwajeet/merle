@@ -14,7 +14,8 @@ struct MainButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        // VoiceOver doesn't go by what can be touched.
+        Button { if busy == nil { action() } } label: {
             HStack(spacing: 8) {
                 if busy != nil { ProgressView().tint(Color.ctaInk) }
                 Text(busy ?? title).bold().foregroundStyle(Color.ctaInk)

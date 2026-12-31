@@ -13,10 +13,10 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 | HTML mail, images blocked until asked | The same, and never in junk | Built |
 | Archive, delete, star, mark unread, undo | Reader's bar, swipe left to archive | Built |
 | Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email or in a sheet (Files, Invitation, Junk, More, Snooze, Move, Unsubscribe) | Built |
-| Selecting several | Hold a row (Select) | Drawn |
-| Editing tabs | Tabsedit, Tab | Drawn |
-| Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Drawn |
-| Account menu | A sheet (Accounts) | Drawn |
+| Selecting several | Hold a row (Select) | Built |
+| Editing tabs | Tabsedit, Tab | Built |
+| Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Built |
+| Account menu | A sheet (Accounts) | Built |
 | Search | Search, Results, Nothing | Built |
 
 ## Writing
@@ -35,15 +35,15 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 |---|---|---|
 | Welcome, address, servers, first sync, refused password | Welcome, Address, Signin, Servers, Getting | Built |
 | Google in the browser, the key | Google, Seal | Drawn; Google takes an app password until then |
-| Accounts, photo, servers | Settings, Account, Servers | Drawn |
-| Appearance | Appearance; text size is the phone's own | Drawn |
+| Accounts, photo, servers | Settings, Account, Servers | Built |
+| Appearance | Appearance; text size is the phone's own | Built |
 | Inbox, rules | Inboxset, Rules, Rule | Drawn |
-| Notifications | Notifications | Drawn |
+| Notifications | Notifications | Built |
 | Compose, identities, signatures, templates | Writing settings | Drawn |
 | Encryption, other people's keys, a new key | Encryption, Newkey | Drawn |
-| About | About | Drawn |
+| About | About | Built |
 | Agents | Agents connect to Merle on a computer | Left out; the owner decides |
 | Command palette, keyboard sheet | No keyboard to speak of | Left out |
 | Import, update channel | Import on a computer, updates from the store | Left out |
 
-Only on phones: recent searches, and choosing what a swipe does.
+Only on phones: recent searches, choosing what a swipe does, and hiding mail in the app switcher.

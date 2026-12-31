@@ -64,6 +64,34 @@ struct AccountSettingsTests {
         #expect(try await mail.accounts().count == 1)
     }
 
+    /// Its time to undo is not over when the app is left, and the server takes three seconds over it.
+    @Test func aMessageStillGoesOutAfterAnotherAccountWasRemoved() async throws {
+        let signed = try await Signed(as: "stays")
+        let (session, list) = (signed.session, signed.list)
+        let other = try await list.mail.signIn(toFake: "goes")
+        try await session.added(other)
+        try await until { session.link(of: signed.account) == .inStep && session.link(of: other) == .inStep }
+        try await list.mail.settings { try $0.setUndoSeconds(seconds: 30) }
+        await session.write { try await list.mail.write(from: signed.account) }
+        let composer = try #require(session.composer)
+        composer.typed[.to] = "slowly@example.org"
+        composer.subject = "Lisbon"
+        await session.send(composer)
+        guard case .sent(let leaves) = composer.ending else {
+            Issue.record("\(String(describing: composer.ending))")
+            return
+        }
+
+        try await session.remove(other)
+        session.isOnScreen(false)
+        #expect(session.isFinishing)
+        try await until { !session.isFinishing }
+        #expect(leaves > .now, "it didn't wait for its time")
+        #expect(await session.hasStopped() && session.unsent.isEmpty)
+        // One that wasn't sent would open again.
+        await #expect(throws: MailError.self) { try await list.mail.draft(composer.draft.id) }
+    }
+
     @Test func whatIsLostWithAnAccountIsSaidFirst() {
         let words = "Its mail is deleted from this iPhone and its password from the keychain. The mail on the server stays."
         #expect(AccountRemoval(drafts: 0, toSend: 0).words == words)

@@ -14,9 +14,9 @@ data class SearchRoute(val folder: Long?)
 @Serializable
 data class ReaderRoute(val folder: Long, val thread: Long, val message: Long? = null)
 
-/** Writing a new message. */
+/** Writing a new message from [account]. */
 @Serializable
-data object WriteRoute
+data class WriteRoute(val account: Long)
 
 /** Going on with a message being written; [isUndone] when that takes back its sending. */
 @Serializable
@@ -26,6 +26,42 @@ data class DraftRoute(val draft: Long, val isUndone: Boolean = false)
 @Serializable
 data class SavedDraftRoute(val folder: Long, val thread: Long, val message: Long? = null)
 
-/** Answering [message]. */
+/** Answering [message] of [account]. */
 @Serializable
-data class AnswerRoute(val message: Long, val kind: AnswerKind)
+data class AnswerRoute(val message: Long, val kind: AnswerKind, val account: Long)
+
+@Serializable
+data object AddAccountRoute
+
+/** The Inbox's tabs, and [TabRoute] one of them. */
+@Serializable
+data object TabsRoute
+
+@Serializable
+data class TabRoute(val tab: String)
+
+@Serializable
+data object SettingsRoute
+
+/** One of the accounts, and [ServersRoute] its servers and password. */
+@Serializable
+data class AccountRoute(val account: Long)
+
+@Serializable
+data class ServersRoute(val account: Long)
+
+@Serializable
+data object AppearanceRoute
+
+/** The Inbox's own settings. */
+@Serializable
+data object InboxSettingsRoute
+
+@Serializable
+data object NotificationsRoute
+
+@Serializable
+data object AboutRoute
+
+@Serializable
+data object LicencesRoute

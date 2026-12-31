@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct MerleApp: App {
     @State private var session: Session
+    private let cover = Cover()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {

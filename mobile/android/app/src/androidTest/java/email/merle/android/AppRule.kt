@@ -6,12 +6,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import email.merle.android.design.MerleTheme
@@ -23,8 +26,13 @@ import org.junit.Assert.assertTrue
 /** How long a busy phone may take. */
 const val SLOW = 30_000L
 
+/** Says what was on the screen instead when [matcher] doesn't come. */
 @OptIn(ExperimentalTestApi::class)
-fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = waitUntilAtLeastOneExists(matcher, SLOW)
+fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = try {
+    waitUntilAtLeastOneExists(matcher, SLOW)
+} catch (late: ComposeTimeoutException) {
+    throw AssertionError("${late.message}\n${onAllNodes(isRoot()).printToString()}", late)
+}
 
 /** Text at 200%. */
 @Composable

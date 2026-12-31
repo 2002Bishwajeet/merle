@@ -53,6 +53,7 @@ import email.merle.android.design.timeOf
 import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListContent
 import email.merle.android.list.MailListUiState
+import email.merle.android.list.Place
 import email.merle.android.navigation.Countdown
 import email.merle.android.session.Link
 import email.merle.core.DraftState
@@ -165,7 +166,7 @@ class SendingAppTest {
         val notice = hasText("It won't be sent until you send or schedule it again.")
         app.onNode(notice).assertDoesNotExist()
         tap("Send later")
-        app.waitFor(hasText("Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."))
+        app.waitFor(hasText("If Merle is closed then, it can go out later: when Merle is next opened at the latest."))
         choose("Next week")
 
         openMailbox("Scheduled", from = "Inbox")
@@ -305,11 +306,11 @@ class SendingAppTest {
     fun whatIsOnItsWayCannotBeChanged() {
         val inbox = runBlocking { place.open(samples = 20u).read { it.folders() } }
         val state = MailListUiState(
-            folders = inbox, folder = inbox.first(), isRead = true, isScheduledOpen = true,
+            folders = inbox, folder = inbox.first(), isRead = true, place = Place.SCHEDULED,
             scheduled = listOf(ScheduledGroup(Leaving.OnItsWay, listOf(message(1uL, "Lisbon"))), ScheduledGroup(Leaving.WhenOnline, listOf(message(2uL, "Porto")))),
         )
         val actions = mutableListOf<MailListAction>()
-        app.setContent { MerleTheme { MailListContent(state, Link.InStep, onAction = actions::add) } }
+        app.setContent { MerleTheme { MailListContent(state, sessionOf(emptyList(), Link.InStep), onAction = actions::add) } }
         app.onNodeWithText("Sending").assertIsDisplayed()
         app.onNodeWithText("Goes out once the server is reachable").assertIsDisplayed()
         app.onNode(row("Lisbon")).assertIsNotEnabled().performTouchInput { longClick() }
@@ -325,10 +326,10 @@ class SendingAppTest {
     /** The notice above says it too, with the way to sign in again. */
     @Test
     fun whatWaitsWithoutAPasswordSaysThatItDoes() {
-        val inbox = runBlocking { place.open(samples = 20u).read { it.folders() } }
-        val state = MailListUiState(folders = inbox, folder = inbox.first(), isRead = true, isScheduledOpen = true, scheduled = listOf(ScheduledGroup(Leaving.WhenOnline, listOf(message(2uL, "Porto")))))
+        val (accounts, inbox) = runBlocking { place.open(samples = 20u).read { it.accounts() to it.folders() } }
+        val state = MailListUiState(accounts, accounts.single().id, inbox, folder = inbox.first(), isRead = true, place = Place.SCHEDULED, scheduled = listOf(ScheduledGroup(Leaving.WhenOnline, listOf(message(2uL, "Porto")))))
         val reason = "This phone no longer has the password of bea@example.org."
-        app.setContent { MerleTheme { MailListContent(state, Link.Refused(Words.Said(reason))) {} } }
+        app.setContent { MerleTheme { MailListContent(state, sessionOf(accounts, Link.NoPassword(Words.Said(reason)))) {} } }
         app.onAllNodesWithText(reason).assertCountEquals(2)
         app.onNodeWithText("Goes out once the server is reachable").assertDoesNotExist()
     }
@@ -355,7 +356,7 @@ class SendingAppTest {
         val inbox = runBlocking { place.open(samples = 20u).read { it.folders() } }
         val time = LocalDate.now().plusDays(1).atTime(8, 0).atZone(ZoneId.systemDefault()).toInstant()
         val groups = listOf(ScheduledGroup(Leaving.WhenOnline, listOf(message(1uL, "Porto"))), ScheduledGroup(Leaving.At(time), listOf(message(2uL, "Lisbon"))))
-        val list = MailListUiState(folders = inbox, folder = inbox.first(), isRead = true, isScheduledOpen = true, scheduled = groups)
+        val list = MailListUiState(folders = inbox, folder = inbox.first(), isRead = true, place = Place.SCHEDULED, scheduled = groups)
         var shown by mutableIntStateOf(0)
         var heading = ""
         app.textSize(2f)
@@ -364,7 +365,7 @@ class SendingAppTest {
                 heading = timeHeading(time)
                 when (shown) {
                     0 -> Countdown(Notice(Words.Own(R.string.sending), draft = 7uL, leaves = time), time) {}
-                    1 -> MailListContent(list, Link.InStep) {}
+                    1 -> MailListContent(list, sessionOf(emptyList(), Link.InStep)) {}
                     else -> SendLaterSheet({}) {}
                 }
             }
@@ -379,7 +380,7 @@ class SendingAppTest {
         for (text in listOf("When online", "Goes out once the server is reachable", heading, "Porto", "Lisbon")) app.assertIsNotCutOff(text)
         app.runOnIdle { shown = 2 }
         app.waitFor(hasText("Tomorrow"))
-        val note = "Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."
+        val note = "If Merle is closed then, it can go out later: when Merle is next opened at the latest."
         assertEquals(2f, app.onNodeWithText(note).fetchSemanticsNode().layoutInfo.density.fontScale)
         app.assertIsNotCutOff(note)
         app.onNodeWithText(note).performScrollTo().assertIsDisplayed()

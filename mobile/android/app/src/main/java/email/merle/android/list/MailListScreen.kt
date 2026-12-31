@@ -1,5 +1,6 @@
 package email.merle.android.list
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,13 +39,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
 import email.merle.android.data.Unsent
 import email.merle.android.design.Choices
+import email.merle.android.design.TimeSheet
 import email.merle.android.design.dayHeading
 import email.merle.android.design.momentOf
 import email.merle.android.session.Link
+import email.merle.android.session.SessionUiState
 import email.merle.android.session.SessionViewModel
-import email.merle.android.session.trouble
 import email.merle.android.signin.SignInAgainSheet
+import email.merle.core.Chosen
 import email.merle.core.FolderRole
+import email.merle.core.ListAction
 
 @Composable
 fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: (MailListAction.Go) -> Unit) {
@@ -51,14 +56,22 @@ fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: 
     val signedIn by session.uiState.collectAsStateWithLifecycle()
     val unsent by viewModel.unsent.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    MailListContent(state, signedIn.link, unsent) { action ->
+    MailListContent(state, signedIn, unsent) { action ->
         when (action) {
+            is MailListAction.ChooseAccount -> viewModel.openInbox(action.account)
             is MailListAction.ChooseFolder -> viewModel.choose(action.folder)
-            MailListAction.OpenScheduled -> viewModel.openScheduled()
             is MailListAction.ChooseTab -> viewModel.choose(action.tab)
+            is MailListAction.OpenPlace -> viewModel.open(action.place)
             is MailListAction.Show -> viewModel.show(action.position)
             is MailListAction.Go -> go(action)
-            is MailListAction.Archive -> viewModel.archive(action.thread, action.folder)
+            is MailListAction.Select -> viewModel.select(action.chosen)
+            is MailListAction.Toggle -> viewModel.toggle(action.chosen)
+            MailListAction.SelectAll -> viewModel.selectAll()
+            MailListAction.StopSelecting -> viewModel.stopSelecting()
+            is MailListAction.Perform -> viewModel.perform(action.action, action.chosen)
+            is MailListAction.Act -> viewModel.act(action.action, action.chosen)
+            is MailListAction.Answer -> viewModel.answer(action.action)
+            is MailListAction.Unsnooze -> viewModel.unsnooze(action.chosen)
             is MailListAction.SendNow -> viewModel.sendNow(action.draft)
             is MailListAction.Reschedule -> viewModel.reschedule(action.draft, action.at, momentOf(context, action.at))
             is MailListAction.DeleteScheduled -> viewModel.deleteScheduled(action.draft)
@@ -66,31 +79,41 @@ fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: 
                 viewModel.showChecking()
                 session.checkNow()
             }
-            MailListAction.SignInAgain -> session.askToSignInAgain()
+            is MailListAction.SignInAgain -> session.askToSignInAgain(action.account)
         }
     }
-    signedIn.signInAgain?.let {
-        SignInAgainSheet(it, state.account?.person?.email.orEmpty(), session.newPassword, session::closeSignInAgain, session::signInAgain)
+    signedIn.signInAgain?.let { asked ->
+        val email = signedIn.accounts.firstOrNull { it.id == asked.account }?.person?.email.orEmpty()
+        SignInAgainSheet(asked, email, asked.account in signedIn.refusals, session.newPassword, session::closeSignInAgain, session::signInAgain)
     }
 }
+
+/** What is open over the list. */
+private enum class ListSheet { MAILBOXES, ACCOUNTS }
 
 /** A mailbox: its name, the Inbox's tabs, and its conversations, those of a day in one group. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = emptyList(), onAction: (MailListAction) -> Unit) {
+fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: List<Unsent> = emptyList(), onAction: (MailListAction) -> Unit) {
     val scroll = rememberLazyListState()
     val isComposeWide by remember { derivedStateOf { scroll.lastScrolledBackward || !scroll.canScrollBackward } }
-    var choosesMailbox by rememberSaveable { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf<ListSheet?>(null) }
+    BackHandler(state.isSelecting) { onAction(MailListAction.StopSelecting) }
     Scaffold(
-        topBar = { MailListTopBar(state.account) { onAction(MailListAction.Search) } },
+        topBar = {
+            if (state.isSelecting) SelectingBar(state, onAction) else MailListTopBar(state, state.account?.let { session.photos[it.id] }, { sheet = ListSheet.ACCOUNTS }) { onAction(MailListAction.Search) }
+        },
+        bottomBar = { if (state.isSelecting) SelectionBar(state, onAction) },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                text = { Text(stringResource(R.string.compose)) },
-                icon = { Icon(painterResource(R.drawable.ic_square_pen), stringResource(R.string.compose), Modifier.size(24.dp)) },
-                onClick = { onAction(MailListAction.Compose) },
-                expanded = isComposeWide,
-                containerColor = MaterialTheme.colorScheme.primary,
-            )
+            if (!state.isSelecting) {
+                ExtendedFloatingActionButton(
+                    text = { Text(stringResource(R.string.compose)) },
+                    icon = { Icon(painterResource(R.drawable.ic_square_pen), stringResource(R.string.compose), Modifier.size(24.dp)) },
+                    onClick = { onAction(MailListAction.Compose) },
+                    expanded = isComposeWide,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                )
+            }
         },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { bars ->
@@ -101,86 +124,103 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                 scroll,
                 PaddingValues(bars.calculateStartPadding(direction), 0.dp, bars.calculateEndPadding(direction), bars.calculateBottomPadding() + 96.dp),
             ) {
-                // Nothing before the heading is there: the list would start below it.
-                val folder = state.folder
-                if (folder == null) {
-                    // Before the first sync there are no mailboxes, and why it can't run is all there is to say.
-                    if (link.trouble != null) item("no mailboxes") { SyncNotice(link) { onAction(MailListAction.SignInAgain) } }
-                    return@LazyColumn
+                // Nothing before the heading is there: the list would start below it. Before the first sync there are no
+                // mailboxes, and why it can't run is all there is to say.
+                if (state.hasMailboxes) item("heading") { MailboxHeading(state, session) { sheet = ListSheet.MAILBOXES } }
+                items(state.accounts.filter { it in state.shown || it.id in session.refusals }, { "sync ${it.id}" }) { account ->
+                    SyncNotice(account, session) { onAction(MailListAction.SignInAgain(account.id)) }
                 }
-                item("heading") { MailboxHeading(state.title, state.status, link) { choosesMailbox = true } }
-                item("sync") { SyncNotice(link) { onAction(MailListAction.SignInAgain) } }
+                if (!state.hasMailboxes) return@LazyColumn
                 items(unsent, { "unsent ${it.draft}" }) {
                     StandingNotice(stringResource(R.string.not_sent, it.reason), stringResource(R.string.open_unsent)) { onAction(MailListAction.OpenDraft(it.draft)) }
                 }
-                if (state.isScheduledOpen) {
-                    if (state.isRead && state.scheduled.isEmpty()) item("empty") { EmptyScheduled() }
-                    scheduledLines(state.scheduled, link, onAction)
-                    return@LazyColumn
-                }
-                if (folder.role == FolderRole.INBOX && state.tabs.size > 1) {
-                    stickyHeader("tabs") {
-                        Choices(state.tabs, state.tab, { it.name }) {
-                            scroll.requestScrollToItem(0)
-                            onAction(MailListAction.ChooseTab(it))
-                        }
+                when (state.place) {
+                    Place.SNOOZED -> {
+                        if (state.isRead && state.snoozed.isEmpty() && state.snoozedCount == 0uL) item("empty") { EmptySnoozed() }
+                        snoozedLines(state, onAction)
                     }
-                }
-                // Until the first sync has been through, nobody knows whether a mailbox is empty.
-                if (state.isRead && state.lines.isEmpty() && state.draftsHere.isEmpty() && (link == Link.InStep || folder.updated != null)) {
-                    item("empty") { EmptyMailbox(folder, state.folders.any { it.role == FolderRole.ARCHIVE }) }
-                }
-                if (state.draftsHere.isNotEmpty()) {
-                    item("drafts here") { DayHeading(stringResource(R.string.only_on_this_phone)) }
-                    itemsIndexed(state.draftsHere, { _, draft -> "draft ${draft.id}" }) { position, draft ->
-                        Box(Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-                            ThreadRow(draft, ListItemDefaults.segmentedShapes(position, state.draftsHere.size), null) { onAction(MailListAction.OpenDraft(draft.id)) }
-                        }
+                    Place.SCHEDULED -> {
+                        if (state.isRead && state.scheduled.isEmpty()) item("empty") { EmptyScheduled() }
+                        scheduledLines(state.scheduled, session.stopped, onAction)
                     }
-                }
-                // The rows hold on to these rather than to the folder, which every refresh reads anew.
-                val (id, canArchive) = folder.id to folder.canArchive
-                items(state.lines.size, key = { state.lines[it].key }, contentType = { state.lines[it] is Line.Day }) { position ->
-                    when (val line = state.lines[position]) {
-                        is Line.Day -> DayHeading(dayHeading(line.date))
-                        is Line.Thread -> {
-                            val row = state.rows[line.id]
-                            // Mail that comes in moves the line to another page, whose rows are then asked for.
-                            LaunchedEffect(row == null, position) { if (row == null) onAction(MailListAction.Show(position)) }
-                            val archive = { onAction(MailListAction.Archive(line.id, id)) }
-                            val place = Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)
-                            SwipeToArchive(canArchive, archive, place) {
-                                ThreadRow(row, state.shapesAt(position), archive.takeIf { canArchive }) { onAction(MailListAction.Open(line.id, id)) }
+                    Place.MAIL -> {
+                        if (state.isInbox && state.tabs.size > 1) {
+                            stickyHeader("tabs") {
+                                Choices(state.tabs, state.tab, { it.name }) {
+                                    scroll.requestScrollToItem(0)
+                                    onAction(MailListAction.ChooseTab(it))
+                                }
                             }
                         }
+                        conversations(state, session, onAction)
                     }
                 }
             }
         }
     }
-    if (choosesMailbox) {
-        MailboxesSheet(state, { choosesMailbox = false }) {
-            scroll.requestScrollToItem(0)
-            onAction(it)
+    val choose = { action: MailListAction ->
+        sheet = null
+        scroll.requestScrollToItem(0)
+        onAction(action)
+    }
+    when (sheet) {
+        null -> Unit
+        ListSheet.MAILBOXES -> MailboxesSheet(state, { sheet = null }, choose)
+        ListSheet.ACCOUNTS -> AccountsSheet(state, session.photos, { sheet = null }, choose)
+    }
+    state.asked?.let { asked ->
+        val leave = { onAction(MailListAction.Answer(null)) }
+        if (asked.action == RowAction.SNOOZE) {
+            TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, leave) { onAction(MailListAction.Answer(ListAction.Snooze(it))) }
+        } else {
+            MoveSheet(destinations(state.foldersOf(asked.chosen), state.folders, state.tabs), state.tab?.id, leave) { onAction(MailListAction.Answer(it)) }
         }
     }
 }
 
+private fun LazyListScope.conversations(state: MailListUiState, session: SessionUiState, onAction: (MailListAction) -> Unit) {
+    // Until the first sync has been through, nobody knows whether a mailbox is empty.
+    if (state.isRead && state.lines.isEmpty() && state.draftsHere.isEmpty() && state.mailboxes.all { it.updated != null || session.link(it.account) == Link.InStep }) {
+        item("empty") { EmptyMailbox(state.folder?.role ?: FolderRole.INBOX, state.folder?.name.orEmpty(), state.folders.any { it.role == FolderRole.ARCHIVE }) }
+    }
+    if (state.draftsHere.isNotEmpty()) {
+        item("drafts here") { DayHeading(stringResource(R.string.only_on_this_phone)) }
+        itemsIndexed(state.draftsHere, { _, draft -> "draft ${draft.id}" }) { position, draft ->
+            Box(Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
+                ThreadRow(draft, ListItemDefaults.segmentedShapes(position, state.draftsHere.size), isEnabled = !state.isSelecting) { onAction(MailListAction.OpenDraft(draft.id)) }
+            }
+        }
+    }
+    val offered = state.offered
+    items(state.lines.size, key = { state.lines[it].key }, contentType = { state.lines[it] is Line.Day }) { position ->
+        when (val line = state.lines[position]) {
+            is Line.Day -> DayHeading(dayHeading(line.date))
+            is Line.Thread -> {
+                // Mail that comes in moves the line to another page, whose rows are then asked for.
+                val isMissing = line.chosen !in state.rows
+                LaunchedEffect(isMissing, position) { if (isMissing) onAction(MailListAction.Show(position)) }
+                val place = Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)
+                ConversationRow(
+                    line.chosen,
+                    state.rows[line.chosen],
+                    offered[line.chosen.folder] ?: Offered(),
+                    isSelected = if (state.isSelecting) line.chosen in state.selected else null,
+                    isEnabled = !(state.isSelecting && state.isActing),
+                    state.shapesAt(position),
+                    place,
+                    onAction,
+                )
+            }
+        }
+    }
+}
+
+val Chosen.key: Any get() = "$folder $thread"
+
 private val Line.key: Any
     get() = when (this) {
         is Line.Day -> date.toString()
-        is Line.Thread -> id.toLong()
-    }
-
-private val MailListUiState.title: String
-    @Composable get() = if (isScheduledOpen) stringResource(R.string.scheduled) else folder?.title.orEmpty()
-
-/** How full the mailbox shown is, and how fresh. */
-private val MailListUiState.status: String
-    @Composable get() = when {
-        !isScheduledOpen -> folder?.status.orEmpty()
-        scheduled.isEmpty() -> ""
-        else -> stringResource(R.string.waiting_count, scheduledCount.toString())
+        is Line.Thread -> chosen.key
     }
 
 /** The corners of the row at [position]: round at the ends of its day. */

@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import email.merle.android.R
 import email.merle.android.design.BarButton
 import email.merle.core.AnswerKind
+import email.merle.core.ListAction
 
 /** What to do with a conversation, floating over it: filing it, and answering it as the main thing. */
 @Composable
@@ -32,8 +33,8 @@ fun ReaderToolbar(state: ReaderUiState, onAction: (ReaderAction) -> Unit, modifi
         modifier = modifier,
         colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
     ) {
-        if (folder.canArchive) BarButton(R.drawable.ic_archive, R.string.archive) { onAction(ReaderAction.Archive) }
-        if (folder.canTrash) BarButton(R.drawable.ic_trash, R.string.delete) { onAction(ReaderAction.Trash) }
+        if (folder.canArchive) BarButton(R.drawable.ic_archive, R.string.archive) { onAction(ReaderAction.File(ListAction.Archive)) }
+        if (folder.canTrash) BarButton(R.drawable.ic_trash, R.string.delete) { onAction(ReaderAction.File(ListAction.Trash)) }
         BarButton(R.drawable.ic_ellipsis, R.string.more) { sheet = ReaderSheet.MORE }
     }
     ReaderSheets(sheet, state, { sheet = it }, onAction)

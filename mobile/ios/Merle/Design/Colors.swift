@@ -15,12 +15,15 @@ import SwiftUI
     static var ctaInk: Color { Theme.shared.colors.ctaInk }
     static var ok: Color { Theme.shared.colors.ok }
     static var failed: Color { Theme.shared.colors.failed }
+
+    /// The accent as it is in the light: dark enough under a system control's white icon in every look.
+    static var swipe: Color {
+        let accent = Palette.light(Theme.shared.looks.accent).cta
+        return Color(light: accent, dark: accent)
+    }
 }
 
 extension Color {
-    /// Dark enough under a system control's white icon in both themes.
-    static let swipe = Color(light: 0x1F5FA6, dark: 0x1F5FA6)
-
     /// Paper and ink of the four avatars, by `Person.tint`.
     static let avatars: [(paper: Color, ink: Color)] = [
         (Color(light: 0xD3E5DC, dark: 0x1F3B31), Color(light: 0x2E5E4E, dark: 0xA6D8C4)),

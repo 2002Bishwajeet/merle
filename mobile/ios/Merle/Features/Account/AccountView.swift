@@ -38,16 +38,16 @@ struct AccountView: View {
                     .padding(.top, 16)
                     .padding(.bottom, 12)
                 Button(action: openServers) { CardRow(title: "Servers and password") }.buttonStyle(.plain)
-                Color.line.frame(height: 1)
+                Rule()
                 test
-                Color.line.frame(height: 1)
+                Rule()
                 remove(account)
             }
-            .task { await attempt { try await name.load() } }
-            .onChange(of: name.typed) { Task { await attempt { try await name.save() } } }
+            .task { await list.attempt { try await name.load() } }
+            .onChange(of: name.typed) { Task { await list.attempt { try await name.save() } } }
             .onChange(of: picked) {
                 guard let picked else { return }
-                Task { await attempt { try await use(picked) } }
+                Task { await list.attempt { try await use(picked) } }
             }
         }
     }
@@ -61,7 +61,7 @@ struct AccountView: View {
     // MARK: Its photo
 
     private func photo(of account: MailAccount) -> some View {
-        let (hasPhoto, line) = (list.photos[id] != nil, Color.line)
+        let hasPhoto = list.photos[id] != nil
         return AdaptiveStack(alignment: .center) {
             Avatar(account.person, photo: list.photos[id], size: 72)
             PhotosPicker(selection: $picked, matching: .images) {
@@ -70,11 +70,11 @@ struct AccountView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .frame(minHeight: 44)
-                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(line) }
             }
             .buttonStyle(RowButtonStyle())
+            .outlined()
             if hasPhoto {
-                Button { Task { await attempt { try await session.setPhoto(nil, of: id) } } } label: {
+                Button { Task { await list.attempt { try await session.setPhoto(nil, of: id) } } } label: {
                     Text("Remove photo").font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -128,7 +128,7 @@ struct AccountView: View {
 
     private func remove(_ account: MailAccount) -> some View {
         Button {
-            Task { await attempt { removal = try await list.mail.settings { [id] in try $0.accountRemoval(account: id) } } }
+            Task { await list.attempt { removal = try await list.mail.settings { [id] in try $0.accountRemoval(account: id) } } }
         } label: {
             Text("Remove account…").foregroundStyle(Color.failed).frame(minHeight: 56).contentShape(.rect)
         }
@@ -141,7 +141,7 @@ struct AccountView: View {
             Button("Remove account", role: .destructive) {
                 isRemoving = true
                 Task {
-                    await attempt {
+                    await list.attempt {
                         try await session.remove(id)
                         session.toast = Toast(text: String(localized: "The account was removed."))
                     }
@@ -153,9 +153,5 @@ struct AccountView: View {
         } message: { removal in
             Text(removal.words)
         }
-    }
-
-    private func attempt(_ work: () async throws -> Void) async {
-        do { try await work() } catch { session.toast = Toast(text: error.words) }
     }
 }

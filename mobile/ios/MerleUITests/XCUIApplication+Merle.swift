@@ -125,6 +125,13 @@ extension XCUIApplication {
         from.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
+    /// Swipes up from the bottom edge and holds there: the apps that are open, side by side.
+    func showSwitcher() {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let (edge, middle) = (screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999)), screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
+        edge.press(forDuration: 0.05, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 1)
+    }
+
     /// Chooses `action` in the reader's More sheet.
     func more(_ action: String) {
         buttons["More"].tap()

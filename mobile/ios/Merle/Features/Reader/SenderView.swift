@@ -9,9 +9,7 @@ struct SenderView: View {
         HStack(alignment: .top, spacing: 12) {
             if !textSize.isAccessibilitySize { Avatar(message.sender) }
             VStack(alignment: .leading, spacing: 0) {
-                let line = textSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-                line {
+                AdaptiveStack(alignment: .firstTextBaseline, spacing: 8, largeSpacing: nil) {
                     Text(message.sender.name).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
                     Text(message.date?.inReader ?? "").font(.footnote.monospacedDigit()).foregroundStyle(Color.mute)
                 }

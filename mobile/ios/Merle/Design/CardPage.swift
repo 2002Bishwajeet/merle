@@ -16,6 +16,7 @@ struct CardPage<Content: View>: View {
             .padding(EdgeInsets(top: 24, leading: 20, bottom: 16, trailing: 20))
             .frame(maxWidth: .infinity, alignment: .leading)
             .onCard()
+            .padding(.bottom, 8)
         }
         .cardPage(title)
     }
@@ -24,11 +25,7 @@ struct CardPage<Content: View>: View {
 extension View {
     /// A white sheet, with the frame at its sides.
     func onCard() -> some View {
-        background(Color.sheet)
-            .clipShape(.rect(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line).allowsHitTesting(false) }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 8)
+        background(Color.sheet, in: .rect(cornerRadius: 16)).outlined(16).padding(.horizontal, 8)
     }
 
     /// What the page has says its title, which the way back shows from the next one.

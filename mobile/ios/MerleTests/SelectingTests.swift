@@ -86,9 +86,9 @@ struct SelectingTests {
         await list.act(.trash, on: rows)
         await list.act(.archive, on: [rows[0]])
         #expect(list.toast == nil && list.isActing)
-        let another = Task.immediate { await list.act(.archive, on: [rows[1], before[3]]) }
         try await until { list.toast?.isWorking == true }
         #expect(list.toast?.text == "Archiving 3…" && list.toast?.canUndo(at: .now) == false)
+        let another = Task.immediate { await list.act(.archive, on: [rows[1], before[3]]) }
         await first.value
         await another.value
         await held.value

@@ -18,7 +18,7 @@ struct NoticePreview: View {
         .font(.subheadline)
         .padding(12)
         .background(Color.sheet, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
+        .outlined(16)
         .padding(EdgeInsets(top: 48, leading: 12, bottom: 16, trailing: 12))
         .background(alignment: .bottom) {
             Image(.welcome).resizable().scaledToFill().accessibilityHidden(true)

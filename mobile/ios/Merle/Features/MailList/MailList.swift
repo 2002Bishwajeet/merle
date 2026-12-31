@@ -61,13 +61,11 @@ final class MailList {
     }
 
     func readPhotos() async {
-        do {
+        await attempt {
             let ids = accounts.map(\.id)
             photos = try await mail.settings { store in
                 try Dictionary(uniqueKeysWithValues: ids.compactMap { id in try store.accountPhoto(account: id).flatMap(UIImage.init).map { (id, $0) } })
             }
-        } catch {
-            toast = Toast(text: error.words)
         }
     }
 
@@ -112,7 +110,7 @@ final class MailList {
         guard !wanted.isEmpty else { return }
         loading.formUnion(wanted)
         defer { loading.subtract(wanted) }
-        do {
+        await attempt {
             let found = try await mail.rows(wanted)
             guard showing == self.showing else { return }
             rows.merge(found) { $1 }
@@ -120,8 +118,6 @@ final class MailList {
                 let near = Set(threads(position - Self.kept..<position + Self.kept))
                 rows = rows.filter { near.contains($0.key) }
             }
-        } catch {
-            toast = Toast(text: error.words)
         }
     }
 
@@ -150,7 +146,7 @@ final class MailList {
 
     private func refreshList() async {
         let (showing, held) = (showing, Array(rows.keys))
-        do {
+        await attempt {
             let scheduled = try await mail.scheduled()
             let snoozed = showing.place == .snoozed ? try await mail.snoozed() : []
             let folders = try await mail.folders()
@@ -178,8 +174,6 @@ final class MailList {
             for id in held { rows[id] = nil }
             rows.merge(found) { $1 }
             if isSelecting { selected.formIntersection(lines.lazy.compactMap(\.id.thread)) }
-        } catch {
-            toast = Toast(text: error.words)
         }
     }
 
@@ -227,6 +221,11 @@ final class MailList {
         }
     }
 
+    /// Does `work`, and says why when it can't be done.
+    func attempt(_ work: () async throws -> Void) async {
+        do { try await work() } catch { toast = Toast(text: error.words) }
+    }
+
     /// Does `work`, and says `words` while it takes longer than a moment.
     func saying<T: Sendable>(_ words: String, _ work: () async throws -> T) async rethrows -> T {
         let slow = Task {
@@ -244,11 +243,7 @@ final class MailList {
     func undo(_ toast: Toast) async {
         guard let change = toast.change, toast.id == self.toast?.id else { return }
         self.toast = nil
-        do {
-            try await saying(String(localized: "Undoing…")) { try await mail.undo(change) }
-        } catch {
-            self.toast = Toast(text: error.words)
-        }
+        await attempt { try await saying(String(localized: "Undoing…")) { try await mail.undo(change) } }
         await refresh()
         // It may be snoozed again until an earlier time.
         wakeSnoozed()

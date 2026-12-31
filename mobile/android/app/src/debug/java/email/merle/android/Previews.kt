@@ -5,6 +5,15 @@ import android.content.res.Configuration
 
 /** The app in a look the test phone isn't set to, so that nobody has to change its settings to see it. */
 open class PreviewActivity(private val night: Int, private val textSize: Float) : MainActivity() {
+    /** What the system was told last, which can't be asked for it. */
+    var isShownInRecents = true
+        private set
+
+    override fun setRecentsScreenshotEnabled(enabled: Boolean) {
+        super.setRecentsScreenshotEnabled(enabled)
+        isShownInRecents = enabled
+    }
+
     override fun attachBaseContext(base: Context) {
         val look = Configuration().apply {
             uiMode = night

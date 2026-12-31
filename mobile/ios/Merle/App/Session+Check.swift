@@ -69,7 +69,7 @@ extension Session {
         return next != nil
     }
 
-    private var soon: Date { .now.addingTimeInterval(15 * 60) }
+    var soon: Date { .now.addingTimeInterval(15 * 60) }
 }
 
 extension Task where Success == Void, Failure == Never {

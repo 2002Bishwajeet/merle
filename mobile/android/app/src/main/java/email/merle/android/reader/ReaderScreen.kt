@@ -40,16 +40,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
 import email.merle.android.data.Words
 import email.merle.android.design.FailureLine
-import email.merle.android.design.momentOf
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title
 import email.merle.core.AnswerKind
+import email.merle.core.Chosen
 import email.merle.core.OpenedMessage
 import email.merle.core.UnsubscribeWay
 
 /** A conversation over [list], which does what takes the conversation out of it. */
 @Composable
-fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Boolean, answer: (message: ULong, AnswerKind) -> Unit, close: () -> Unit) {
+fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Boolean, answer: (message: ULong, AnswerKind, account: ULong) -> Unit, close: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     // Android's own Back closes the reader too, which then stays until its animation ends.
     LaunchedEffect(isLeft) { if (isLeft) viewModel.leave() }
@@ -83,15 +83,10 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
             is ReaderAction.GetText -> viewModel.fetchAgain(action.message.id)
             ReaderAction.ShowAll -> viewModel.showAll()
             ReaderAction.Star -> viewModel.star()
-            is ReaderAction.Answer -> state.conversation?.messages?.lastOrNull()?.let { answer(it.id, action.kind) }
+            is ReaderAction.Answer -> state.folder?.let { folder -> state.conversation?.messages?.lastOrNull()?.let { answer(it.id, action.kind, folder.account) } }
             ReaderAction.Back -> leave()
-            ReaderAction.Archive -> file { list.archive(viewModel.thread, viewModel.folder) }
-            ReaderAction.Trash -> file { list.trash(viewModel.thread, viewModel.folder) }
+            is ReaderAction.File -> file { list.act(action.action, listOf(Chosen(viewModel.folder, viewModel.thread))) }
             ReaderAction.MarkUnread -> file { state.newestHere?.let { list.markUnread(it.folder, it.id) } }
-            is ReaderAction.Snooze -> file { list.snooze(viewModel.thread, viewModel.folder, action.until, momentOf(context, action.until)) }
-            is ReaderAction.Move -> file { list.move(viewModel.thread, viewModel.folder, action.to) }
-            ReaderAction.Junk -> file { list.junk(viewModel.thread, viewModel.folder) }
-            ReaderAction.NotJunk -> file { state.folder?.let { list.notJunk(viewModel.thread, it) } }
             is ReaderAction.OpenFile -> viewModel.files.open(action.message.id, action.file)
             is ReaderAction.ShareFile -> viewModel.files.share(action.message.id, action.file)
             is ReaderAction.SaveFile -> viewModel.files.save(action.message.id, action.file, action.to)

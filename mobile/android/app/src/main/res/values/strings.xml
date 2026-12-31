@@ -6,6 +6,9 @@
     <string name="yesterday">Yesterday</string>
     <string name="tomorrow">Tomorrow</string>
     <string name="ok">OK</string>
+    <string name="in_sentence_today">today</string>
+    <string name="in_sentence_yesterday">yesterday</string>
+    <string name="on_day">on %1$s</string>
 
     <string name="cannot_open">Merle can\'t open your mail</string>
     <string name="back">Back</string>
@@ -43,6 +46,10 @@
     <string name="can_start_reading">You can start reading. The rest comes in while Merle is open.</string>
     <string name="open_inbox">Open inbox</string>
     <string name="sign_in_again">Sign in again</string>
+    <string name="update_password">Update password</string>
+    <string name="refused">The server refused the password %1$s. Nothing new comes in until it\'s updated.</string>
+    <string name="refused_of">The server refused the password of %1$s %2$s. Nothing new comes in until it\'s updated.</string>
+    <string name="of_account">%1$s: %2$s</string>
     <string name="unexpected">Something went wrong on this phone (%1$s).</string>
 
     <!-- The list -->
@@ -69,14 +76,131 @@
         <item quantity="one">%1$d message</item>
         <item quantity="other">%1$d messages</item>
     </plurals>
-    <string name="archived">Archived</string>
-    <string name="moved_to_trash">Moved to Trash</string>
-    <string name="moved_to">Moved to %1$s</string>
-    <string name="marked_not_junk">Marked as not junk</string>
-    <string name="snoozed_until">Snoozed until %1$s</string>
     <string name="only_on_this_phone">Only on this phone</string>
     <string name="not_sent">A message wasn\'t sent. %1$s</string>
     <string name="open_unsent">Open message</string>
+
+    <!-- Whose mail the list shows -->
+    <string name="accounts">Accounts</string>
+    <string name="all_accounts">All accounts</string>
+    <string name="add_account">Add account</string>
+    <string name="account_unread">%1$s, %2$s unread</string>
+    <string name="account_all_read">%1$s, all read</string>
+    <string name="whose_status">%1$s, %2$s</string>
+
+    <!-- Selecting, and what a row\'s swipes do -->
+    <string name="select">Select</string>
+    <string name="selected_count">%1$s selected</string>
+    <string name="all">All</string>
+    <string name="select_all">Select all</string>
+    <string name="stop_selecting">Stop selecting</string>
+    <string name="read">Read</string>
+    <string name="mark_read">Mark read</string>
+    <string name="move_now">Move</string>
+    <string name="nothing">Nothing</string>
+    <string name="tabs">Tabs</string>
+    <string name="folders">Folders</string>
+    <string name="here">Here</string>
+
+    <!-- What is being done with rows, and what was: the first place is how many -->
+    <string name="archiving">Archiving %1$s…</string>
+    <string name="snoozing">Snoozing %1$s…</string>
+    <string name="marking">Marking %1$s…</string>
+    <string name="moving_to">Moving %1$s to %2$s…</string>
+    <string name="undoing">Undoing…</string>
+    <plurals name="archived">
+        <item quantity="one">Archived</item>
+        <item quantity="other">%1$s archived</item>
+    </plurals>
+    <plurals name="moved_to">
+        <item quantity="one">Moved to %2$s</item>
+        <item quantity="other">%1$s moved to %2$s</item>
+    </plurals>
+    <plurals name="marked_not_junk">
+        <item quantity="one">Marked as not junk</item>
+        <item quantity="other">%1$s marked as not junk</item>
+    </plurals>
+    <plurals name="snoozed_until">
+        <item quantity="one">Snoozed until %2$s</item>
+        <item quantity="other">%1$s snoozed until %2$s</item>
+    </plurals>
+    <plurals name="marked_read">
+        <item quantity="one">Marked as read</item>
+        <item quantity="other">%1$s marked as read</item>
+    </plurals>
+    <plurals name="marked_unread">
+        <item quantity="one">Marked as unread</item>
+        <item quantity="other">%1$s marked as unread</item>
+    </plurals>
+    <plurals name="starred">
+        <item quantity="one">Starred</item>
+        <item quantity="other">%1$s starred</item>
+    </plurals>
+    <plurals name="star_removed">
+        <item quantity="one">Star removed</item>
+        <item quantity="other">Star removed from %1$s</item>
+    </plurals>
+
+    <!-- What was put off -->
+    <string name="snoozed">Snoozed</string>
+    <string name="back_now">Back to %1$s now</string>
+    <string name="back_in">Back in %1$s</string>
+
+    <!-- The Inbox\'s tabs -->
+    <string name="inbox_tabs">Inbox tabs</string>
+    <string name="inbox_tabs_more">Inbox tabs…</string>
+    <string name="inbox_tabs_line">A message goes to the first tab that takes it, from top to bottom. What no tab takes stays in Primary.</string>
+    <string name="add_a_tab">Add a tab</string>
+    <string name="tab_name">Name</string>
+    <string name="rename_tab">Rename tab</string>
+    <string name="rename">Rename</string>
+    <string name="rename_name">Rename %1$s</string>
+    <string name="hide_name">Hide %1$s</string>
+    <string name="show_name">Show %1$s</string>
+    <string name="tab_hidden">Hidden, its mail is in Primary</string>
+    <plurals name="conversations">
+        <item quantity="one">%1$s conversation</item>
+        <item quantity="other">%1$s conversations</item>
+    </plurals>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+    <string name="place_of">%1$s, %2$s of %3$s</string>
+    <string name="takes_rest">Everything no other tab takes</string>
+    <string name="takes_updates">Receipts, bookings, codes and notices</string>
+    <string name="takes_promotions">Offers and newsletters</string>
+    <string name="takes_social">Networks and the people on them</string>
+    <string name="takes_forums">Mailing lists you can answer</string>
+    <string name="takes_moved">What you move here</string>
+    <plurals name="senders">
+        <item quantity="one">a sender</item>
+        <item quantity="other">%1$s senders</item>
+    </plurals>
+    <plurals name="words">
+        <item quantity="one">a word</item>
+        <item quantity="other">%1$s words</item>
+    </plurals>
+    <plurals name="mailing_lists">
+        <item quantity="one">a mailing list</item>
+        <item quantity="other">%1$s mailing lists</item>
+    </plurals>
+    <string name="tab_rules">A message comes here when any of these is true.</string>
+    <string name="from">From</string>
+    <string name="subject_has">Subject has</string>
+    <string name="mailing_list">Mailing list</string>
+    <string name="add_to">Add to %1$s</string>
+    <string name="learn">Learn from what I move here</string>
+    <string name="learn_line">Merle sorts the next ones like them. This stays on this phone.</string>
+    <string name="none_belong">Nothing in your Inbox matches yet.</string>
+    <plurals name="belonging">
+        <item quantity="one">1 message in your Inbox belongs here</item>
+        <item quantity="other">%1$s messages in your Inbox belong here</item>
+    </plurals>
+    <string name="show_tab">Show the tab</string>
+    <string name="delete_tab_more">Delete tab…</string>
+    <string name="delete_tab">Delete tab</string>
+    <string name="delete_tab_title">Delete the tab “%1$s”?</string>
+    <string name="delete_tab_line">Its messages go to the next tab that takes them, or back to Primary.</string>
+    <string name="tab_deleted">“%1$s” deleted</string>
 
     <!-- What waits to be sent -->
     <string name="scheduled">Scheduled</string>
@@ -123,7 +247,7 @@
     <string name="saved_at">Saved %1$s</string>
     <string name="send">Send</string>
     <string name="send_later">Send later</string>
-    <string name="send_later_note">Merle has to be open on this phone to send it. If it isn\'t, it goes out when Merle is next opened.</string>
+    <string name="send_later_note">If Merle is closed then, it can go out later: when Merle is next opened at the latest.</string>
     <string name="taken_back">It won\'t be sent until you send or schedule it again.</string>
     <string name="wont_be_sent">“%1$s” won\'t be sent. It\'s in Drafts.</string>
     <string name="to">To</string>
@@ -192,8 +316,10 @@
     <string name="quiet_trash">Nothing thrown out.</string>
     <string name="quiet_trash_line">Deleted mail lands here. You can still move it back.</string>
     <string name="quiet_other">Nothing in %1$s.</string>
+    <string name="quiet_snoozed">Nothing set for later.</string>
+    <string name="quiet_snoozed_line">Snooze a letter and it waits here until its time.</string>
     <string name="quiet_scheduled">Nothing due to leave.</string>
-    <string name="quiet_scheduled_line">Mail sent later or while offline waits here. Merle has to be open to send it.</string>
+    <string name="quiet_scheduled_line">Mail sent later or while offline waits here until it leaves.</string>
 
     <!-- The reader -->
     <string name="back_to">Back to %1$s</string>
@@ -270,4 +396,104 @@
     <string name="key_not_checked">Not checked</string>
     <string name="key_not_used">Not used</string>
     <string name="checked_on">Checked on %1$s.</string>
+
+    <!-- Settings -->
+    <string name="settings">Settings</string>
+    <string name="appearance">Appearance</string>
+    <string name="notifications">Notifications</string>
+    <string name="undo_send">Undo send</string>
+    <string name="undo_send_line">How long Merle waits before a message leaves.</string>
+    <string name="seconds">%1$s s</string>
+    <string name="hide_mail">Hide mail in the app switcher</string>
+    <string name="hide_mail_line">Merle shows a plain cover there instead.</string>
+    <string name="hide_mail_secure_line">Merle shows a plain cover there instead, and screenshots are blocked.</string>
+    <string name="about">About</string>
+    <string name="swipe_right">Swipe right</string>
+    <string name="swipe_left">Swipe left</string>
+    <string name="read_or_unread">Read or unread</string>
+    <string name="open_system_settings">Open system settings</string>
+
+    <!-- An account -->
+    <string name="add_photo">Add a photo…</string>
+    <string name="change_photo">Change photo…</string>
+    <string name="remove_photo">Remove photo</string>
+    <string name="unreadable_photo">Merle can\'t open this picture. Pick another one.</string>
+    <string name="name_others_see">Name others see</string>
+    <string name="test_connection">Test the connection</string>
+    <string name="connection_works">Works</string>
+    <string name="remove_account_more">Remove account…</string>
+    <string name="remove_account_title">Remove “%1$s”?</string>
+    <string name="remove_account">Remove account</string>
+    <string name="removal_line">Its mail is deleted from this phone and its password from Android\'s keystore. The mail on the server stays.</string>
+    <plurals name="removal_drafts">
+        <item quantity="one">A draft that is only on this phone is deleted too.</item>
+        <item quantity="other">%1$s drafts that are only on this phone are deleted too.</item>
+    </plurals>
+    <plurals name="removal_to_send">
+        <item quantity="one">A message that waits to be sent won\'t be sent.</item>
+        <item quantity="other">%1$s messages that wait to be sent won\'t be sent.</item>
+    </plurals>
+    <string name="account_removed">The account was removed.</string>
+    <string name="unchanged">Unchanged</string>
+    <string name="save">Save</string>
+    <string name="try_again">Try again</string>
+    <string name="servers_saved">Servers and password saved</string>
+
+    <!-- Appearance -->
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_dusk">Dusk</string>
+    <string name="colour">Colour</string>
+    <string name="blue">Blue</string>
+    <string name="green">Green</string>
+    <string name="orange">Orange</string>
+    <string name="rows">Rows</string>
+    <string name="comfortable">Comfortable</string>
+    <string name="comfortable_line">Two lines and a photo</string>
+    <string name="compact">Compact</string>
+    <string name="compact_line">More messages at once</string>
+    <string name="text_size">Text size</string>
+    <string name="text_size_line">Merle follows this phone\'s text size.</string>
+
+    <!-- Notifications -->
+    <string name="new_mail">New mail</string>
+    <string name="new_mail_line">Shows a notification when mail arrives in an Inbox.</string>
+    <string name="notifications_refused">This phone doesn\'t let Merle show notifications. Allow them in Settings, then turn them on here.</string>
+    <string name="notice_sample_sender" translatable="false">Marek Dvořák</string>
+    <string name="notice_sample_subject">Minutes from Thursday</string>
+    <string name="notice_now">now</string>
+    <string name="notice_says">A notification says: %1$s</string>
+    <string name="what_it_shows">What it shows</string>
+    <string name="shows_subject">Sender and subject</string>
+    <string name="shows_subject_line">An encrypted message shows only its sender.</string>
+    <string name="shows_sender">Sender only</string>
+    <string name="shows_nothing">Only that mail came</string>
+    <string name="which_mail">Which mail</string>
+    <string name="all_new_mail">All new mail</string>
+    <string name="primary_only">Primary only</string>
+    <string name="quiet_hours">Quiet hours</string>
+    <string name="quiet_from_to">%1$s to %2$s</string>
+    <string name="quiet_line">Mail keeps arriving. At %1$s one notification says how much.</string>
+    <string name="quiet_from">From</string>
+    <string name="quiet_to">To</string>
+    <string name="quiet_weekends">All day on Saturday and Sunday</string>
+    <string name="set_time">Set</string>
+    <string name="notice_sent">Message sent</string>
+    <string name="notice_waiting">Message waiting</string>
+    <string name="notice_waiting_line">Merle sends it once the server can be reached.</string>
+    <string name="notice_not_sent">Message not sent</string>
+    <string name="notice_not_sent_line">It\'s back in Drafts.</string>
+
+    <!-- About -->
+    <string name="about_title">Open code. Sealed letters.</string>
+    <string name="about_line">Merle is French for blackbird. It is free software under AGPL-3.0-or-later.</string>
+    <string name="version">Version</string>
+    <string name="source_code">Source code</string>
+    <string name="licences">Licences</string>
+    <string name="licences_line">The libraries in this app, by name.</string>
+    <string name="copy_details">Copy details for a report</string>
+    <string name="copy_details_line">Never an address, a server or a path.</string>
+    <string name="copied">Copied</string>
+    <string name="about_print">Print: Charles Meryon, &lt;i>Le Pont-au-Change&lt;/i>, 1854.</string>
 </resources>
