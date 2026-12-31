@@ -2618,7 +2618,7 @@ mod tests {
 
         let armored = key.to_armored().unwrap();
         assert_eq!((copied, saved), (Some(armored.clone()), armored));
-        assert!(crate::openpgp::holds_secret_key(&written));
+        assert!(mail_service::keyring::holds_secret_key(&written));
         assert!(matches!(lasts, Some(729..=731)), "two years: {lasts:?}");
     }
 
@@ -2992,11 +2992,11 @@ mod tests {
         cx.update(|cx| opened.mail.read(cx).store().public_key(email).unwrap())
     }
 
-    fn named(name: &str, email: String) -> crate::correspondents::Correspondent {
-        crate::correspondents::Correspondent {
+    fn named(name: &str, email: String) -> mail_service::correspondents::Correspondent {
+        mail_service::correspondents::Correspondent {
             name: Some(name.to_owned()),
             wrote_at: None,
-            key: Some(crate::openpgp::ContactKey {
+            key: Some(mail_service::keyring::ContactKey {
                 email: email.clone(),
                 fingerprint: Fingerprint("ABCD".repeat(10)),
                 origin: engine::KeyOrigin::Autocrypt,
@@ -3038,7 +3038,7 @@ mod tests {
     async fn each_person_has_one_row_that_says_how_their_key_stands(cx: &mut TestAppContext) {
         let ca = Ca::new("Test CA");
         let certify = |store: &mut mail_store::Store, email: &str| {
-            crate::smime::keep(store, email, ca.issue(email).certificate()).unwrap();
+            mail_service::smime::keep(store, email, ca.issue(email).certificate()).unwrap();
         };
         let opened = on_keys(cx, |store| {
             a_new_key(store);

@@ -3,11 +3,11 @@
 
 use app::components::Signature;
 use app::openpgp::{self, Keys};
-use app::smime;
 use engine::{Acceptance, AccountId, Address, KeyOrigin, LocalDraft};
 use mail_mime::Draft;
 use mail_pgp::PublicKey;
 use mail_service::trust::Doubt;
+use mail_service::{keyring, smime};
 use mail_smime::testing::{Ca, forged, pkcs12, pkcs12_of, self_signed};
 use mail_smime::{Certificate, Identity};
 use mail_store::{Key, Store};
@@ -110,7 +110,7 @@ mod pgp {
     #[test]
     fn mail_signed_with_an_imported_key_of_the_sender_reads_as_verified() {
         let (raw, mut bob_store, ann_key, _dirs) = ann_to_bob(true, true);
-        openpgp::import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
+        keyring::import_public_key(&mut bob_store, &ann_key.to_armored().unwrap()).unwrap();
         let read = openpgp::read(raw, Some(&ann()), None, &mut bob_store);
         assert_names_the_address(&read.trust.summary(), ANN);
         assert_eq!(

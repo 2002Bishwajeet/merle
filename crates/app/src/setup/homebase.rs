@@ -8,6 +8,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _,
 };
+use mail_service::account::NotKept;
 
 use super::{AccountSetup, SetupEvent, SetupStage, named, step_input};
 use crate::components::{
@@ -15,7 +16,7 @@ use crate::components::{
     step_heading,
 };
 use crate::mail::homebase::HomebaseAccount;
-use crate::mail::{AccountError, AccountField, NotKept};
+use crate::mail::{AccountError, AccountField};
 use crate::reasons::said;
 use crate::texts::paragraph;
 use crate::theme::{StyledText as _, TextRole};
