@@ -13,6 +13,8 @@ case $profile in
   *) echo "debug or release, not $profile" >&2; exit 2 ;;
 esac
 rustup target add "${targets[@]}" >/dev/null 2>&1
+# Built for size, as Android's is: the download may be 12 MB, and this takes 2.3 MB off it.
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
 target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 libraries=()
 for target in "${targets[@]}"; do
