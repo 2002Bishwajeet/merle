@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
-use engine::{Address, INLINE_TYPES, LocalDraft};
+use engine::{Address, Document, INLINE_TYPES, LocalDraft};
 use hyper::header::{
     CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, COOKIE, HeaderMap, HeaderName, HeaderValue, SET_COOKIE,
 };
@@ -466,7 +466,7 @@ fn without_quote(built: Draft) -> Draft {
 
 fn only_quote(built: Draft) -> Draft {
     Draft {
-        text: String::new(),
+        text: Document::default(),
         written_html: String::new(),
         signature: String::new(),
         ..built

@@ -3,15 +3,18 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use engine::{Address, AttachedFile, Attendance, Envelope, Identities, Identity, InlineImage, LocalDraft};
+use engine::{
+    Address, AttachedFile, Attendance, Document, Envelope, Identities, Identity, InlineImage, LocalDraft,
+};
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
 use mail_builder::mime::{MimePart, make_boundary};
 use mail_builder::{IoWriter, MessageBuilder};
 
+use crate::document::{document_to_html, document_to_text};
 use crate::parse::{rfc822_date, with_part_contents};
-use crate::rich::{escape_html, markdown_to_html, markdown_to_text, text_to_html};
+use crate::rich::{escape_html, text_to_html};
 use crate::sanitize::{builder, shallow};
 use crate::{Invitation, MAX_HTML_BYTES, ParsedMessage, Pgp};
 
@@ -23,8 +26,8 @@ pub struct Draft {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub subject: String,
-    /// The user's own words: Markdown when `rich`.
-    pub text: String,
+    /// The user's own words. Their formatting goes out when `rich`.
+    pub text: Document,
     /// Plain signature of the sending identity, without the `-- ` separator.
     pub signature: String,
     /// The quoted original or forwarded message, placed below the signature.
@@ -206,7 +209,7 @@ impl Draft {
         let identity = identities.sending_from(&draft.from.email);
         Draft {
             from: draft.from.clone(),
-            signature: signature(&draft.text, &identity).to_owned(),
+            signature: signature(draft.text.as_str(), &identity).to_owned(),
             to: draft.to.clone(),
             cc: draft.cc.clone(),
             subject: draft.subject.clone(),
@@ -295,7 +298,8 @@ impl Draft {
             text: format!(
                 "{} {said} this invitation.",
                 guest.name.as_ref().unwrap_or(&guest.email)
-            ),
+            )
+            .into(),
             in_reply_to: original.message_id.clone(),
             references: references(original),
             attachments: vec![NewAttachment {
@@ -415,7 +419,7 @@ impl Draft {
             to: envelope.to.clone(),
             cc: envelope.cc.clone(),
             subject: envelope.subject.clone().unwrap_or_default(),
-            text,
+            text: text.into(),
             quoted,
             in_reply_to: envelope.in_reply_to.clone(),
             references: envelope.references.clone(),
@@ -430,7 +434,7 @@ impl Draft {
             to: Vec::new(),
             cc: Vec::new(),
             subject: String::new(),
-            text: String::new(),
+            text: Document::default(),
             signature: identity.signature.trim_end().to_owned(),
             quoted: String::new(),
             in_reply_to: None,
@@ -457,9 +461,9 @@ impl Draft {
     /// (RFC 3676 §4.3), then the quoted original.
     pub fn body(&self) -> String {
         let mut body = if self.rich && self.written_html.is_empty() {
-            markdown_to_text(&self.text)
+            document_to_text(&self.text)
         } else {
-            self.text.clone()
+            self.text.as_str().to_owned()
         };
         if !self.signature.is_empty() {
             body.push_str("\n-- \n");
@@ -476,7 +480,7 @@ impl Draft {
         }
         let mut html = String::from("<html><body>");
         if self.written_html.is_empty() {
-            html.push_str(&markdown_to_html(&self.text));
+            html.push_str(&document_to_html(&self.text));
         } else {
             html.push_str(&self.written_html);
         }
@@ -515,18 +519,17 @@ pub fn signature<'a>(text: &str, identity: &'a Identity) -> &'a str {
 /// none, or in `quoted_html`.
 pub fn shown_images<'a>(
     inline: &'a [InlineImage],
-    text: &'a str,
+    text: &'a Document,
     written_html: &'a str,
     quoted_html: &'a str,
 ) -> impl Iterator<Item = &'a InlineImage> {
-    let body = if written_html.is_empty() {
-        text
-    } else {
-        written_html
-    };
-    inline
-        .iter()
-        .filter(move |image| image.shown_in(body) || image.shown_in(quoted_html))
+    inline.iter().filter(move |image| {
+        let written = match written_html.is_empty() {
+            true => text.images().any(|id| id == image.content_id),
+            false => image.shown_in(written_html),
+        };
+        written || image.shown_in(quoted_html)
+    })
 }
 
 /// A received message's HTML made safe to send on: cleaned as the reader cleans it, without
@@ -813,6 +816,8 @@ pub fn references(envelope: &Envelope) -> Vec<String> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
+    use engine::document::Style;
+
     use super::*;
     use crate::{parse, part_content};
 
@@ -1017,7 +1022,7 @@ mod tests {
         let draft = Draft::edit(&saved, &identities).unwrap();
         assert_eq!(
             (draft.text, draft.quoted),
-            ("Hi".to_owned(), "\n\n> earlier\n".to_owned())
+            ("Hi".into(), "\n\n> earlier\n".to_owned())
         );
     }
 
@@ -1033,7 +1038,7 @@ mod tests {
                 identities.default_identity().address(),
                 saved.envelope.to,
                 "Plans".to_owned(),
-                "Lunch?\n\n> earlier\n".to_owned(),
+                "Lunch?\n\n> earlier\n".into(),
                 Some("m1@example.com".to_owned())
             )
         );
@@ -1726,7 +1731,7 @@ mod tests {
         identities.add(identity("bob@example.com", "Ada"));
         original.envelope.to = vec![addr(None, "bob@example.com")];
         Draft {
-            text: "Yes, **noon**.\n\n![map.png](cid:map@x)".into(),
+            text: crate::markdown_to_document("Yes, **noon**.\n\n![map.png](cid:map@x)"),
             rich: true,
             inline: vec![InlineImage {
                 content_id: "map@x".into(),
@@ -1736,6 +1741,27 @@ mod tests {
             }],
             ..Draft::reply(&original, &identities, false)
         }
+    }
+
+    #[test]
+    fn a_rich_message_goes_out_as_the_document_reads() {
+        let mut text =
+            crate::markdown_to_document("Bring:\n- **salt**\n- [bread](https://example.org/bread)");
+        text.toggle_style(&(0..5), Style::Italic);
+        let sent = parse(&build_message(&Draft { text, ..rich_reply() }));
+        let html = sent.html.unwrap().replace("\r\n", "\n");
+        assert!(
+            html.contains(
+                "<p><em>Bring</em>:</p>\n<ul>\n<li><strong>salt</strong></li>\n\
+                 <li><a href=\"https://example.org/bread\">bread</a></li>\n</ul>\n"
+            ),
+            "{html}"
+        );
+        let text = sent.text.unwrap().replace("\r\n", "\n");
+        assert!(
+            text.starts_with("Bring:\n- salt\n- bread <https://example.org/bread>\n-- \nAda"),
+            "{text}"
+        );
     }
 
     #[test]

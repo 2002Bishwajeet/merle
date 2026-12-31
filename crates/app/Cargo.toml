@@ -111,7 +111,7 @@ raw-window-handle = "0.6"
 tray-icon = { version = "0.28", default-features = false }
 # Toasts over WinRT, and the AppUserModelID they show under; the versions GPUI already builds. The
 # print dialog, the system's PDF renderer and GDI, which puts its pages on the paper. The
-# system's spell checker, a COM object.
+# system's spell checker, a COM object. The clipboard, for the HTML of copied text.
 windows = { version = "0.62", features = [
   "Data_Pdf",
   "Data_Xml_Dom",
@@ -121,6 +121,8 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",
   "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
   "Win32_UI_Controls_Dialogs",
 ] }
 windows-registry = "0.6"
@@ -131,13 +133,13 @@ windows-registry = "0.6"
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The system's About panel, the Dock badge and the permission to show it, its spell checker, and the
-# print panel over PDFKit, with the bindings GPUI already builds.
+# The system's About panel, the Dock badge and the permission to show it, its spell checker, the HTML
+# of copied text, and the print panel over PDFKit, with the bindings GPUI already builds.
 block2 = "0.6"
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 gpui-pre-apple = "0.3"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSSpellChecker", "NSWindow", "block2", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSPasteboard", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSSpellChecker", "NSWindow", "block2", "objc2-core-foundation"] }
 objc2-pdf-kit = { version = "0.3", default-features = false, features = ["std", "PDFDocument", "objc2-app-kit"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSLocale", "NSOrthography", "NSRange", "NSString", "NSTextCheckingResult"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }

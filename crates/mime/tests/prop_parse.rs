@@ -91,7 +91,7 @@ fn draft() -> impl Strategy<Value = Draft> {
             to,
             cc,
             subject,
-            text,
+            text: text.into(),
             signature: String::new(),
             quoted: String::new(),
             in_reply_to: None,

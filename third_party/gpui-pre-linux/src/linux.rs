@@ -1,3 +1,5 @@
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod copied_html; // Modified by Merle: pasted text keeps its formatting (#210).
 mod dispatcher;
 mod display_connection;
 mod headless;

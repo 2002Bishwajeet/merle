@@ -7,10 +7,9 @@ use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::{Action, App, KeyBinding, SharedString};
 
-use crate::compose::{BODY_CONTEXT, KEY_CONTEXT as COMPOSE};
+use crate::compose::{BODY_CONTEXT, Format, KEY_CONTEXT as COMPOSE};
 use crate::desktop::pause_label;
 use crate::inbox::LIST_KEY_CONTEXT as LIST;
-use crate::markup::Format;
 use crate::reader::KEY_CONTEXT as READER;
 use crate::{compose, inbox, keys, reader};
 

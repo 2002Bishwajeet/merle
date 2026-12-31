@@ -15,9 +15,9 @@ use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
-    Identities, Identity, InboxChange, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId, Messages,
-    Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId, TlsMode,
-    UidValidity, Undo, Wake, is_valid_email,
+    Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
+    Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
+    TlsMode, UidValidity, Undo, Wake, is_valid_email,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
@@ -432,7 +432,7 @@ fn release_page_cache(store: &Store) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InDrafts {
     /// The save of a draft kept here, which is the one to edit. While it is handed over to be
-    /// sent (`sending`), [`Mail::unsend`] has to take it back first.
+    /// sent (`sending`), [`Mail::unsend`] has to take it back first. Its images are left out.
     Kept(Box<LocalDraft>),
     /// Written elsewhere: the message is all there is, saved on the server as this.
     Elsewhere(engine::SavedDraft),
@@ -1371,13 +1371,20 @@ impl Mail {
     }
 
     /// The draft of `account` still being written that answers `answers` that way, or its newest
-    /// new message for `None`.
+    /// new message for `None`, without its images: [`Mail::draft_images`] reads them.
     pub fn draft_for(
         &self,
         account: AccountId,
         answers: Option<(MessageId, engine::Answer)>,
     ) -> Option<LocalDraft> {
         self.store.draft_for(account, answers).ok().flatten()
+    }
+
+    /// The images of draft `id`, read off the UI thread, or `None` when it has none.
+    pub(crate) fn draft_images(&self, id: u64, cx: &App) -> Option<Task<Result<Vec<InlineImage>, String>>> {
+        // Can't tell: read them, which says why.
+        let has = self.store.has_draft_images(id).unwrap_or(true);
+        has.then(|| self.on_own_store(cx, move |store| store.draft_images(id)))
     }
 
     /// What the copy at `key` is, when it is in its account's Drafts mailbox.
@@ -1442,6 +1449,16 @@ impl Mail {
     /// `save_draft_to_server`, as a task that is done once the save is queued; dropping it
     /// cancels the save.
     pub fn queue_draft_for_server(&mut self, draft: LocalDraft, cx: &mut Context<Self>) -> Task<()> {
+        self.queue_draft(draft, false, cx)
+    }
+
+    /// [`Mail::queue_draft_for_server`], for a `draft` whose images are still to be read when `without_images`.
+    fn queue_draft(
+        &mut self,
+        mut draft: LocalDraft,
+        without_images: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
         // ponytail: kept local rather than saved in the clear; encrypt it to the sender to sync it.
         if draft.encrypt {
             self.delete_saved_draft(draft.account, draft.id, cx);
@@ -1452,12 +1469,16 @@ impl Mail {
         };
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         let building = cx.background_spawn(async move {
-            let store = draft
-                .attachments
-                .iter()
-                .any(|file| file.kept.is_some())
+            let keeps_files = draft.attachments.iter().any(|file| file.kept.is_some());
+            let store = (without_images || keeps_files)
                 .then(|| Store::open(&database, &key))
-                .transpose();
+                .transpose()
+                .and_then(|store| {
+                    if let Some(store) = store.as_ref().filter(|_| without_images) {
+                        draft.inline = store.draft_images(draft.id)?;
+                    }
+                    Ok(store)
+                });
             let save = store.map_err(|error| error.to_string()).and_then(|store| {
                 draft_save(&account.identities, &draft, store.as_ref())
                     .map_err(|error| format!("one of its files can't be read ({})", error.source))
@@ -1540,11 +1561,15 @@ impl Mail {
         self.save_drafts(self.store.drafts_owed_since_trash(), cx);
     }
 
-    fn save_drafts(&mut self, owed: mail_store::Result<Vec<LocalDraft>>, cx: &mut Context<Self>) {
-        match owed {
-            Ok(owed) => {
-                for draft in owed {
-                    self.save_draft_to_server(draft, cx);
+    fn save_drafts(&mut self, owed: mail_store::Result<Vec<u64>>, cx: &mut Context<Self>) {
+        let drafts = owed.and_then(|owed| {
+            let drafts = owed.into_iter().map(|id| self.store.draft_without_images(id));
+            drafts.collect::<mail_store::Result<Vec<_>>>()
+        });
+        match drafts {
+            Ok(drafts) => {
+                for draft in drafts.into_iter().flatten() {
+                    self.queue_draft(draft, true, cx).detach();
                 }
             }
             Err(error) => log::warn!("drafts owed to the server weren't read: {error}"),
@@ -2010,8 +2035,8 @@ impl Mail {
         Ok((draft_id, self.send(draft, cx)?))
     }
 
-    /// Takes `draft` back from being sent, until the sender has it: the draft to write on, or
-    /// `None` once it is on its way.
+    /// Takes `draft` back from being sent, until the sender has it: the draft to write on, without its
+    /// images, or `None` once it is on its way.
     pub fn unsend(&mut self, draft: u64, cx: &mut Context<Self>) -> Result<Option<LocalDraft>, String> {
         if !self.store.unsend(draft).map_err(said)? {
             return Ok(None);
@@ -2020,7 +2045,7 @@ impl Mail {
         self.announced_waiting.remove(&draft);
         cx.emit(MailEvent::Changed);
         cx.notify();
-        self.store.draft(draft).map_err(said)
+        self.store.draft_without_images(draft).map_err(said)
     }
 
     /// Cancels the scheduled or waiting `draft` of `account` and discards it, unless it is on its
@@ -3161,8 +3186,8 @@ impl Mail {
             Sending::Unconfirmed { subject } => reasons::maybe_sent(&subject),
         };
         self.announced_waiting.remove(&draft);
-        if let Ok(Some(back)) = self.store.draft(draft) {
-            self.save_draft_to_server(back, cx);
+        if let Ok(Some(back)) = self.store.draft_without_images(draft) {
+            self.queue_draft(back, true, cx).detach();
         }
         cx.emit(MailEvent::NotSent(draft, problem.into()));
     }
@@ -3484,6 +3509,21 @@ pub(crate) mod tests {
             plain: true,
             attachments,
             ..LocalDraft::new(41, account, from)
+        }
+    }
+
+    /// `draft`, whose text shows an image.
+    pub(crate) fn with_an_image(draft: LocalDraft) -> LocalDraft {
+        LocalDraft {
+            text: engine::Document::image("logo@x", "logo.png"),
+            plain: false,
+            inline: vec![InlineImage {
+                content_id: "logo@x".into(),
+                name: "logo.png".into(),
+                content_type: "image/png".into(),
+                data: b"png".as_slice().into(),
+            }],
+            ..draft
         }
     }
 
@@ -5757,8 +5797,8 @@ pub(crate) mod tests {
         let account = mail.update(cx, |mail, cx| {
             let account = crate::demo::seed(mail.store_mut(), 0).unwrap();
             mail.reload(cx);
-            mail.keep_draft(&local_draft(account, "demo1@example.org", Vec::new()))
-                .unwrap();
+            let draft = with_an_image(local_draft(account, "demo1@example.org", Vec::new()));
+            mail.keep_draft(&draft).unwrap();
             account
         });
         cx.update(|_| drop(mail));
@@ -5768,12 +5808,14 @@ pub(crate) mod tests {
             .unwrap();
         cx.run_until_parked();
         let queued = restarted.update(cx, |mail, _| {
-            mail.store
-                .next_action(account)
-                .unwrap()
-                .map(|queued| matches!(queued.action, Action::AppendDraft { draft: 41, .. }))
+            let queued = mail.store.next_action(account).unwrap()?;
+            let Action::AppendDraft { draft, message, .. } = queued.action else {
+                return None;
+            };
+            let message = String::from_utf8_lossy(&message).into_owned();
+            Some((draft, message.contains("Content-ID: <logo@x>")))
         });
-        assert_eq!(queued, Some(true));
+        assert_eq!(queued, Some((41, true)));
     }
 
     #[gpui_kit::test]

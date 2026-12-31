@@ -32,24 +32,7 @@ pub enum Look {
 /// The address a link typed as `typed` goes to: a page, or an email address. `None` for any other kind.
 #[uniffi::export]
 pub fn link_address(typed: &str) -> Option<String> {
-    let typed = typed.trim();
-    let lower = typed.to_ascii_lowercase();
-    if typed.is_empty() || typed.contains(|c: char| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    if ["https://", "http://", "mailto:"].iter().any(|scheme| {
-        lower
-            .strip_prefix(scheme)
-            .is_some_and(|address| !address.is_empty())
-    }) {
-        return Some(typed.to_owned());
-    }
-    match () {
-        () if lower.contains("://") => None,
-        () if engine::is_valid_email(typed) => Some(format!("mailto:{typed}")),
-        () if typed.contains('.') => Some(format!("https://{typed}")),
-        () => None,
-    }
+    mail_service::compose::link_address(typed)
 }
 
 /// A change to a text: `text` in place of what is from `start` to `end`, counted as in [`Mark`].
@@ -485,18 +468,6 @@ mod tests {
 
     #[test]
     fn a_link_leads_to_a_page_or_an_address_only() {
-        for (typed, address) in [
-            (" example.org/a ", Some("https://example.org/a")),
-            ("HTTP://example.org", Some("HTTP://example.org")),
-            ("ada@example.org", Some("mailto:ada@example.org")),
-            ("javascript:alert(1)", None),
-            ("file:///etc/passwd", None),
-            ("two words.org", None),
-            ("https://", None),
-            ("", None),
-        ] {
-            assert_eq!(link_address(typed).as_deref(), address, "{typed}");
-        }
         let scripted = RichText {
             text: "ab".to_owned(),
             marks: vec![mark(0, 2, link("javascript:alert(1)"))],

@@ -24,7 +24,7 @@ WITHOUT_TEXTS = {
 }
 # Names, and what is typed or read by a program: the same in every language.
 IN_EVERY_LANGUAGE = {
-    "Merle", "Merle ", "merle", "Homebase", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "List-Id",
+    "Merle", "Merle ", "merle", "Homebase", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "example.org", "List-Id",
     "{} MB", "{} KB", "Ctrl Z", "© 2026 Merle contributors · AGPL-3.0-or-later",
 }
 # Literals by file that no screen shows: ids, key contexts, protocols, the log.
@@ -40,6 +40,8 @@ NOT_SHOWN = {
     "desktop/linux.rs": {"CloseNotification", "LowMemoryWarning"},
     "desktop/macos.rs": {"Copyright"},
     "desktop/windows.rs": {"DisplayName", "Merle.Mail", "Software\\Classes\\AppUserModelId\\{APP_ID}"},
+    "editor.rs": {"Input"},
+    "editor/copied_html.rs": {"HTML Format", "StartFragment", "EndFragment"},
     "format/clock.rs": {"Control Panel\\International", "ReadOne"},
     "google.rs": {"Bearer {}"},
     "mail.rs": {"one of its files can't be read ({})"},

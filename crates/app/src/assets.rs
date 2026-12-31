@@ -4,11 +4,14 @@ use engine::Provider;
 use gpui_kit::assets::{Assets, icon_assets};
 use gpui_kit::{App, AssetSource, Result, SharedString};
 
-/// Inter 4.1 at 400, 500 and 600, the theme's UI face (SIL OFL 1.1, `assets/fonts/OFL.txt`).
-const INTER: [&[u8]; 3] = [
+/// Inter 4.1 at 400, 500 and 600, the theme's UI face (SIL OFL 1.1, `assets/fonts/OFL.txt`), and its italics at 400
+/// and 600 for the text of a message being written: GPUI doesn't slant a face that has none.
+const INTER: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/Inter-Regular.ttf"),
     include_bytes!("../assets/fonts/Inter-Medium.ttf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Italic.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBoldItalic.ttf"),
 ];
 
 /// The strokes of the Merle mark (`docs/brand/merle-mark.svg` without its square), drawn in a tint.
@@ -231,6 +234,7 @@ impl AssetSource for AppAssets {
 #[cfg(test)]
 mod tests {
     use gpui_kit::{FontWeight, TextSystem, font, px};
+    use skrifa::attribute::Style as FaceStyle;
     use skrifa::instance::{LocationRef, Size};
     use skrifa::string::StringId;
     use skrifa::{FontRef, MetadataProvider as _};
@@ -263,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_faces_are_inter_in_three_weights() {
+    fn the_bundled_faces_are_inter_in_three_weights_and_two_italics() {
         let faces = INTER.map(|bytes| {
             let face = face(bytes);
             let name = |id| {
@@ -272,10 +276,13 @@ mod tests {
                     .map(|name| name.to_string())
             };
             let family = name(StringId::TYPOGRAPHIC_FAMILY_NAME).or_else(|| name(StringId::FAMILY_NAME));
-            (family, face.attributes().weight.value())
+            let italic = face.attributes().style != FaceStyle::Normal;
+            (family, face.attributes().weight.value(), italic)
         });
-        let inter = || Some("Inter".to_owned());
-        assert_eq!(faces, [(inter(), 400.), (inter(), 500.), (inter(), 600.)]);
+        let inter = |weight, italic| (Some("Inter".to_owned()), weight, italic);
+        let upright = [400., 500., 600.].map(|weight| inter(weight, false));
+        assert_eq!(faces[..3], upright);
+        assert_eq!(faces[3..], [inter(400., true), inter(600., true)]);
     }
 
     #[test]

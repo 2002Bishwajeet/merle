@@ -685,7 +685,7 @@ mod tests {
         }
 
         fn text(&self, cx: &mut TestAppContext) -> Option<String> {
-            self.draft(cx).map(|draft| draft.text)
+            self.draft(cx).map(|draft| draft.text.as_str().to_owned())
         }
 
         fn shown(&self, cx: &mut TestAppContext) -> Option<MessageId> {
@@ -742,7 +742,7 @@ mod tests {
 
         fn kept(&self, cx: &mut TestAppContext, id: u64) -> Option<String> {
             let draft = cx.update(|cx| self.inbox.read(cx).mail().read(cx).store().draft(id).unwrap());
-            draft.map(|draft| draft.text)
+            draft.map(|draft| draft.text.as_str().to_owned())
         }
 
         /// Opens the first draft listed in Drafts.
@@ -935,7 +935,7 @@ mod tests {
                 let mail = opened.inbox.read(cx).mail().read(cx);
                 mail.store().draft(written.id).unwrap()
             });
-            assert_eq!(kept.map(|draft| draft.text).as_deref(), Some("See you at nine"));
+            assert_eq!(kept.map(|draft| draft.text), Some("See you at nine".into()));
         }
     }
 
@@ -986,14 +986,11 @@ mod tests {
                 .expect("Esc goes back to the panel");
             assert_eq!(place.size, area(600., 472.));
         }
-        opened.press(cx, &[keys::UNDO]);
-        let undone = opened.text(cx).expect("open");
-        assert!(
-            undone.len() < text.len() + "The end.".len(),
-            "{} left",
-            undone.len()
-        );
-        assert!(text.starts_with(&undone));
+        // Undo takes back a word at a time, whatever was done to the panel since.
+        for left in ["The ", ""] {
+            opened.press(cx, &[keys::UNDO]);
+            assert_eq!(opened.text(cx), Some(format!("{text}{left}")));
+        }
     }
 
     #[gpui_kit::test]

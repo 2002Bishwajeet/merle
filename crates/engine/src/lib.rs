@@ -6,6 +6,7 @@ mod bodies;
 mod category;
 mod compose;
 mod contact;
+pub mod document;
 mod drafts;
 mod error;
 mod identity;
@@ -45,6 +46,7 @@ pub use compose::{
     mentions_attachment, parse_address, parse_addresses, split_typed,
 };
 pub use contact::{BookContact, ContactId};
+pub use document::Document;
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};
