@@ -14,7 +14,7 @@ testing = []
 base64 = "0.22"
 engine = { path = "../engine" }
 mail-mime = { path = "../mime" }
-pgp = "0.23"
+pgp = { version = "0.23", features = ["pqc"] }
 rand = "0.10"
 thiserror = "2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }

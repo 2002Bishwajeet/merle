@@ -13,10 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use common::{MemoryStore, address, draft};
-use mail_mime::{PgpPayload, Unsubscribe, build_body, pgp_payload};
+use mail_mime::{PgpPayload, Unsubscribe, build_body, build_encrypted, pgp_payload};
 use mail_pgp::{
-    Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, has_passphrase,
-    import_secret_key, open, protect, set_expiry,
+    Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key,
+    has_passphrase, import_secret_key, open, protect, set_expiry,
 };
 use photo::{JPEG_96, merle_key, photos, public_bytes, public_with_photo};
 
@@ -545,7 +545,7 @@ fn gpg_checks_and_shows_the_photo_in_our_key() {
             gpg.checked("carol@example.org"),
             gpg.shown_photo("carol@example.org") == [&IMAGE_HEADER, JPEG_96].concat()
         ),
-        ("uid sig! uat sig! sig!".to_owned(), true)
+        ("uid sig! uat sig! sig! sig!".to_owned(), true)
     );
 }
 
@@ -643,6 +643,35 @@ fn imports_a_gpg_key_whose_signing_subkey_has_a_leading_zero() {
     let raw = protect(&message, Protection::Sign, &[], &store).unwrap();
     let signature = open(&raw, &[key], &store).unwrap().signature.unwrap();
     assert_eq!(signature.status, SignatureStatus::Valid);
+}
+
+/// GnuPG knows no subkey of RFC 9980, so it has to take the other one.
+#[test]
+fn gpg_encrypts_to_a_key_we_make() {
+    let Some(gpg) = GnuPg::with_alice("generated") else {
+        return;
+    };
+    let mut store = MemoryStore::default();
+    let key = generate_key(&address("Ann", "ann@example.org"), &mut store).unwrap();
+    gpg.import("ann.asc", &key.to_armored().unwrap());
+    let entity = gpg.write("entity", b"Content-Type: text/plain\r\n\r\nMeet at noon.\r\n");
+    let output = gpg.run(&[
+        "--armor",
+        "--output",
+        "-",
+        "--recipient",
+        "ann@example.org",
+        "--encrypt",
+        &entity,
+    ]);
+    let status = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{status}");
+    let message = draft(
+        address("Alice", "alice@example.org"),
+        address("Ann", "ann@example.org"),
+    );
+    let raw = build_encrypted(&message, &String::from_utf8(output.stdout).unwrap());
+    assert_eq!(text(&open(&raw, &[], &store).unwrap()), "Meet at noon.\r\n");
 }
 
 #[test]
