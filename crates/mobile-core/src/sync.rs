@@ -10,7 +10,7 @@ use engine::{
     Account, AccountId, Credential, Error, Identities, Identity, MessageId, Protocol, SmtpServer, SyncEvent,
     TlsMode, fetch_body_up_to,
 };
-use mail_service::{Login, Report, SmtpLogin, Status, Worker, runtime};
+use mail_service::{Login, Report, SmtpLogin, Status, Worker, account, runtime};
 use mail_store::Store;
 use rustls::ClientConfig;
 use tokio::sync::mpsc::unbounded_channel;
@@ -50,9 +50,7 @@ impl MailStore {
             .into_iter()
             .find(|there| there.same_login(&account))
         {
-            account.id = there.id;
-            account.identities = there.identities;
-            store.save_account(&account)?;
+            account::replace(&mut store, &there, &mut account)?;
             return Ok(account.id.0);
         }
         Ok(store.add_account(&account)?.0)

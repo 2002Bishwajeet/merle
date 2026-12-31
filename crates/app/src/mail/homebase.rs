@@ -7,12 +7,13 @@ use std::time::{Duration, Instant};
 
 use engine::{Account, AccountId, Protocol, Secret, TlsMode};
 use gpui_kit::{App, AppContext as _, AsyncApp, Context, SharedString, Task, WeakEntity};
+use mail_service::account::NotKept;
 use mail_service::homebase::{
     Error, Homebase, Imported, Kept, Keyring, Mode, NotReady, import_keyrings, set_up,
 };
 use mail_store::{PasswordError, Passwords, Store};
 
-use super::{AccountError, AccountField, CancelOnDrop, Mail, MailEvent, NewAccount, NotKept};
+use super::{AccountError, AccountField, CancelOnDrop, Mail, MailEvent, NewAccount};
 use crate::reasons::said;
 use crate::texts::paragraph;
 
