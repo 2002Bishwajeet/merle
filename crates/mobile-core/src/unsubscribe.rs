@@ -28,9 +28,17 @@ pub enum UnsubscribeWay {
     Page { address: String },
 }
 
-pub(crate) fn offer(how: &Unsubscribe) -> UnsubscribeOffer {
+/// What leaving the list by `how` does. A page that isn't on https isn't offered.
+pub(crate) fn offer(how: &Unsubscribe) -> Option<UnsubscribeOffer> {
+    if let Unsubscribe::Browser(address) = how
+        && !address
+            .get(..8)
+            .is_some_and(|start| start.eq_ignore_ascii_case("https://"))
+    {
+        return None;
+    }
     let (question, button) = question(how);
-    UnsubscribeOffer {
+    Some(UnsubscribeOffer {
         way: match how {
             Unsubscribe::OneClick(address) => UnsubscribeWay::Call {
                 address: address.clone(),
@@ -42,7 +50,7 @@ pub(crate) fn offer(how: &Unsubscribe) -> UnsubscribeOffer {
         },
         question,
         button: button.to_owned(),
-    }
+    })
 }
 
 #[uniffi::export]
@@ -113,11 +121,14 @@ mod tests {
         );
         let page = Some(UnsubscribeWay::Page { address });
         assert_eq!(way("List-Unsubscribe: <https://list.example/u?id=1>\r\n"), page);
-        // Without TLS, nothing is called on the user's behalf.
-        let plain = way(&format!(
-            "List-Unsubscribe: <http://list.example/u>\r\n{ONE_CLICK}"
-        ));
-        assert!(!matches!(plain, Some(UnsubscribeWay::Call { .. })), "{plain:?}");
+        assert!(way("List-Unsubscribe: <HTTPS://list.example/u>\r\n").is_some());
+        // Without TLS, nothing is called or opened on the user's behalf.
+        for more in ["", ONE_CLICK] {
+            assert_eq!(
+                way(&format!("List-Unsubscribe: <http://list.example/u>\r\n{more}")),
+                None
+            );
+        }
         assert_eq!(way(""), None);
     }
 

@@ -30,6 +30,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: email.merle.ios
         PRODUCT_MODULE_NAME: Merle
         INFOPLIST_KEY_CFBundleDisplayName: Merle
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Merle saves pictures from your emails when you ask it to.
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: true
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight

@@ -1,6 +1,5 @@
 package email.merle.android.list
 
-import androidx.annotation.StringRes
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +16,7 @@ import email.merle.core.MailAccount
 import email.merle.core.MailStore
 import email.merle.core.ThreadSummary
 import email.merle.core.Undoable
+import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,15 +103,28 @@ class MailListViewModel(private val mail: MailRepository, private val account: M
     }
 
     /** Files [thread] of [folder], which is the reader's own when it is done there. */
-    fun archive(thread: ULong, folder: ULong) = move(R.string.archived) { it.archive(folder, thread) }
+    fun archive(thread: ULong, folder: ULong) = move(Words.Own(R.string.archived)) { it.archive(folder, thread) }
 
-    fun trash(thread: ULong, folder: ULong) = move(R.string.moved_to_trash) { it.trash(folder, thread) }
+    fun trash(thread: ULong, folder: ULong) = move(Words.Own(R.string.moved_to_trash)) { it.trash(folder, thread) }
 
-    private fun move(@StringRes done: Int, move: (MailStore) -> Undoable) = attempt {
-        say(Notice(Words.Own(done), mail.change(move)))
+    fun move(thread: ULong, folder: ULong, to: Folder) = move(Words.Own(R.string.moved_to, to.words)) { it.moveTo(folder, thread, to.id) }
+
+    fun junk(thread: ULong, folder: ULong) = move(Words.Own(R.string.moved_to, Words.Own(R.string.junk))) { it.junk(folder, thread) }
+
+    /** Takes [thread] out of the junk in [folder]; mail marked as junk elsewhere stays where it is. */
+    fun notJunk(thread: ULong, folder: Folder) {
+        val done = if (folder.role == FolderRole.JUNK) Words.Own(R.string.moved_to, Words.Own(R.string.inbox)) else Words.Own(R.string.marked_not_junk)
+        move(done) { it.notJunk(folder.id, thread) }
     }
 
-    fun undo(change: Undoable) = attempt { mail.change { it.undo(change) } }
+    /** Puts [thread] off [until] then, which is [shown] so. */
+    fun snooze(thread: ULong, folder: ULong, until: Instant, shown: String) = attempt {
+        say(Notice(Words.Own(R.string.snoozed_until, Words.Said(shown)), mail.snooze(folder, thread, until)))
+    }
+
+    private fun move(done: Words, move: (MailStore) -> Undoable) = attempt { say(Notice(done, mail.change(move))) }
+
+    fun undo(change: Undoable) = attempt { mail.undo(change) }
 
     /** Marks [message] of [folder] unread, which the reader can't do itself: it closes with it. */
     fun markUnread(folder: ULong, message: ULong) = attempt { mail.change { it.markRead(folder, message, false) } }

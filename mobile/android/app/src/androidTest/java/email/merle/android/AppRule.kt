@@ -1,0 +1,40 @@
+package email.merle.android
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import email.merle.android.design.MerleTheme
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+
+// What the tests that use the app as people do have in common.
+
+/** How long a busy phone may take. */
+const val SLOW = 30_000L
+
+@OptIn(ExperimentalTestApi::class)
+fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = waitUntilAtLeastOneExists(matcher, SLOW)
+
+/** Text at 200%. */
+@Composable
+fun LargestText(content: @Composable () -> Unit) =
+    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { MerleTheme(content = content) }
+
+/** That all of [text] is drawn, and none of it beside the screen or its dialog. */
+fun ComposeTestRule.assertIsNotCutOff(text: String) {
+    val drawn = mutableListOf<TextLayoutResult>()
+    val node = onNodeWithText(text, useUnmergedTree = true)
+    node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(drawn)) }
+    assertFalse(text, drawn.single().run { didOverflowHeight || (0..<lineCount).any { isLineEllipsized(it) || getLineRight(it) > size.width } })
+    val its = node.fetchSemanticsNode()
+    val screen = generateSequence(its) { it.parent }.last()
+    assertTrue(text, its.positionInRoot.x >= 0 && its.positionInRoot.x + its.size.width <= screen.size.width)
+}

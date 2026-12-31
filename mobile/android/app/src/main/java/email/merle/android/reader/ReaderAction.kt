@@ -1,10 +1,15 @@
 package email.merle.android.reader
 
+import email.merle.android.data.SavedFile
 import email.merle.core.AnswerKind
+import email.merle.core.AttachedFile
+import email.merle.core.Folder
+import email.merle.core.InvitationAnswer
 import email.merle.core.KeyDecision
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
+import java.time.Instant
 
 /** What can be done in the reader. */
 sealed interface ReaderAction {
@@ -32,4 +37,27 @@ sealed interface ReaderAction {
     data object Trash : ReaderAction
 
     data object MarkUnread : ReaderAction
+
+    data class Snooze(val until: Instant) : ReaderAction
+
+    data class Move(val to: Folder) : ReaderAction
+
+    data object Junk : ReaderAction
+
+    data object NotJunk : ReaderAction
+
+    data class OpenFile(val message: OpenedMessage, val file: AttachedFile) : ReaderAction
+
+    data class ShareFile(val message: OpenedMessage, val file: AttachedFile) : ReaderAction
+
+    data class SaveFile(val message: OpenedMessage, val file: AttachedFile, val to: SavedFile) : ReaderAction
+
+    data class StopFile(val message: OpenedMessage, val file: AttachedFile) : ReaderAction
+
+    data class AnswerInvitation(val message: OpenedMessage, val answer: InvitationAnswer) : ReaderAction
+
+    /** Leaves the list [message] came from, as its offer said it would. */
+    data class Unsubscribe(val message: OpenedMessage) : ReaderAction
+
+    data class Print(val message: OpenedMessage) : ReaderAction
 }

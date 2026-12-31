@@ -12,7 +12,7 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 | Trust line and its details, key check | Line under the sender, details in a sheet | Built |
 | HTML mail, images blocked until asked | The same, and never in junk | Built |
 | Archive, delete, star, mark unread, undo | Reader's bar, swipe left to archive | Built |
-| Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email or in a sheet (Files, Invitation, Junk, More, Snooze, Move, Unsubscribe) | Drawn |
+| Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email or in a sheet (Files, Invitation, Junk, More, Snooze, Move, Unsubscribe) | Built |
 | Selecting several | Hold a row (Select) | Drawn |
 | Editing tabs | Tabsedit, Tab | Drawn |
 | Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Drawn |

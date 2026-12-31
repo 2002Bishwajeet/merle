@@ -2,7 +2,7 @@ use std::path::Path;
 
 use mobile_core::{
     Body, FactKind, Folder, FolderRole, KeyDecision, KeyState, MailError, MailStore, OpenedMessage,
-    RemoteImages, ThreadSummary, TrustTone,
+    RemoteImages, ThreadSummary, TrustTone, UnsubscribeWay,
 };
 use tempfile::TempDir;
 
@@ -17,7 +17,7 @@ fn open(directory: &Path) -> MailStore {
 fn samples() -> (TempDir, MailStore) {
     let directory = TempDir::new().unwrap();
     let store = open(directory.path());
-    store.add_sample_mail(9).unwrap();
+    store.add_sample_mail(10).unwrap();
     (directory, store)
 }
 
@@ -124,8 +124,8 @@ fn the_tabs_share_out_the_inbox() {
     );
     let in_tab = |tab: &str| store.conversations(inbox, Some(tab.to_owned())).unwrap().len();
     let filed: usize = tabs.iter().map(|tab| in_tab(&tab.id)).sum();
-    assert!((1..9).contains(&in_tab("primary")), "{}", in_tab("primary"));
-    assert_eq!(filed, 9);
+    assert!((1..10).contains(&in_tab("primary")), "{}", in_tab("primary"));
+    assert_eq!(filed, 10);
     // The other folders have no tabs.
     let sent = folder(&store, FolderRole::Sent).id;
     let of_a_tab = store.conversations(sent, Some("promotions".to_owned())).unwrap();
@@ -144,6 +144,7 @@ fn an_email_to_a_p384_key_is_decrypted_and_its_signature_checked() {
     };
     assert!(paragraphs.join("\n").contains("The street door code is 4071B"));
     assert_eq!(message.recipients, None);
+    assert!(message.decrypted);
     let protection = message.protection.unwrap();
     assert_eq!(
         protection.line,
@@ -217,6 +218,7 @@ fn a_key_is_checked_only_when_it_is_the_one_shown() {
 fn text_changed_after_it_was_signed_is_told_first() {
     let (_directory, store) = samples();
     let message = newest_from(&store, FolderRole::Inbox, "Hugo", false);
+    assert!(!message.decrypted, "only signed");
     let protection = message.protection.unwrap();
     assert_eq!(protection.tone, TrustTone::Failed);
     assert_eq!(protection.facts[0].title, "The signature failed");
@@ -391,4 +393,32 @@ fn an_email_whose_body_is_not_here_says_so() {
         refused.to_string(),
         "This phone no longer has the password of bea@example.org."
     );
+}
+
+#[test]
+fn the_samples_have_an_invitation_a_list_to_leave_and_a_file_that_opens() {
+    let (_directory, store) = samples();
+    let inbox = folder(&store, FolderRole::Inbox).id;
+    let open = |subject: &str| {
+        let mut rows = rows(&store, FolderRole::Inbox).into_iter();
+        let thread = rows
+            .find(|row| row.subject.as_deref() == Some(subject))
+            .unwrap()
+            .id;
+        let conversation = store.conversation(inbox, thread).unwrap();
+        store.open_message(conversation.messages[0].id, false).unwrap()
+    };
+
+    assert_eq!(
+        open("Two proofs of the winter poster").unsubscribe.unwrap().way,
+        UnsubscribeWay::Mail {
+            to: "leave@vasseur.example".to_owned()
+        }
+    );
+    let sketch = open("Sketch of the programme");
+    let invitation = sketch.invitation.unwrap();
+    assert_eq!(invitation.title, "The programme");
+    assert!(invitation.answers.is_some());
+    assert_eq!(sketch.attachments[0].name, "Programme.pdf");
+    assert!(open("Invoice 218").attachments[0].opens);
 }

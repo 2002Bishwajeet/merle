@@ -4,8 +4,9 @@ import SwiftUI
 struct ReaderToolbar: ToolbarContent {
     let reader: Reader
     let list: MailList
-    let answer: (UInt64, AnswerKind) -> Void
-    @Environment(\.dismiss) private var dismiss
+    let answer: (AnswerKind) -> Void
+    let leave: (@escaping () async -> Void) -> Void
+    let more: () -> Void
 
     var body: some ToolbarContent {
         if let conversation = reader.conversation {
@@ -24,23 +25,15 @@ struct ReaderToolbar: ToolbarContent {
             if reader.folder.canTrash {
                 Button("Delete", image: .trash) { leave { await list.trash(reader.thread, in: reader.folder) } }
             }
-            Menu("More", image: .ellipsis) {
-                Button("Forward", image: .forward) { answerNewest(.forward) }
-                Button("Mark as unread") {
-                    leave {
-                        await reader.markUnread()
-                        await list.refresh()
-                    }
-                }
-            }
+            Button("More", image: .ellipsis, action: more)
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItemGroup(placement: .bottomBar) {
             if (reader.newest?.correspondents ?? 0) > 1 {
-                Button("Reply") { answerNewest(.reply) }
-                Button("Reply all") { answerNewest(.replyAll) }
+                Button("Reply") { answer(.reply) }
+                Button("Reply all") { answer(.replyAll) }
             } else {
-                Button("Reply", image: .reply) { answerNewest(.reply) }.labelStyle(.titleAndIcon)
+                Button("Reply", image: .reply) { answer(.reply) }.labelStyle(.titleAndIcon)
             }
         }
     }
@@ -50,14 +43,5 @@ struct ReaderToolbar: ToolbarContent {
             await reader.star()
             await list.refresh()
         }
-    }
-
-    private func answerNewest(_ kind: AnswerKind) {
-        if let newest = reader.conversation?.messages.last { answer(newest.id, kind) }
-    }
-
-    private func leave(_ work: @escaping () async -> Void) {
-        dismiss()
-        Task { await work() }
     }
 }

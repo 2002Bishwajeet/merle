@@ -27,6 +27,7 @@ final class MailList {
     @ObservationIgnored var onScreen: Set<Line.ID> = []
 
     private var loading: Set<UInt64> = []
+    @ObservationIgnored private(set) var waking: Task<Void, Never>?
 
     init(mail: Mail, account: MailAccount) {
         self.mail = mail
@@ -126,6 +127,50 @@ final class MailList {
         await move(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
     }
 
+    func move(_ thread: UInt64, in folder: Folder, to other: Folder) async {
+        await move(String(localized: "Moved to \(other.title)")) { try await mail.move(thread, in: folder, to: other) }
+    }
+
+    func junk(_ thread: UInt64, in folder: Folder) async {
+        await move(String(localized: "Moved to Junk")) { try await mail.junk(thread, in: folder) }
+    }
+
+    func notJunk(_ thread: UInt64, in folder: Folder) async {
+        let done = folder.role == .junk ? String(localized: "Moved to Inbox") : String(localized: "Marked as not junk")
+        await move(done) { try await mail.notJunk(thread, in: folder) }
+    }
+
+    func snooze(_ thread: UInt64, in folder: Folder, until: Date) async {
+        await move(String(localized: "Snoozed until \(until.inSentence)")) { try await mail.snooze(thread, in: folder, until: until) }
+        wakeSnoozed()
+    }
+
+    /// Brings back what was snoozed until now, and then each conversation as its time comes.
+    func wakeSnoozed() {
+        waking?.cancel()
+        waking = Task { [weak self] in
+            var hasFailed = false
+            while !Task.isCancelled {
+                var next = Date.now.addingTimeInterval(60)
+                do {
+                    guard let due = try await self?.wakeDue() else { return }
+                    (next, hasFailed) = (due, false)
+                } catch {
+                    // Said once, not again each minute it is tried.
+                    if !hasFailed { self?.toast = Toast(text: error.words) }
+                    hasFailed = true
+                }
+                try? await Task.sleep(for: .seconds(max(next.timeIntervalSinceNow, 1)))
+            }
+        }
+    }
+
+    private func wakeDue() async throws -> Date? {
+        let next = try await mail.wakeSnoozed()
+        await refresh()
+        return next
+    }
+
     private func move(_ done: String, _ move: () async throws -> Undoable) async {
         do {
             toast = Toast(text: done, change: try await move())
@@ -144,5 +189,7 @@ final class MailList {
             self.toast = Toast(text: error.words)
         }
         await refresh()
+        // It may be snoozed again until an earlier time.
+        wakeSnoozed()
     }
 }

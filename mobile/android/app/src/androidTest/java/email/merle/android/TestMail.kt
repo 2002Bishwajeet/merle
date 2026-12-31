@@ -3,10 +3,13 @@ package email.merle.android
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
+import email.merle.android.data.FileCopies
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Passwords
 import email.merle.android.list.MailListViewModel
+import email.merle.android.reader.ReaderViewModel
 import email.merle.core.FolderRole
+import email.merle.core.Listed
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +30,11 @@ class TestMail : ExternalResource() {
     private val parent = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "tests")
     val directory = File(parent, UUID.randomUUID().toString())
     val passwords = Passwords(directory, "test-password-key")
+    private val lent = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "opened")
+    private val copies = File(lent, UUID.randomUUID().toString())
+
+    /** The copies made for other apps that are still there. */
+    val copied: List<File> get() = copies.listFiles().orEmpty().flatMap { it.listFiles().orEmpty().asIterable() }
 
     override fun before() {
         directory.mkdirs()
@@ -34,9 +42,10 @@ class TestMail : ExternalResource() {
 
     override fun after() {
         parent.deleteRecursively()
+        lent.deleteRecursively()
     }
 
-    fun open(samples: UInt = 0u, key: ByteArray = KEY) = MailRepository(directory, passwords, { key }) { if (samples > 0u) it.addSampleMail(samples) }
+    fun open(samples: UInt = 0u, key: ByteArray = KEY) = MailRepository(directory, passwords, { key }, { if (samples > 0u) it.addSampleMail(samples) }, FileCopies(copies))
 }
 
 val KEY = ByteArray(32) { 0x11 }
@@ -57,6 +66,16 @@ fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Ma
 suspend fun MailRepository.list(saved: SavedStateHandle = SavedStateHandle()) = MailListViewModel(this, read { it.accounts().single() }, saved)
 
 suspend fun MailRepository.inbox(): ULong = read { store -> store.folders().first { it.role == FolderRole.INBOX }.id }
+
+/** A reader of the newest conversation of the inbox, or of the folder with this [role], that is about [subject]. */
+suspend fun MailRepository.readerOf(subject: String, role: FolderRole = FolderRole.INBOX): ReaderViewModel {
+    val (folder, thread) = read { store ->
+        val folder = store.folders().first { it.role == role }.id
+        val threads = store.threads(folder, store.conversations(folder, null).take(200).map(Listed::id))
+        folder to threads.first { it.subject == subject }.id
+    }
+    return ReaderViewModel(this, folder, thread)
+}
 
 /** Signs in to [server], and syncs until all it has is on this phone. */
 suspend fun MailRepository.signedIn(server: FakeMailServer) {
