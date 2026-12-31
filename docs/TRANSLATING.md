@@ -1,6 +1,6 @@
 # Translating Merle
 
-Merle speaks English, German, French, Spanish, Portuguese (Brazil) and Hindi. You don't need to know Rust, or to build Merle, to correct a language or to add one: its texts are one file, and GitHub lets you edit that file in the browser.
+Merle speaks English, German, French, Spanish, Portuguese (Brazil), Hindi and Danish. You don't need to know Rust, or to build Merle, to correct a language or to add one: its texts are one file, and GitHub lets you edit that file in the browser.
 
 A language nobody who speaks it has read says "Beta" beside its name in Settings › Appearance. All but English are in beta: if you speak one of them, please read it through.
 
@@ -15,6 +15,7 @@ A language nobody who speaks it has read says "Beta" beside its name in Settings
    | Spanish | [`es.json`](../crates/app/locales/es.json) |
    | Portuguese (Brazil) | [`pt-BR.json`](../crates/app/locales/pt-BR.json) |
    | Hindi | [`hi.json`](../crates/app/locales/hi.json) |
+   | Danish | [`da.json`](../crates/app/locales/da.json) |
 
 2. Search the page for the words you saw in Merle. Each line is a key and its text:
 
@@ -36,7 +37,7 @@ To see what a text is for, look up its key in [`en.json`](../crates/app/locales/
 - **Counts have forms.** A key that ends in `.one`, `.other` or another form is one text for each way your language counts. `.one` can cover more than 1: in French, Portuguese and Hindi it is also used for 0. French, Spanish and Portuguese also have `.many`, for whole millions ("1 million de messages"); Merle writes such numbers in digits, so there it says the same as `.other`.
 - **Use your language's quotation marks**, never the straight `"`, which ends the text in the file. A backslash isn't allowed either.
 - **Keep it about as long as the English**, above all on buttons. Merle's windows go down to 900 pixels wide.
-- **Say it as your system's mail app would**, in plain words, and use the words in the list below. German says du, French vous, Spanish tú, Portuguese você, Hindi आप.
+- **Say it as your system's mail app would**, in plain words, and use the words in the list below. German says du, French vous, Spanish tú, Portuguese você, Hindi आप, Danish du.
 - **Names stay**: Merle, Homebase, OpenPGP, S/MIME, IMAP, SMTP, Gravatar, and what other programs call their own buttons.
 - **Keys stay in order**, one text a line, as in `en.json`.
 
@@ -48,30 +49,30 @@ Some texts decide what people trust: whether a message is encrypted, who signed 
 
 One word for one thing, everywhere. They are the ones Apple Mail uses in each language, where it has one.
 
-| English | German | French | Spanish | Portuguese (Brazil) | Hindi |
-|---|---|---|---|---|---|
-| Inbox | Posteingang | Boîte de réception | Bandeja de entrada | Caixa de entrada | इनबॉक्स |
-| Archive (the folder) | Archiv | Archives | Archivo | Arquivo | आर्काइव |
-| Archive (to do it) | Archivieren | Archiver | Archivar | Arquivar | आर्काइव करें |
-| Drafts | Entwürfe | Brouillons | Borradores | Rascunhos | ड्राफ़्ट |
-| Sent | Gesendet | Envoyés | Enviados | Enviados | भेजे गए |
-| Junk | Spam | Indésirables | No deseado | Indesejados | जंक |
-| Trash | Papierkorb | Corbeille | Papelera | Lixo | ट्रैश |
-| Delete | Löschen | Supprimer | Eliminar | Apagar | डिलीट करें |
-| Snooze | Zurückstellen | Reporter | Posponer | Adiar | स्नूज़ करें |
-| Flag | Markieren | Mettre un drapeau | Poner indicador | Sinalizar | फ़्लैग करें |
-| Reply | Antworten | Répondre | Responder | Responder | जवाब दें |
-| Forward | Weiterleiten | Transférer | Reenviar | Encaminhar | फ़ॉरवर्ड करें |
-| Attachment | Anhang | Pièce jointe | Adjunto | Anexo | अटैचमेंट |
-| Signature | Signatur | Signature | Firma | Assinatura | सिग्नेचर |
-| Key | Schlüssel | Clé | Clave | Chave | कुंजी |
-| Passphrase | Passphrase | Phrase secrète | Frase de contraseña | Frase secreta | पासफ़्रेज़ |
-| Fingerprint | Fingerabdruck | Empreinte | Huella digital | Impressão digital | फ़िंगरप्रिंट |
-| Revoked | Widerrufen | Révoquée | Revocada | Revogada | रद्द की गई |
-| Encrypted | Verschlüsselt | Chiffré | Cifrado | Criptografada | एन्क्रिप्टेड |
-| Signed by | Signiert von | Signé par | Firmado por | Assinada por | ने हस्ताक्षर किए |
-| Agent | Agent | Agent | Agente | Agente | एजेंट |
-| Settings | Einstellungen | Paramètres | Ajustes | Ajustes | सेटिंग्ज़ |
+| English | German | French | Spanish | Portuguese (Brazil) | Hindi | Danish |
+|---|---|---|---|---|---|---|
+| Inbox | Posteingang | Boîte de réception | Bandeja de entrada | Caixa de entrada | इनबॉक्स | Indbakke |
+| Archive (the folder) | Archiv | Archives | Archivo | Arquivo | आर्काइव | Arkiv |
+| Archive (to do it) | Archivieren | Archiver | Archivar | Arquivar | आर्काइव करें | Arkiver |
+| Drafts | Entwürfe | Brouillons | Borradores | Rascunhos | ड्राफ़्ट | Udkast |
+| Sent | Gesendet | Envoyés | Enviados | Enviados | भेजे गए | Sendt |
+| Junk | Spam | Indésirables | No deseado | Indesejados | जंक | Reklamepost |
+| Trash | Papierkorb | Corbeille | Papelera | Lixo | ट्रैश | Papirkurv |
+| Delete | Löschen | Supprimer | Eliminar | Apagar | डिलीट करें | Slet |
+| Snooze | Zurückstellen | Reporter | Posponer | Adiar | स्नूज़ करें | Udsæt |
+| Flag | Markieren | Mettre un drapeau | Poner indicador | Sinalizar | फ़्लैग करें | Sæt flag |
+| Reply | Antworten | Répondre | Responder | Responder | जवाब दें | Svar |
+| Forward | Weiterleiten | Transférer | Reenviar | Encaminhar | फ़ॉरवर्ड करें | Videresend |
+| Attachment | Anhang | Pièce jointe | Adjunto | Anexo | अटैचमेंट | Bilag |
+| Signature | Signatur | Signature | Firma | Assinatura | सिग्नेचर | Signatur |
+| Key | Schlüssel | Clé | Clave | Chave | कुंजी | Nøgle |
+| Passphrase | Passphrase | Phrase secrète | Frase de contraseña | Frase secreta | पासफ़्रेज़ | Adgangsfrase |
+| Fingerprint | Fingerabdruck | Empreinte | Huella digital | Impressão digital | फ़िंगरप्रिंट | Fingeraftryk |
+| Revoked | Widerrufen | Révoquée | Revocada | Revogada | रद्द की गई | Tilbagekaldt |
+| Encrypted | Verschlüsselt | Chiffré | Cifrado | Criptografada | एन्क्रिप्टेड | Krypteret |
+| Signed by | Signiert von | Signé par | Firmado por | Assinada por | ने हस्ताक्षर किए | Signeret af |
+| Agent | Agent | Agent | Agente | Agente | एजेंट | Agent |
+| Settings | Einstellungen | Paramètres | Ajustes | Ajustes | सेटिंग्ज़ | Indstillinger |
 
 Hindi has two words for a signature: सिग्नेचर is the lines under your mail, हस्ताक्षर the proof of who sent it.
 

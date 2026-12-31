@@ -6,9 +6,15 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 command -v xcodegen >/dev/null || brew install --quiet xcodegen
-xcrun simctl list devices available | grep -q '^ *Merle (' || xcrun simctl create Merle "iPhone 18 Pro" >/dev/null
+if ! xcrun simctl list devices available | grep -q '^ *Merle ('; then
+  xcrun simctl create Merle "iPhone 18 Pro" >/dev/null
+  # Its first start takes minutes, in which no app opens in time: it starts while the app is built.
+  xcrun simctl boot Merle
+  first_start=1
+fi
 mobile/build-ios.sh
 result=mobile/ios/build/tests.xcresult
+[ -z "${first_start:-}" ] || xcrun simctl bootstatus Merle
 rm -rf "$result"
 mkdir -p mobile/ios/build
 mobile/fake-mail-server.py >mobile/ios/build/fake-mail-server.log &
