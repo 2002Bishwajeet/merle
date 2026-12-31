@@ -17,7 +17,7 @@ use engine::{AccountId, ContactId, Secret};
 use mail_store::{PasswordError, Store, WaitingCard};
 
 use crate::download::{put_in_place, staged, unwritten};
-use dav::{Dav, Written};
+use dav::{Answer, Dav, Written};
 
 /// Cards asked for in one request, which is also how many are in memory at once.
 const BATCH: usize = 25;
@@ -83,15 +83,17 @@ fn pull(dav: &Dav, store: &mut Store, account: AccountId, book: &str) -> Result<
     changed.retain(|(href, etag)| had.remove(href).flatten().as_ref() != Some(etag));
     let mut batches: Vec<&[(String, String)]> = changed.chunks(BATCH).collect();
     while let Some(batch) = batches.pop() {
-        if let Some(cards) = dav.cards(batch.iter().map(|(href, _)| href))? {
+        match (dav.cards(batch.iter().map(|(href, _)| href))?, batch) {
             // One the server failed on is asked for again at the next sync.
-            store.keep_served(account, book, &cards.served)?;
-        } else if let [(href, etag)] = batch {
+            (Answer::Cards(cards), _) => store.keep_served(account, book, &cards.served)?,
             // It is longer than any card that can be kept, and mustn't hold up the rest.
-            store.pass_over_card(account, book, href, etag)?;
-        } else {
-            let (some, others) = batch.split_at(batch.len() / 2);
-            batches.extend([some, others]);
+            (Answer::TooLong, [(href, etag)]) => store.pass_over_card(account, book, href, etag)?,
+            // Nor must this one, which is asked for again at the next sync.
+            (Answer::Unreadable, [_]) => {}
+            (Answer::TooLong | Answer::Unreadable, _) => {
+                let (some, others) = batch.split_at(batch.len() / 2);
+                batches.extend([some, others]);
+            }
         }
     }
     let gone: Vec<String> = had.into_keys().collect();
@@ -149,9 +151,9 @@ fn tell(
             }
             if let Some(href) = store.card_href(waiting.id)? {
                 match dav.cards([&href])? {
-                    Some(cards) if cards.missing => store.drop_served(account, book, &[href])?,
-                    Some(cards) => store.keep_served(account, book, &cards.served)?,
-                    None => {}
+                    Answer::Cards(cards) if cards.missing => store.drop_served(account, book, &[href])?,
+                    Answer::Cards(cards) => store.keep_served(account, book, &cards.served)?,
+                    Answer::TooLong | Answer::Unreadable => {}
                 }
             }
         }

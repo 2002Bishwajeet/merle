@@ -190,10 +190,10 @@ fn an_incomplete_answer_removes_no_contact() {
 
     let server = HttpServer::start(vec![("/book/".to_owned(), 207, multistatus(&full))]);
     let dav = Dav::new(&format!("{}/book/", server.base()), "me", &password()).unwrap();
-    let cards = dav
-        .cards(&[format!("{}/book/ada.vcf", server.base())])
-        .unwrap()
-        .unwrap();
+    let answer = dav.cards(&[format!("{}/book/ada.vcf", server.base())]).unwrap();
+    let Answer::Cards(cards) = answer else {
+        panic!("{answer:?}");
+    };
     assert_eq!(
         mail_mime::vcard::read(&cards.served[0].card).unwrap().name,
         "Ada & Co"
@@ -331,6 +331,68 @@ fn a_card_the_server_cannot_give_holds_up_nothing_and_loses_no_contact() {
         assert_eq!(kept, names, "again: {sync_again}");
         assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
     }
+}
+
+#[test]
+fn a_card_that_cannot_be_read_holds_up_neither_the_others_nor_what_waits() {
+    let mut cards: BTreeMap<String, Vec<u8>> = (10..40)
+        .map(|n| {
+            let name = match n {
+                11 => b"11&#0;".to_vec(),
+                12 => b"12\xff".to_vec(),
+                n => n.to_string().into_bytes(),
+            };
+            let card = [b"BEGIN:VCARD\nVERSION:3.0\nFN:", &*name, b"\nEND:VCARD\n"].concat();
+            (format!("/book/{n}.vcf"), card)
+        })
+        .collect();
+    let (sent, received) = std::sync::mpsc::channel();
+    let server = HttpServer::answering(move |path, body| {
+        if path != "/book/" {
+            // The server can't give back a contact written here either.
+            cards.insert(path.to_owned(), b"&#0;".to_vec());
+            sent.send(body.to_owned()).unwrap();
+            return (201, Vec::new());
+        }
+        let etag = "<getetag>\"1\"</getetag>";
+        if !body.contains("addressbook-multiget") {
+            let listed = cards.keys().map(|path| response(path, etag));
+            let all: String = std::iter::once(response("/book/", BOOK)).chain(listed).collect();
+            return (207, multistatus(&all));
+        }
+        let asked = cards
+            .iter()
+            .filter(|(path, _)| body.contains(&format!(">{path}<")));
+        let mut answer = multistatus("");
+        let end = answer.split_off(answer.len() - "</multistatus>".len());
+        for (path, card) in asked {
+            let around = response(path, &format!("{etag}<C:address-data>|</C:address-data>"));
+            let (before, after) = around.split_once('|').unwrap();
+            answer.extend([before.as_bytes(), card, after.as_bytes()].concat());
+        }
+        answer.extend(end);
+        (207, answer)
+    });
+    let (_dir, mut store) = store();
+    store
+        .set_contacts_server(ACCOUNT, Some(&format!("{}/book/", server.base())))
+        .unwrap();
+    store.add_to_book(&contact("Ada")).unwrap();
+
+    let names: Vec<String> = ["10".to_owned(), "12\u{fffd}".to_owned()]
+        .into_iter()
+        .chain((13..40).map(|n| n.to_string()))
+        .chain(["Ada".to_owned()])
+        .collect();
+    for _ in 0..2 {
+        assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+        let kept: Vec<String> = store.book("").unwrap().into_iter().map(|row| row.name).collect();
+        assert_eq!(kept, names);
+        assert!(store.waiting_contacts(ACCOUNT).unwrap().is_empty());
+    }
+    let written: Vec<String> = received.try_iter().collect();
+    assert_eq!(written.len(), 1);
+    assert!(written[0].contains("FN:Ada"));
 }
 
 #[test]

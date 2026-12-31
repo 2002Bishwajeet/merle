@@ -42,6 +42,14 @@ pub(super) struct Cards {
     pub(super) missing: bool,
 }
 
+#[derive(Debug)]
+pub(super) enum Answer {
+    Cards(Cards),
+    TooLong,
+    /// Something in one of the cards isn't XML, so none of them can be read.
+    Unreadable,
+}
+
 pub(super) struct Dav {
     agent: ureq::Agent,
     server: Url,
@@ -144,11 +152,7 @@ impl Dav {
         }
     }
 
-    /// The cards at `hrefs`, or `None` if they are too long for one answer.
-    pub(super) fn cards<'a>(
-        &self,
-        hrefs: impl IntoIterator<Item = &'a String>,
-    ) -> Result<Option<Cards>, Error> {
+    pub(super) fn cards<'a>(&self, hrefs: impl IntoIterator<Item = &'a String>) -> Result<Answer, Error> {
         let mut body = String::from(
             r#"<?xml version="1.0" encoding="utf-8"?>
 <c:addressbook-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:carddav">
@@ -160,8 +164,11 @@ impl Dav {
         }
         body.push_str("</c:addressbook-multiget>");
         let answer = self.multistatus("REPORT", &self.server, "0", &body, MAX_CARDS)?;
-        let Some((at, resources)) = answer else {
-            return Ok(None);
+        let Some((at, text)) = answer else {
+            return Ok(Answer::TooLong);
+        };
+        let Ok(resources) = xml::resources(&text) else {
+            return Ok(Answer::Unreadable);
         };
         let mut cards = Cards::default();
         for resource in resources {
@@ -175,7 +182,7 @@ impl Dav {
                 card,
             });
         }
-        Ok(Some(cards))
+        Ok(Answer::Cards(cards))
     }
 
     /// Where a new card called `name` goes.
@@ -228,12 +235,17 @@ impl Dav {
 
     /// Fails if the server says that part of the answer is missing.
     fn propfind(&self, url: &Url, depth: &str, body: &str) -> Result<(Url, Vec<Resource>), Error> {
-        self.multistatus("PROPFIND", url, depth, body, MAX_ANSWER)?
-            .filter(|(_, resources)| !resources.iter().any(Resource::failed))
-            .ok_or(Error::Incomplete)
+        let answer = self.multistatus("PROPFIND", url, depth, body, MAX_ANSWER)?;
+        let (at, text) = answer.ok_or(Error::Incomplete)?;
+        let resources = xml::resources(&text)?;
+        if resources.iter().any(Resource::failed) {
+            return Err(Error::Incomplete);
+        }
+        Ok((at, resources))
     }
 
-    /// The answer, and the URL it came from after redirects, or `None` if it is over `limit` bytes.
+    /// The answer, and the URL it came from after redirects, or `None` if it is over `limit` bytes. What isn't
+    /// UTF-8 in it is replaced, as one card in another encoding would otherwise lose the rest.
     fn multistatus(
         &self,
         method: &str,
@@ -241,7 +253,7 @@ impl Dav {
         depth: &str,
         body: &str,
         limit: u64,
-    ) -> Result<Option<(Url, Vec<Resource>)>, Error> {
+    ) -> Result<Option<(Url, String)>, Error> {
         let mut url = url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let request = Request::builder()
@@ -252,8 +264,8 @@ impl Dav {
             let mut answer = self.run(request, body)?;
             match answer.status().as_u16() {
                 207 => {
-                    return match answer.body_mut().with_config().limit(limit).read_to_string() {
-                        Ok(text) => Ok(Some((url, xml::resources(&text)?))),
+                    return match answer.body_mut().with_config().limit(limit).read_to_vec() {
+                        Ok(bytes) => Ok(Some((url, lossy(bytes)))),
                         Err(ureq::Error::BodyExceedsLimit(_)) => Ok(None),
                         Err(_) => Err(Error::Incomplete),
                     };
@@ -330,6 +342,11 @@ fn typed(server: &str) -> Result<Url, Error> {
 /// A weak version isn't matched by `If-Match` at all (RFC 9110 §13.1.1), though servers that give one check it.
 fn strong(etag: &str) -> &str {
     etag.strip_prefix("W/").unwrap_or(etag)
+}
+
+/// As text. ureq replaces what isn't UTF-8 only in the `text/` types.
+fn lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 fn refusal(status: u16) -> Error {
