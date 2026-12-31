@@ -120,7 +120,7 @@ private fun Letterhead(
         if (isShort) {
             ShortRecipients(state.people) { isShort = false }
         } else {
-            AddressFields(state.people, looksUp, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
+            AddressFields(state.people, looksUp, !state.isSending, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
         }
         HorizontalDivider()
         if (looksUp) {
@@ -129,12 +129,12 @@ private fun Letterhead(
             return@Column
         }
         if (!isShort) {
-            SubjectField(subject, toSubject) { body.requestFocus() }
+            SubjectField(subject, toSubject, !state.isSending) { body.requestFocus() }
             HorizontalDivider()
         }
         DraftNotes(state.state?.notes.orEmpty())
-        LetterField(letter, body)
-        for (file in state.state?.files.orEmpty()) DraftFileRow(file) { onAction(ComposeAction.Detach(file)) }
+        LetterField(letter, body, !state.isSending)
+        for (file in state.state?.files.orEmpty()) DraftFileRow(file, !state.isSending) { onAction(ComposeAction.Detach(file)) }
         if (state.attaching > 0) AttachingRow(state.attaching)
         if (draft.signature.isNotEmpty()) {
             Text(

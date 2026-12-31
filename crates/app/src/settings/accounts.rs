@@ -19,17 +19,21 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use mail_service::account::NotKept;
+use mail_service::contacts;
 
 use super::controls::{Group, Row, Standing, labelled, reveal, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
+use crate::address_book::{reason, server_name};
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
 use crate::format;
 use crate::gravatar::Missing;
+use crate::mail::address_book::usual_server;
 use crate::mail::{AccountState, Status};
 use crate::photo::Photo;
 use crate::photo_dialog;
 use crate::reasons::said;
+use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 
 /// The account whose row is open.
@@ -43,6 +47,8 @@ pub(super) struct OpenAccount {
     /// The focus of `Change photo…`, which the dialog gives back.
     photo: FocusHandle,
     in_view: Rc<Cell<bool>>,
+    /// The field for the contacts server, once the usual one has no address book.
+    contacts_server: Option<Entity<InputState>>,
     _events: [Subscription; 2],
 }
 
@@ -192,6 +198,7 @@ impl SettingsScreen {
                         .child(self.who(open, state, &title, window, cx))
                         .child(seen_by(state, cx))
                         .child(self.on_gravatar(state, cx))
+                        .children(self.contacts_sync(open, state, window, cx))
                         .child(self.servers(state, cx))
                         .children(self.check_line(id, cx))
                         .child(reveal(
@@ -244,6 +251,7 @@ impl SettingsScreen {
             touched: false,
             photo: cx.focus_handle(),
             in_view: Rc::default(),
+            contacts_server: None,
             _events: [events, renames],
         });
         cx.notify();
@@ -468,6 +476,176 @@ impl SettingsScreen {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Whether the account's contacts sync with the address book on its server, which nothing asks before the
+    /// user does. An account signed in with OAuth has no password to ask with.
+    fn contacts_sync(
+        &self,
+        open: &OpenAccount,
+        state: &AccountState,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        if state.account.oauth.is_some() {
+            return None;
+        }
+        let id = state.account.id;
+        let mail = self.mail.read(cx);
+        let (sync, server) = (
+            mail.contacts_sync(),
+            mail.store().contacts_server(id).ok().flatten(),
+        );
+        let looking = self.contacts_checks.get(&id);
+        let running = self.syncing_contacts(id, cx);
+        let failed = match looking {
+            Some(Check::Failed(why)) => Some(why.clone()),
+            _ => sync.failed(id).filter(|_| server.is_some()).map(reason),
+        };
+        let line = match server.as_deref().and_then(server_name) {
+            Some(server) => {
+                let with = text!("address_book.synced_with", server = server);
+                let at = sync.synced_at(id).filter(|_| failed.is_none()).map(|at| {
+                    let at = format::short(at, SystemTime::now(), &TimeZone::system());
+                    text!("address_book.updated_at", at = at)
+                });
+                paragraph(&[Some(with), at].into_iter().flatten().collect::<Vec<_>>()).into()
+            }
+            None => text!("address_book.sync_offer"),
+        };
+        let label = match (running, server.is_some()) {
+            (true, true) => text!("address_book.syncing"),
+            (true, false) => text!("accounts.looking"),
+            (false, true) => text!("address_book.sync_now"),
+            (false, false) => text!("address_book.sync"),
+        };
+        let syncs = server.is_some();
+        let button = small_button(format!("sync-contacts-{}", id.0), label, cx)
+            .disabled(running)
+            .on_click(cx.listener(move |this, _, window, cx| match syncs {
+                true => this.mail.update(cx, |mail, cx| mail.sync_contacts_of(id, cx)),
+                false => this.start_contacts_sync(window, cx),
+            }));
+        let stop = syncs.then(|| {
+            small_button(
+                format!("stop-contacts-{}", id.0),
+                text!("address_book.stop_sync"),
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let stopped = this.mail.update(cx, |mail, cx| mail.stop_contacts_sync(id, cx));
+                this.report(account_id(id), stopped, cx);
+            }))
+        });
+        let space = cx.theme().spacing_tokens();
+        let row = Row::new(text!("address_book.title"))
+            .note(
+                div()
+                    .id(SharedString::from(format!("contacts-sync-{}", id.0)))
+                    .test_support()
+                    .aria_label(line.clone())
+                    .child(line),
+            )
+            .failed(failed.map(|why| {
+                error_line(why.clone(), cx)
+                    .id(SharedString::from(format!("contacts-failed-{}", id.0)))
+                    .test_support()
+                    .aria_label(why)
+                    .into_any_element()
+            }))
+            .control(h_flex().gap(space.sm).children(stop).child(button));
+        let field = open.contacts_server.as_ref().filter(|_| !syncs).map(|field| {
+            let label = text!("address_book.server");
+            let input = page_field(field, false, false, window, cx).aria_label(label.clone());
+            let input = div()
+                .id("contacts-server")
+                .test_support()
+                .w(theme::accounts::name_field_width())
+                .max_w_full()
+                .child(input);
+            labelled(label, input, cx)
+        });
+        Some(v_flex().w_full().gap(space.md).child(row).children(field))
+    }
+
+    fn syncing_contacts(&self, account: AccountId, cx: &Context<Self>) -> bool {
+        matches!(self.contacts_checks.get(&account), Some(Check::Running))
+            || self.mail.read(cx).contacts_sync().running(account)
+    }
+
+    /// Looks for the open account's address book where it usually is, or on the server typed, and syncs with
+    /// it from then on. Without one, asks for its server.
+    fn start_contacts_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.account else { return };
+        let account = open.account;
+        if self.syncing_contacts(account, cx) {
+            return;
+        }
+        let mail = self.mail.read(cx);
+        let Some(usual) = mail.account(account).map(|saved| usual_server(saved).to_owned()) else {
+            return;
+        };
+        let typed = open
+            .contacts_server
+            .as_ref()
+            .map(|field| field.read(cx).value().trim().to_owned());
+        let server = typed.filter(|typed| !typed.is_empty()).unwrap_or(usual);
+        let starting = self.mail.update(cx, |mail, cx| {
+            mail.start_contacts_sync(account, server.clone(), cx)
+        });
+        self.contacts_checks.insert(account, Check::Running);
+        cx.spawn_in(window, async move |this, cx| {
+            let started = starting.await;
+            this.update_in(cx, |this, window, cx| {
+                match started {
+                    Ok(()) => {
+                        this.contacts_checks.remove(&account);
+                    }
+                    Err(error) => {
+                        this.contacts_checks
+                            .insert(account, Check::Failed(reason(&error)));
+                        this.ask_contacts_server(account, &error, server, window, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shows the field for `account`'s contacts server, with the one that didn't do or the one it sent
+    /// Merle to.
+    fn ask_contacts_server(
+        &mut self,
+        account: AccountId,
+        error: &contacts::Error,
+        server: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open) = self.account.as_mut().filter(|open| open.account == account) else {
+            return;
+        };
+        let server = match error {
+            contacts::Error::Elsewhere(url) => url.clone(),
+            _ => server,
+        };
+        match &open.contacts_server {
+            Some(field) => field.update(cx, |field, cx| field.set_value(server, window, cx)),
+            None => {
+                let field = cx.new(|cx| InputState::new(window, cx).default_value(server));
+                cx.subscribe_in(&field, window, |this, _, event: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.start_contacts_sync(window, cx);
+                    }
+                })
+                .detach();
+                field.update(cx, |field, cx| field.focus(window, cx));
+                open.contacts_server = Some(field);
+            }
+        }
     }
 
     /// The buttons for the account's servers, and the one that removes it, apart from them.

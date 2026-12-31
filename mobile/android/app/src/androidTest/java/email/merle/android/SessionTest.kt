@@ -171,16 +171,17 @@ class SessionTest {
         val session = opened(mail)
         session.isOnScreen(true)
         session.uiState.until { it.link == Link.InStep }
-        val goesOn = server.stalls()
+        server.takesNoMail()
         val writing = mail.read { it.write(account) }
         mail.read { writing.change(DraftFields(typedPeople(emptyList(), "ada@example.org", true).people, emptyList(), emptyList(), "Thursday", RichText("Till then.", emptyList()))) }
         mail.send(writing)
+        assertEquals(Words.Own(R.string.sending), mail.nextTold())
         session.isOnScreen(false)
+        assertEquals(Words.Own(R.string.message_queued), mail.nextTold())
         delay(500)
-        assertTrue(server.imapClients > 0)
+        assertTrue("it is tried again", server.imapClients > 0)
         session.hear(SyncNews.Waiting("no network"))
         eventually { server.imapClients == 0 }
-        goesOn.countDown()
         server.close()
     }
 

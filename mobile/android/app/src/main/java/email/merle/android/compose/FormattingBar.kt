@@ -36,22 +36,23 @@ import email.merle.core.linkAddress
 
 /** Bold, italic, a list or a link for the chosen text, or for what is typed next. */
 @Composable
-fun FormattingBar(letter: Letter, tell: (Words) -> Unit, close: () -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+fun FormattingBar(letter: Letter, isEnabled: Boolean, tell: (Words) -> Unit, close: () -> Unit) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
     var asksAddress by rememberSaveable { mutableStateOf(false) }
     val looks = letter.looks
-    Toggle(R.drawable.ic_bold, R.string.bold, Look.Bold in looks) { letter.toggle(Look.Bold) }
-    Toggle(R.drawable.ic_italic, R.string.italic, Look.Italic in looks) { letter.toggle(Look.Italic) }
-    Toggle(R.drawable.ic_list, R.string.bulleted_list, letter.isInList) { letter.toggleList() }
-    Toggle(R.drawable.ic_link, R.string.link, letter.link != null) { asksAddress = true }
-    BarButton(R.drawable.ic_close, R.string.close_formatting, close)
+    Toggle(R.drawable.ic_bold, R.string.bold, Look.Bold in looks, isEnabled) { letter.toggle(Look.Bold) }
+    Toggle(R.drawable.ic_italic, R.string.italic, Look.Italic in looks, isEnabled) { letter.toggle(Look.Italic) }
+    Toggle(R.drawable.ic_list, R.string.bulleted_list, letter.isInList, isEnabled) { letter.toggleList() }
+    Toggle(R.drawable.ic_link, R.string.link, letter.link != null, isEnabled) { asksAddress = true }
+    BarButton(R.drawable.ic_close, R.string.close_formatting, onClick = close)
     if (asksAddress) LinkDialog(letter, tell) { asksAddress = false }
 }
 
 @Composable
-private fun Toggle(@DrawableRes icon: Int, @StringRes label: Int, isOn: Boolean, toggle: () -> Unit) = IconToggleButton(
+private fun Toggle(@DrawableRes icon: Int, @StringRes label: Int, isOn: Boolean, isEnabled: Boolean, toggle: () -> Unit) = IconToggleButton(
     isOn,
     { toggle() },
     IconButtonDefaults.toggleableShapes(),
+    enabled = isEnabled,
     colors = IconButtonDefaults.iconToggleButtonColors(
         checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
         checkedContentColor = MaterialTheme.colorScheme.primary,

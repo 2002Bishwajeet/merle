@@ -11,5 +11,5 @@ import androidx.compose.ui.res.stringResource
 
 /** An icon in a bar that does what its [label] says. */
 @Composable
-fun BarButton(@DrawableRes icon: Int, @StringRes label: Int, onClick: () -> Unit) =
-    IconButton(onClick, IconButtonDefaults.shapes()) { Icon(painterResource(icon), stringResource(label)) }
+fun BarButton(@DrawableRes icon: Int, @StringRes label: Int, isEnabled: Boolean = true, onClick: () -> Unit) =
+    IconButton(onClick, IconButtonDefaults.shapes(), enabled = isEnabled) { Icon(painterResource(icon), stringResource(label)) }

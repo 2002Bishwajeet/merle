@@ -89,9 +89,9 @@ class ComposeViewModelTest {
 
         model.type("nora@example.org")
         model.on(ComposeAction.Send())
-        val state = model.uiState.until { it.asks }
+        val state = model.uiState.until { it.question != null }
         assertNull(state.ending)
-        assertEquals("It has no subject. It mentions an attachment, and no file is attached.", state.state?.question)
+        assertEquals("It has no subject. It mentions an attachment, and no file is attached.", state.question)
         model.on(ComposeAction.SendAnyway)
         assertEquals(Ending.Sent, model.ending())
         assertEquals(Words.Own(R.string.sending), mail.nextTold())

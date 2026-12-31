@@ -110,6 +110,17 @@ impl MailStore {
         Ok(crate::count(self.lock().send_held_now()?))
     }
 
+    /// Whether a message is on its way, of this run of the app or an earlier one: a sync stopped now could cut it off,
+    /// and nobody would know whether it arrived. While the server can be reached (`online`), one that is due counts too.
+    pub fn is_sending(&self, online: bool) -> Result<bool, MailError> {
+        let messages = self.lock().scheduled_drafts()?;
+        Ok(messages.iter().any(|(_, departure)| match departure {
+            Departure::At(_) => false,
+            Departure::WhenOnline => online,
+            Departure::OnItsWay => true,
+        }))
+    }
+
     /// How many seconds a message can be taken back once it is sent.
     pub fn undo_seconds(&self) -> Result<u32, MailError> {
         Ok(self.lock().undo_send_seconds()?)

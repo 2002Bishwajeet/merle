@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -24,14 +25,14 @@ import email.merle.core.Person
 
 /** Someone the message goes to, with a way to take them out. */
 @Composable
-fun PersonChip(person: Person, remove: () -> Unit) = Surface(Modifier.padding(vertical = 4.dp), CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh) {
+fun PersonChip(person: Person, isEditable: Boolean, remove: () -> Unit) = Surface(Modifier.padding(vertical = 4.dp), CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh) {
     // The largest text needs the room for the name.
     val isLarge = isLargeText
     Row(Modifier.padding(start = if (isLarge) 14.dp else 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         if (!isLarge) Avatar(person, 24.dp)
         Text(person.name, Modifier.weight(1f, fill = false).padding(vertical = 4.dp), style = MaterialTheme.typography.bodyMedium, maxLines = if (isLarge) 3 else 1, overflow = TextOverflow.Ellipsis)
-        IconButton(remove, Modifier.size(36.dp)) {
-            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.remove, person.name), Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        IconButton(remove, Modifier.size(36.dp), isEditable, IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.remove, person.name), Modifier.size(16.dp))
         }
     }
 }

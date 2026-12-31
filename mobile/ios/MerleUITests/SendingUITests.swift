@@ -40,7 +40,7 @@ final class SendingUITests: XCTestCase {
         let notice = app.staticTexts["It won't be sent until you send or schedule it again."]
         XCTAssertFalse(notice.exists)
         app.buttons["Send later"].tap()
-        XCTAssert(app.staticTexts["Merle has to be open on this iPhone to send it."].waitForExistence(timeout: 5))
+        XCTAssert(app.staticTexts["Merle has to be open on this iPhone to send it. If it isn't, it goes out when Merle is next opened."].waitForExistence(timeout: 5))
         app.choose("Next week")
 
         app.openMailbox("Scheduled")
@@ -89,6 +89,21 @@ final class SendingUITests: XCTestCase {
         app.buttons["Send now"].tap()
         XCTAssert(app.staticTexts["Sent"].waitForExistence(timeout: 20))
         XCTAssert(message.waitForNonExistence(timeout: 5))
+    }
+
+    /// The made-up account has no password on this phone, which the notice above the list says as well.
+    func testWhatWaitsWithoutAPasswordSaysThatItDoes() {
+        let app = XCUIApplication.merle(samples: 50)
+        app.schedule("Lisbon in March", for: "Next week")
+        app.openMailbox("Scheduled")
+        let message = app.row(from: "Lisbon in March")
+        XCTAssert(message.waitForExistence(timeout: 5))
+        message.press(forDuration: 1)
+        app.buttons["Send now"].tap()
+        XCTAssert(app.text(containing: "When online").waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Goes out once the server is reachable"].exists)
+        let reason = NSPredicate(format: "label == %@", "This phone no longer has the password of bea@example.org.")
+        XCTAssertGreaterThanOrEqual(app.staticTexts.matching(reason).count, 2)
     }
 
     func testAScheduledMessageIsDeleted() {

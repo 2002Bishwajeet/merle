@@ -230,7 +230,7 @@ class ComposeViewModel(
             is ComposeAction.Decide -> decide(action.key, action.decision)
             is ComposeAction.Send -> send(asItIs = false, action.at)
             ComposeAction.SendAnyway -> send(asItIs = true, time)
-            ComposeAction.DontSend -> _uiState.update { it.copy(asks = false) }
+            ComposeAction.DontSend -> _uiState.update { it.copy(question = null) }
             ComposeAction.Close -> close()
             ComposeAction.Discard -> attempt { end { mail.change { writing.discard() }; Ending.Gone } }
             is ComposeAction.Tell -> mail.tell(action.problem)
@@ -322,10 +322,12 @@ class ComposeViewModel(
     private fun send(asItIs: Boolean, at: Instant?) {
         if (sending?.isActive == true) return
         time = at
+        // As the user saw it, whatever comes of the files and the people taken in below.
+        val isEncrypted = _uiState.value.state?.encrypted == true
         isSending(true)
         sending = attempt {
             try {
-                mail.handOver { handOver(asItIs, at) }
+                mail.handOver { handOver(asItIs, at, isEncrypted) }
             } finally {
                 isSending(_uiState.value.ending != null)
             }
@@ -337,16 +339,17 @@ class ComposeViewModel(
         _uiState.update { it.copy(isSending = isSending) }
     }
 
-    private suspend fun handOver(asItIs: Boolean, at: Instant?) {
-        _uiState.update { it.copy(asks = false) }
+    private suspend fun handOver(asItIs: Boolean, at: Instant?, isEncrypted: Boolean) {
+        _uiState.update { it.copy(question = null) }
         Recipients.entries.filter { typed.getValue(it).text.isNotEmpty() }.forEach(::leave)
         if (!attached() || !keep()) return
         val (draft, state) = _uiState.value.run { draft to state }
+        if (draft == null) return
         val problem = state?.problem
+        val question = mail.read { writing.question(isEncrypted, asItIs) }
         when {
-            draft == null -> return
             problem != null -> problem(Words.Said(problem))
-            !asItIs && state?.question != null -> _uiState.update { it.copy(asks = true) }
+            question != null -> _uiState.update { it.copy(question = question) }
             else -> end {
                 val leaves = mail.send(writing, at)
                 if (at == null) Ending.Sent else Ending.Scheduled(draft.id, leaves)

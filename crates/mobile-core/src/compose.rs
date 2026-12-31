@@ -83,8 +83,6 @@ pub struct DraftState {
     pub notes: Vec<DraftNote>,
     /// Why it can't be sent as it stands: to show once Send is tapped.
     pub problem: Option<String>,
-    /// What to ask before it is sent.
-    pub question: Option<String>,
     pub files: Vec<DraftFile>,
     /// Nothing the user wrote or attached is in it, so it can be thrown away unasked.
     pub blank: bool,
@@ -630,6 +628,12 @@ impl Writing {
         Ok(written.state())
     }
 
+    /// What to ask before the message is sent, on a screen that says whether it goes `encrypted`: a recipient taken
+    /// in since may have turned that off. That is asked also once the user said to send it `as_it_is`.
+    pub fn question(&self, encrypted: bool, as_it_is: bool) -> Option<String> {
+        self.lock().question(encrypted, as_it_is)
+    }
+
     /// Hands the message over to be sent, by the running sync once it is woken: `at` a time, or without one when
     /// [`MailStore::undo_seconds`] are over. Refused with [`MailError::CannotSend`] as long as something stops it,
     /// and when `at` has passed. Gives when it goes.
@@ -815,6 +819,28 @@ impl Written {
             .or_else(|| notes.into_iter().find_map(stops))
     }
 
+    fn question(&self, encrypted: bool, as_it_is: bool) -> Option<String> {
+        let exposed = encrypted && !self.draft.encrypt && !self.chosen;
+        if as_it_is && !exposed {
+            return None;
+        }
+        let exposed = exposed.then(|| {
+            let why = match self.keys.missing.is_empty() && !self.draft.bcc.is_empty() {
+                true => "Bcc recipients can't read encrypted mail.".to_owned(),
+                false => self.encryption(&[]),
+            };
+            format!("It won't be encrypted. {why}")
+        });
+        let question = |check| match check {
+            Check::NoSubject => "It has no subject.",
+            Check::ForgottenAttachment => "It mentions an attachment, and no file is attached.",
+        };
+        let checks = compose::before_sending(&self.draft).unwrap_or_default();
+        let checks = checks.into_iter().map(|check| question(check).to_owned());
+        let questions: Vec<_> = exposed.into_iter().chain(checks).collect();
+        (!questions.is_empty()).then(|| questions.join(" "))
+    }
+
     fn state(&self) -> DraftState {
         let notes = compose::key_notes(&self.typed_out(), &self.keys).lines;
         let mut notes: Vec<DraftNote> = notes
@@ -833,19 +859,12 @@ impl Written {
                 stops: false,
             });
         }
-        let question = |check| match check {
-            Check::NoSubject => "It has no subject.",
-            Check::ForgottenAttachment => "It mentions an attachment, and no file is attached.",
-        };
-        let checks = compose::before_sending(&self.draft).unwrap_or_default();
-        let questions: Vec<_> = checks.into_iter().map(question).collect();
         DraftState {
             encrypted: self.draft.encrypt,
             can_encrypt: compose::encrypt_offered(&self.keys),
             encryption: self.encryption(&notes),
             notes,
             problem: self.stopped_by(),
-            question: (!questions.is_empty()).then(|| questions.join(" ")),
             files: self.draft.attachments.iter().filter_map(file).collect(),
             blank: self.is_empty(),
             saved: self.saved,

@@ -30,6 +30,8 @@ rusqlite = { version = "0.43", default-features = false, features = ["blob", "bu
 sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
+# Finds a contact's name typed without its accents.
+unicode-normalization = "0.1"
 zeroize = "1"
 
 # `keyring` doesn't compile for iPhones without this feature. It has no keyring there: the app hands in its key.

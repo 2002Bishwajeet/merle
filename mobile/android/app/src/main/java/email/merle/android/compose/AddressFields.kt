@@ -45,6 +45,7 @@ import email.merle.core.Person
 fun AddressFields(
     people: Map<Recipients, List<Person>>,
     looksUp: Boolean,
+    isEditable: Boolean,
     typed: Map<Recipients, TextFieldState>,
     focus: Map<Recipients, FocusRequester>,
     focused: Recipients?,
@@ -56,7 +57,7 @@ fun AddressFields(
     var showsCopies by rememberSaveable { mutableStateOf(hasCopies) }
     var asksForCopies by rememberSaveable { mutableStateOf(false) }
     val field = @Composable { recipients: Recipients, modifier: Modifier ->
-        AddressField(recipients, people[recipients].orEmpty(), typed.getValue(recipients), modifier.focusRequester(focus.getValue(recipients)), {
+        AddressField(recipients, people[recipients].orEmpty(), typed.getValue(recipients), isEditable, modifier.focusRequester(focus.getValue(recipients)), {
             if (it) onFocus(recipients) else if (focused == recipients) {
                 onAction(ComposeAction.Leave(recipients))
                 onFocus(null)
@@ -99,6 +100,7 @@ private fun AddressField(
     field: Recipients,
     people: List<Person>,
     typed: TextFieldState,
+    isEditable: Boolean,
     modifier: Modifier,
     onFocus: (Boolean) -> Unit,
     goOn: () -> Unit,
@@ -107,13 +109,14 @@ private fun AddressField(
     val name = stringResource(field.label)
     Named(name) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            for (person in people) PersonChip(person) { onAction(ComposeAction.Remove(person, field)) }
+            for (person in people) PersonChip(person, isEditable) { onAction(ComposeAction.Remove(person, field)) }
             BasicTextField(
                 typed,
                 modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).onFocusChanged { onFocus(it.isFocused) }.semantics {
                     hintText = name
                     contentType = ContentType.EmailAddress
                 },
+                readOnly = !isEditable,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(MaterialTheme.colorScheme.onSurface),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Email, ImeAction.Next),
                 onKeyboardAction = { if (typed.text.isEmpty()) goOn() else onAction(ComposeAction.Enter(field)) },

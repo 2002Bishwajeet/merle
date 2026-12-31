@@ -577,6 +577,25 @@ const KEPT_NEWSLETTER: &str = "From - Fri Mar 22 08:00:00 2024\nX-Mozilla-Status
     <h1>Lights of the north coast</h1><p>Twelve lighthouses you can visit this summer.</p>\
     <img src=\"https://lighthouse.example/coast.jpg\" width=\"480\" height=\"240\" alt=\"The coast\">\n\n";
 
+/// Contacts another app exported, of whom `other-keys` of the driver gives the first four a key.
+pub const CONTACTS: &str = "BEGIN:VCARD\nVERSION:3.0\nUID:ines\nN:Laurent;Inès;;;\nFN:Inès Laurent\n\
+    ORG:Atelier Laurent\nEMAIL;TYPE=work:ines@example.org\nEMAIL;TYPE=home:ines.laurent@post.example\n\
+    TEL;TYPE=cell:+33 6 12 34 56 78\nNOTE:Prints the etchings. Call before noon\\, never on Mondays.\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:3.0\nUID:hugo\nN:Brandt;Hugo;;;\nFN:Hugo Brandt\nORG:Brandt & Söhne\n\
+    EMAIL:hugo@example.org\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:3.0\nUID:marek\nN:Novák;Marek;;;\nFN:Marek Novák\nEMAIL:marek@example.org\n\
+    TEL:+420 601 234 567\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:4.0\nUID:theo\nN:Marchand;Théo;;;\nFN:Théo Marchand\nEMAIL:theo@example.org\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:4.0\nUID:amara\nN:Okafor;Amara;;;\nFN:Amara Okafor\nORG:Harbour Authority\n\
+    EMAIL:amara.okafor@harbour.example\nTEL:+234 803 123 4567\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:4.0\nUID:harbour\nFN:Harbour Office\nORG:Harbour Authority\n\
+    TEL:+351 21 392 2000\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:3.0\nUID:jun\nN:Tanaka;Jun;;;\nFN:Jun Tanaka\nEMAIL:jun@tanaka.example\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:3.0\nUID:priya\nN:Raman;Priya;;;\nFN:Priya Raman\nEMAIL:priya@raman.example\n\
+    TEL:+91 98765 43210\nEND:VCARD\n\
+    BEGIN:VCARD\nVERSION:3.0\nUID:sofia\nN:Marques;Sofia;;;\nFN:Sofia Marques\n\
+    EMAIL:sofia.marques@lisboa.example\nEND:VCARD\n";
+
 /// Writes the mail of another app to `directory`, as Thunderbird keeps it. One message of its Inbox is
 /// damaged.
 pub fn write_thunderbird(directory: &Path) -> io::Result<()> {

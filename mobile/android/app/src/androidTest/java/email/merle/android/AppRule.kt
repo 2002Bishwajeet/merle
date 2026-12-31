@@ -1,11 +1,14 @@
 package email.merle.android
 
+import android.content.res.Configuration
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
@@ -27,6 +30,11 @@ fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = waitUntilAtLeastOneExis
 @Composable
 fun LargestText(content: @Composable () -> Unit) =
     CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { MerleTheme(content = content) }
+
+/** What a sheet or a dialog shows goes by the activity's size of text, which the activities of later tests share. */
+fun AndroidComposeTestRule<*, ComponentActivity>.textSize(scale: Float) = runOnUiThread {
+    activity.resources.run { @Suppress("DEPRECATION") updateConfiguration(Configuration(configuration).apply { fontScale = scale }, displayMetrics) }
+}
 
 /** That all of [text] is drawn, and none of it beside the screen or its dialog. */
 fun ComposeTestRule.assertIsNotCutOff(text: String) {

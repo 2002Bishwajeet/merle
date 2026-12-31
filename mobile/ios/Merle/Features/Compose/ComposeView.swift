@@ -32,6 +32,7 @@ struct ComposeView: View {
         NavigationStack {
             ScrollView {
                 sheet
+                    .disabled(composer.isSending)
                     .padding(EdgeInsets(top: 4, leading: 16, bottom: 16, trailing: 16))
                     .frame(maxWidth: .infinity, minHeight: height, alignment: .topLeading)
                     .background {
@@ -54,7 +55,7 @@ struct ComposeView: View {
         .confirmationDialog("Send it like this?", isPresented: asks, titleVisibility: .visible) {
             Button("Send anyway") { send(at: composer.time, asItIs: true) }
         } message: {
-            Text(composer.state.question ?? "")
+            Text(composer.question ?? "")
         }
         .sheet(isPresented: $showsKeys) { EncryptionView(composer: composer).telling(composer) }
         // Only then can what stops it be told.
@@ -69,7 +70,7 @@ struct ComposeView: View {
     private var isCovered: Bool { showsKeys || picksTime }
 
     /// Asked once no sheet covers it.
-    private var asks: Binding<Bool> { Binding { composer.asks && !isCovered } set: { composer.asks = $0 } }
+    private var asks: Binding<Bool> { Binding { composer.question != nil && !isCovered } set: { if !$0 { composer.question = nil } } }
 
     private func sendPicked() {
         guard let time = picked else { return }
@@ -78,7 +79,8 @@ struct ComposeView: View {
     }
 
     private func send(at time: Date? = nil, asItIs: Bool = false) {
-        Task { await session.send(composer, at: time, asItIs: asItIs) }
+        // At once: what the screen says of the message now is what counts.
+        Task.immediate { await session.send(composer, at: time, asItIs: asItIs) }
     }
 
     private var sheet: some View {
