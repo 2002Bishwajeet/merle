@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -34,7 +35,7 @@ import email.merle.android.design.Mark
 
 /** Search, which stays above the list, and whose mail this is, which opens the accounts. */
 @Composable
-fun MailListTopBar(state: MailListUiState, chooseAccount: () -> Unit, search: () -> Unit) = ListBar(start = 16.dp) {
+fun MailListTopBar(state: MailListUiState, photo: ImageBitmap?, chooseAccount: () -> Unit, search: () -> Unit) = ListBar(start = 16.dp) {
     Surface(search, Modifier.weight(1f).semantics { role = Role.Button }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 20.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             Mark(R.drawable.ic_search, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -48,7 +49,7 @@ fun MailListTopBar(state: MailListUiState, chooseAccount: () -> Unit, search: ()
         contentDescription = label
         stateDescription = whose
     }) {
-        if (state.showsAll && state.accounts.size > 1) Mark(R.drawable.ic_users, MaterialTheme.colorScheme.onSurface, size = 24.dp) else Avatar(account.person)
+        if (state.showsAll && state.accounts.size > 1) Mark(R.drawable.ic_users, MaterialTheme.colorScheme.onSurface, size = 24.dp) else Avatar(account.person, photo = photo)
     }
 }
 

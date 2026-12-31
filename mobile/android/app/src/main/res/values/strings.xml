@@ -396,4 +396,104 @@
     <string name="key_not_checked">Not checked</string>
     <string name="key_not_used">Not used</string>
     <string name="checked_on">Checked on %1$s.</string>
+
+    <!-- Settings -->
+    <string name="settings">Settings</string>
+    <string name="appearance">Appearance</string>
+    <string name="notifications">Notifications</string>
+    <string name="undo_send">Undo send</string>
+    <string name="undo_send_line">How long Merle waits before a message leaves.</string>
+    <string name="seconds">%1$s s</string>
+    <string name="hide_mail">Hide mail in the app switcher</string>
+    <string name="hide_mail_line">Merle shows a plain cover there instead.</string>
+    <string name="hide_mail_secure_line">Merle shows a plain cover there instead, and screenshots are blocked.</string>
+    <string name="about">About</string>
+    <string name="swipe_right">Swipe right</string>
+    <string name="swipe_left">Swipe left</string>
+    <string name="read_or_unread">Read or unread</string>
+    <string name="open_system_settings">Open system settings</string>
+
+    <!-- An account -->
+    <string name="add_photo">Add a photo…</string>
+    <string name="change_photo">Change photo…</string>
+    <string name="remove_photo">Remove photo</string>
+    <string name="unreadable_photo">Merle can\'t open this picture. Pick another one.</string>
+    <string name="name_others_see">Name others see</string>
+    <string name="test_connection">Test the connection</string>
+    <string name="connection_works">Works</string>
+    <string name="remove_account_more">Remove account…</string>
+    <string name="remove_account_title">Remove “%1$s”?</string>
+    <string name="remove_account">Remove account</string>
+    <string name="removal_line">Its mail is deleted from this phone and its password from Android\'s keystore. The mail on the server stays.</string>
+    <plurals name="removal_drafts">
+        <item quantity="one">A draft that is only on this phone is deleted too.</item>
+        <item quantity="other">%1$s drafts that are only on this phone are deleted too.</item>
+    </plurals>
+    <plurals name="removal_to_send">
+        <item quantity="one">A message that waits to be sent won\'t be sent.</item>
+        <item quantity="other">%1$s messages that wait to be sent won\'t be sent.</item>
+    </plurals>
+    <string name="account_removed">The account was removed.</string>
+    <string name="unchanged">Unchanged</string>
+    <string name="save">Save</string>
+    <string name="try_again">Try again</string>
+    <string name="servers_saved">Servers and password saved</string>
+
+    <!-- Appearance -->
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_dusk">Dusk</string>
+    <string name="colour">Colour</string>
+    <string name="blue">Blue</string>
+    <string name="green">Green</string>
+    <string name="orange">Orange</string>
+    <string name="rows">Rows</string>
+    <string name="comfortable">Comfortable</string>
+    <string name="comfortable_line">Two lines and a photo</string>
+    <string name="compact">Compact</string>
+    <string name="compact_line">More messages at once</string>
+    <string name="text_size">Text size</string>
+    <string name="text_size_line">Merle follows this phone\'s text size.</string>
+
+    <!-- Notifications -->
+    <string name="new_mail">New mail</string>
+    <string name="new_mail_line">Shows a notification when mail arrives in an Inbox.</string>
+    <string name="notifications_refused">This phone doesn\'t let Merle show notifications. Allow them in Settings, then turn them on here.</string>
+    <string name="notice_sample_sender" translatable="false">Marek Dvořák</string>
+    <string name="notice_sample_subject">Minutes from Thursday</string>
+    <string name="notice_now">now</string>
+    <string name="notice_says">A notification says: %1$s</string>
+    <string name="what_it_shows">What it shows</string>
+    <string name="shows_subject">Sender and subject</string>
+    <string name="shows_subject_line">An encrypted message shows only its sender.</string>
+    <string name="shows_sender">Sender only</string>
+    <string name="shows_nothing">Only that mail came</string>
+    <string name="which_mail">Which mail</string>
+    <string name="all_new_mail">All new mail</string>
+    <string name="primary_only">Primary only</string>
+    <string name="quiet_hours">Quiet hours</string>
+    <string name="quiet_from_to">%1$s to %2$s</string>
+    <string name="quiet_line">Mail keeps arriving. At %1$s one notification says how much.</string>
+    <string name="quiet_from">From</string>
+    <string name="quiet_to">To</string>
+    <string name="quiet_weekends">All day on Saturday and Sunday</string>
+    <string name="set_time">Set</string>
+    <string name="notice_sent">Message sent</string>
+    <string name="notice_waiting">Message waiting</string>
+    <string name="notice_waiting_line">Merle sends it once the server can be reached.</string>
+    <string name="notice_not_sent">Message not sent</string>
+    <string name="notice_not_sent_line">It\'s back in Drafts.</string>
+
+    <!-- About -->
+    <string name="about_title">Open code. Sealed letters.</string>
+    <string name="about_line">Merle is French for blackbird. It is free software under AGPL-3.0-or-later.</string>
+    <string name="version">Version</string>
+    <string name="source_code">Source code</string>
+    <string name="licences">Licences</string>
+    <string name="licences_line">The libraries in this app, by name.</string>
+    <string name="copy_details">Copy details for a report</string>
+    <string name="copy_details_line">Never an address, a server or a path.</string>
+    <string name="copied">Copied</string>
+    <string name="about_print">Print: Charles Meryon, &lt;i>Le Pont-au-Change&lt;/i>, 1854.</string>
 </resources>

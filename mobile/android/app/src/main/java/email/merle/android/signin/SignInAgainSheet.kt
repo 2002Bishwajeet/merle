@@ -18,6 +18,6 @@ fun SignInAgainSheet(state: SignInAgain, email: String, isRefused: Boolean, pass
     val inset = Modifier.padding(horizontal = 8.dp)
     Text(email, inset, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     // A sheet is as dark as a field elsewhere.
-    AppPasswordField(password, state.failure, inset.padding(top = 16.dp), MaterialTheme.colorScheme.surfaceContainerHighest, signIn)
+    AppPasswordField(password, state.failure, inset.padding(top = 16.dp), MaterialTheme.colorScheme.surfaceContainerHighest, submit = signIn)
     SignInButton(state.isBusy, signIn, inset.padding(top = 16.dp))
 }
