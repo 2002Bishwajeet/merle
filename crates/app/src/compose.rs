@@ -759,7 +759,7 @@ impl Compose {
             id: self.draft.id,
             account: self.draft.account,
             name: self.name(cx),
-            blank: self.is_blank(),
+            blank: self.is_blank().then(|| self.draft.to.clone()),
             protection_chosen: self.protection_chosen,
         }
     }
@@ -855,9 +855,9 @@ impl Compose {
         self.unkept
     }
 
-    /// A new message of `account` nobody has written in.
+    /// A new message of `account` to nobody yet, which nobody has written in.
     pub fn is_untouched_new(&self, account: AccountId) -> bool {
-        self.draft.account == account && self.floats() && self.is_blank()
+        self.draft.account == account && self.floats() && self.is_blank() && self.draft.to.is_empty()
     }
 
     /// Shows the quoted message under the text, or leaves it to the original in view above.
