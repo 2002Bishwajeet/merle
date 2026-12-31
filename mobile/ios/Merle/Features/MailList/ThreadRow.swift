@@ -89,7 +89,7 @@ struct ThreadRow: View {
     }
 
     private var name: some View { Text(thread?.person.name ?? "Someone").fontWeight(weight) }
-    private var subject: Text { Text(thread?.subject ?? String(localized: "No subject")).fontWeight(weight) }
+    private var subject: Text { Text(thread?.subject ?? .noSubject).fontWeight(weight) }
     private var preview: String {
         if let note { return note }
         guard let thread else { return "The start of the message" }
@@ -113,7 +113,7 @@ struct ThreadRow: View {
         return [
             unread ? String(localized: "Unread") : nil,
             thread.person.name,
-            thread.subject ?? String(localized: "No subject"),
+            thread.subject ?? .noSubject,
             preview,
             when,
             thread.messages > 1 ? String(localized: "\(thread.messages) messages") : nil,

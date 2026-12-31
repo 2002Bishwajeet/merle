@@ -39,7 +39,9 @@ struct AboutView: View {
                 .padding(EdgeInsets(top: 20, leading: 20, bottom: 16, trailing: 20))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(.rect(cornerRadius: 16))
             .onCard()
+            .padding(.bottom, 8)
         }
         .cardPage(String(localized: "About"))
     }

@@ -11,7 +11,7 @@ struct MessageView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SenderView(message: message).padding(.top, 12)
+            sender.padding(.top, 12)
             if message.canUnjunk { JunkNotice(notJunk: notJunk).padding(.top, 12) }
             if let protection = message.protection { TrustView(protection: protection) { shown = $0 } }
             if let invitation = message.invitation {
@@ -23,6 +23,16 @@ struct MessageView: View {
         }
         .padding(.bottom, 20)
         .sheet(item: $shown) { ProtectionView(message: message, reader: reader, page: $0) }
+    }
+
+    @ViewBuilder private var sender: some View {
+        if reader.canFold(message.id) {
+            Button { reader.fold(message.id) } label: { SenderView(message: message).contentShape(.rect) }
+                .buttonStyle(.plain)
+                .accessibilityHint("Folds this message")
+        } else {
+            SenderView(message: message)
+        }
     }
 
     @ViewBuilder private var content: some View {

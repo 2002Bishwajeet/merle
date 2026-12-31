@@ -23,7 +23,7 @@ struct ReaderView: View {
                     FailureLine(words: failure).padding(.bottom, 12)
                 }
                 if let conversation = reader.conversation {
-                    Text(conversation.subject ?? String(localized: "No subject"))
+                    Text(conversation.subject ?? .noSubject)
                         .font(.title2.weight(.semibold))
                         .textSelection(.enabled)
                         .accessibilityAddTraits(.isHeader)
@@ -36,9 +36,7 @@ struct ReaderView: View {
             }
             .padding(EdgeInsets(top: 20, leading: 16, bottom: 12, trailing: 16))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.sheet, in: .rect(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
-            .padding(.horizontal, 8)
+            .onCard()
             .opacity(reader.conversation == nil && reader.failure == nil ? 0 : 1)
         }
         .scrollPosition($position, anchor: .top)
@@ -68,6 +66,7 @@ struct ReaderView: View {
         } message: { _ in Text("This message was encrypted. The paper won't be: anyone who finds it can read it.") }
         .quickLookPreview($files.opened)
         .sheet(item: $files.shared) { copy in ShareSheet(file: copy.url) { files.shared = nil }.presentationDetents([.medium, .large]) }
+        .onAppear { reader.isShown = true }
         .onDisappear {
             reader.isShown = false
             files.stop()
@@ -79,7 +78,7 @@ struct ReaderView: View {
     }
 
     private var unsubscribing: LocalizedStringKey { "Unsubscribe from \(reader.here?.sender.name ?? "")?" }
-    private var printing: LocalizedStringKey { "Print “\(reader.newest?.subject ?? String(localized: "No subject"))”?" }
+    private var printing: LocalizedStringKey { "Print “\(reader.newest?.subject ?? .noSubject)”?" }
 
     private func performChosen() {
         if let chosen { perform(chosen) }

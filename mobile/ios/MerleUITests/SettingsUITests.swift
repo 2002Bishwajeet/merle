@@ -31,6 +31,34 @@ final class SettingsUITests: XCTestCase {
         XCTAssert(app.buttons["Dusk"].isSelected && app.buttons["Orange"].isSelected && !app.buttons["Blue"].isSelected)
     }
 
+    func testMailIsHiddenInTheAppSwitcherOnceThatIsChosen() {
+        let app = XCUIApplication.merle(samples: 50)
+        let cover = app.images["Merle"]
+        app.openMailbox("Archive")
+        app.showSwitcher()
+        XCTAssertFalse(cover.exists)
+        app.activate()
+
+        app.openSettings()
+        let hides = app.switches.matching(NSPredicate(format: "label CONTAINS 'Hide mail in the app switcher'")).firstMatch
+        for _ in 0..<4 where !hides.isHittable { app.scroll() }
+        XCTAssertEqual(hides.value as? String, "0")
+        hides.switches.firstMatch.tap()
+        XCTAssertEqual(hides.value as? String, "1")
+
+        app.terminate()
+        app.launch()
+        XCTAssert(app.buttons["Mailboxes"].waitForExistence(timeout: 15))
+        XCTAssertFalse(cover.exists)
+        app.buttons["Mailboxes"].tap()
+        XCTAssert(app.row(from: "Inbox tabs…").waitForExistence(timeout: 5))
+        app.showSwitcher()
+        XCTAssert(cover.waitForExistence(timeout: 5), "the mailboxes can be seen")
+        app.activate()
+        XCTAssert(cover.waitForNonExistence(timeout: 5))
+        XCTAssert(app.row(from: "Inbox tabs…").wait(for: \.isHittable, toEqual: true, timeout: 5))
+    }
+
     func testTheReaderFollowsTheLook() {
         let app = XCUIApplication.merle(samples: 50)
         app.openSettings("Appearance")

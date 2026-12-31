@@ -9,9 +9,7 @@ struct FoldedMessage: View {
         HStack(spacing: 12) {
             if !textSize.isAccessibilitySize { Avatar(message.sender) }
             VStack(alignment: .leading, spacing: 0) {
-                let line = textSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-                line {
+                AdaptiveStack(alignment: .firstTextBaseline, spacing: 8, largeSpacing: nil) {
                     Text(message.sender.name)
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)

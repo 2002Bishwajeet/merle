@@ -26,11 +26,7 @@ struct RecentSearches: View {
 
     private var heading: some View {
         AdaptiveStack(alignment: .center) {
-            Text("Recent")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(Color.mute)
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+            Text("Recent").sectionHeading().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             Button { Task { await search.forgetAll() } } label: {
                 Text("Clear all").font(.footnote.weight(.semibold)).foregroundStyle(Color.cta).frame(minHeight: 44).contentShape(.rect)
             }

@@ -61,6 +61,8 @@ final class Session {
     private var sending = 0
     /// The time the system gives the sync to send them after the app left the screen.
     private var finishing = UIBackgroundTaskIdentifier.invalid
+    /// That time and any before it that the system still counts: it ends an app that keeps one when it is over.
+    private var held: Set<UIBackgroundTaskIdentifier> = []
     private var syncing: [UInt64: Task<Void, Never>] = [:]
     private var reading: Task<Void, Never>?
     private var undoing: Task<Void, Never>?
@@ -80,6 +82,8 @@ final class Session {
     @ObservationIgnored var notices: any NoticeCenter = SystemNotices()
     /// Has the system start a check at the earliest at a time, or never.
     @ObservationIgnored var schedule: (Date?) -> Void = BackgroundCheck.schedule
+    /// Asked for once it is needed: the session is made before there is an application.
+    @ObservationIgnored lazy var background: any BackgroundTime = UIApplication.shared
     @ObservationIgnored var theme = Theme.shared
 
     init(
@@ -95,7 +99,6 @@ final class Session {
 
     /// Opens the mail once, whoever asks first. A phone that wasn't unlocked yet since it started is tried again.
     func load() async {
-        if case .failed = phase { opening = nil }
         let opening = opening ?? Task { await openMail() }
         self.opening = opening
         await opening.value
@@ -108,6 +111,7 @@ final class Session {
             theme.show(try await mail.settings { try $0.looks() })
             if try await begin(mail) { openInbox() } else { welcome(mail) }
         } catch {
+            opening = nil
             phase = .failed(error.words)
         }
     }
@@ -140,7 +144,10 @@ final class Session {
     func isOnScreen(_ isOnScreen: Bool) {
         guard isOnScreen != self.isOnScreen else { return }
         self.isOnScreen = isOnScreen
-        if isOnScreen { list?.wakeSnoozed() }
+        if isOnScreen {
+            if case .failed = phase { Task { await load() } }
+            list?.wakeSnoozed()
+        }
         tellWhetherInFront()
         if isOnScreen, isFinishing {
             finish()
@@ -150,8 +157,11 @@ final class Session {
         if !isOnScreen, list != nil {
             sendUndoable()
             // The syncs stop in this time: one that the system suspends keeps a check from telling of new mail.
-            finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
-            if isFinishing { return finishOnceSent() }
+            finishing = background.beginBackgroundTask { [weak self] in self?.expire() }
+            if isFinishing {
+                held.insert(finishing)
+                return finishOnceSent()
+            }
         }
         restart()
     }
@@ -325,8 +335,19 @@ final class Session {
             await undoing?.value
             for sync in stopping { await sync.value }
             if !isOnScreen { await planCheck() }
-            UIApplication.shared.endBackgroundTask(time)
+            end(time)
         }
+    }
+
+    /// The system suspends the app now. What still stops goes on when the app does, and a check waits for it then.
+    private func expire() {
+        finish()
+        schedule(soon)
+        held.forEach(end)
+    }
+
+    private func end(_ time: UIBackgroundTaskIdentifier) {
+        if held.remove(time) != nil { background.endBackgroundTask(time) }
     }
 
     /// How the sync of `account` goes.

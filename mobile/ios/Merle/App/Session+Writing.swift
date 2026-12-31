@@ -16,7 +16,7 @@ extension Session {
             if composer.draft.id == id { return }
             guard isUndone || opened.isTakenBack else { return }
             forget(id)
-            let subject = opened.subject.isEmpty ? String(localized: "No subject") : opened.subject
+            let subject = opened.subject.isEmpty ? .noSubject : opened.subject
             composer.problem = String(localized: "“\(subject)” won't be sent. It's in Drafts.")
             await opened.close()
             await list.mail.wake()

@@ -4,6 +4,7 @@ import SwiftUI
 struct GettingMailView: View {
     let link: Session.Link
     let openInbox: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         SignInCard(
@@ -29,7 +30,7 @@ struct GettingMailView: View {
             }
             MainButton("Open inbox", action: openInbox).padding(.top, 24)
         }
-        .animation(.snappy, value: link)
+        .animation(reduceMotion ? nil : .snappy, value: link)
         .navigationBarBackButtonHidden()
     }
 }

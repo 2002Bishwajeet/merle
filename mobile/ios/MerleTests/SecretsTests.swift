@@ -14,6 +14,19 @@ struct SecretsTests {
         #expect(try StoreKey.load(from: item) == key)
     }
 
+    /// With a new key the mail that is there could never be opened again.
+    @Test func aKeyThatCannotBeReadIsNeverReplaced() throws {
+        let item = KeychainItem(service: service, account: "default")
+        defer { try? item.remove() }
+        // It is there, but its secret doesn't come.
+        let kept: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "default", kSecUseDataProtectionKeychain: true,
+        ]
+        #expect(SecItemAdd(kept as CFDictionary, nil) == errSecSuccess)
+        #expect(throws: KeychainItem.Failure.self) { try StoreKey.load(from: item) }
+        #expect(throws: KeychainItem.Failure.self) { try item.read() }
+    }
+
     @Test func aPasswordIsKeptReplacedAndRemovedByAccount() throws {
         let passwords = Passwords(service: service)
         defer { try? passwords.removeAll() }

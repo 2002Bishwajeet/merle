@@ -9,8 +9,8 @@ import Testing
 struct NoticeTests {
     private func turnOn(_ mail: Mail) async throws { try await mail.settings { try $0.setNoticesOn(on: true) } }
 
-    /// An account of the fake server in step, whose inbox has a second email from now on that no sync heard of.
-    private func withNewMail(_ notices: FakeNotices) async throws -> (Session, UInt64) {
+    /// An account of the fake server in step, with the app in front.
+    private func inFront(_ notices: FakeNotices) async throws -> (Session, UInt64) {
         let mail = try Mail.forTests()
         let account = try await mail.signIn(toFake: "later")
         try await turnOn(mail)
@@ -20,9 +20,14 @@ struct NoticeTests {
         await session.load()
         session.isOnScreen(true)
         try await until { session.link(of: account) == .inStep }
+        return (session, account)
+    }
+
+    /// The inbox has a second email from now on. A sync that finds it while the app is in front tells nobody.
+    private func write(to account: UInt64, in session: Session) async throws {
+        let mail = try #require(session.list?.mail)
         let search = try #require(try await mail.search("engine", in: nil)).search
         _ = try await mail.askServer(account, for: search)
-        return (session, account)
     }
 
     @Test func theyAreOffUntilTheSystemAllowsThem() async throws {
@@ -125,10 +130,11 @@ struct NoticeTests {
 
     @Test func aCheckAfterTheAppLeftTheScreenRaisesTheNewMail() async throws {
         let center = FakeNotices()
-        let (session, account) = try await withNewMail(center)
+        let (session, account) = try await inFront(center)
         #expect(center.shown.isEmpty, "the app is in front")
         session.isOnScreen(false)
         try await until { !session.isFinishing }
+        try await write(to: account, in: session)
         await session.check()
         let notice = try #require(center.shown.first, "a sync that still ran would have kept it to itself")
         #expect(center.shown.count == 1 && notice.title == "Ada Lovelace" && notice.body == "The engine, letter 2")
@@ -149,11 +155,26 @@ struct NoticeTests {
         session.isOnScreen(false)
     }
 
+    /// Suspended with its syncs still stopping, the app goes on with them when a check wakes it, which waits for them.
+    @Test func aCheckAfterTheTimeInTheBackgroundRanOutRaisesTheNewMail() async throws {
+        let (center, time) = (FakeNotices(), FakeTime())
+        let (session, account) = try await inFront(center)
+        session.background = time
+        session.isOnScreen(false)
+        time.expire()
+        #expect(time.held.isEmpty)
+        #expect(await session.hasStopped())
+        try await write(to: account, in: session)
+        await session.check()
+        #expect(center.shown.map(\.body) == ["The engine, letter 2"])
+    }
+
     @Test func aRemovedAccountTakesItsNoticesWithIt() async throws {
         let center = FakeNotices()
-        let (session, account) = try await withNewMail(center)
+        let (session, account) = try await inFront(center)
         session.isOnScreen(false)
         try await until { !session.isFinishing }
+        try await write(to: account, in: session)
         await session.check()
         #expect(center.shown.count == 1)
         let waiting = try #require(Raised(.queued(draft: 7), of: account))
