@@ -76,7 +76,7 @@ fn an_address_is_kept_once_and_the_last_one_stays() {
     assert_eq!(addresses(&account), ["king@example.org"]);
 }
 
-/// The emails kept for `store`'s account once `change` was made to it.
+/// How many folders `store` still has of its account once `change` was made to it.
 fn left_after(store: &mut Store, change: impl FnOnce(&mut Account)) -> usize {
     let before = store.accounts().unwrap().remove(0);
     let mut account = before.clone();

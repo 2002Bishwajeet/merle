@@ -1084,6 +1084,7 @@ mod tests {
     use engine::{MailboxRole, NotifyMail};
 
     use super::*;
+    use crate::texts::tests::in_the_test_language;
 
     fn message(from: Option<Address>, subject: Option<&str>, encrypted: bool) -> Alert {
         Alert {
@@ -1447,6 +1448,39 @@ mod tests {
                 "3 new messages"
             ]
         );
+    }
+
+    #[test]
+    fn a_notification_is_told_in_the_language_in_use() {
+        let work = || Some("Work".to_owned());
+        let titles = || {
+            [
+                Title::From(None),
+                Title::NewMail(None),
+                Title::NewMail(work()),
+                Title::NewMessages(1, None),
+                Title::NewMessages(2, work()),
+            ]
+        };
+        let bodies = || {
+            [
+                Body::Encrypted,
+                Body::Subject(None),
+                Body::Senders(["Ada", "Bob", "Eve"].map(Into::into).into()),
+            ]
+        };
+        let english = titles().map(|title| title.to_string());
+        assert_eq!(titles().map(title_text), english);
+        let english = bodies().map(|body| body.to_string());
+        assert_eq!(bodies().map(body_text), english);
+        in_the_test_language();
+        for told in titles()
+            .into_iter()
+            .map(title_text)
+            .chain(bodies().map(body_text))
+        {
+            assert!(told.starts_with('['), "{told}");
+        }
     }
 
     /// Opens `profile` with a demo account and keeps it, as `main` does. Answers with the Inbox's
