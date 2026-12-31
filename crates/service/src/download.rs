@@ -143,7 +143,7 @@ pub(crate) fn cancelled() -> Error {
 }
 
 #[allow(clippy::needless_pass_by_value)] // guard: used as a `map_err` callback, which hands the error over
-fn unwritten(error: std::io::Error) -> Error {
+pub(crate) fn unwritten(error: std::io::Error) -> Error {
     Error::Store(error.to_string())
 }
 

@@ -11,7 +11,7 @@ use gpui_kit::{
     Animation, AnimationExt as _, App, AppContext as _, ClickEvent, Context, DevicePixels, Hsla,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, RenderImage, RenderOnce,
     SharedString, Size, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    TestSupportExt as _, Window, div, ease_out_quint, img,
+    TestSupportExt as _, Window, div, ease_out_quint, img, prelude::FluentBuilder as _,
 };
 use image::imageops::FilterType;
 use image::{ImageFormat, Rgba, RgbaImage};
@@ -48,6 +48,8 @@ pub(crate) enum Quiet {
     Unfetched,
     /// The account has no folders here yet.
     NoFolders,
+    /// The address book.
+    Contacts,
 }
 
 impl Quiet {
@@ -77,6 +79,7 @@ impl Quiet {
             Self::Own(name) | Self::Category(name) => text!("quiet.own", name = name),
             Self::Unfetched => text!("quiet.unfetched"),
             Self::NoFolders => text!("quiet.no_folders"),
+            Self::Contacts => text!("quiet.contacts"),
         }
     }
 
@@ -95,6 +98,7 @@ impl Quiet {
             Self::Own(_) | Self::Category(_) => None,
             Self::Unfetched => Some(text!("quiet.unfetched_line", line_break = "\n")),
             Self::NoFolders => Some(text!("quiet.no_folders_line")),
+            Self::Contacts => Some(text!("quiet.contacts_line", line_break = "\n")),
         }
     }
 
@@ -104,7 +108,7 @@ impl Quiet {
             Self::Snoozed | Self::Scheduled => Some(Etching::ClockTower),
             Self::Sent => Some(Etching::Arch),
             Self::Drafts => Some(Etching::Tracery),
-            Self::Archive => Some(Etching::Towers),
+            Self::Archive | Self::Contacts => Some(Etching::Towers),
             Self::Junk => Some(Etching::Stryge),
             Self::Trash => Some(Etching::Smoke),
             Self::Own(_) | Self::Category(_) | Self::Unfetched | Self::NoFolders => None,
@@ -119,6 +123,7 @@ pub(crate) struct QuietPage {
     quiet: Quiet,
     layout: QuietLayout,
     arrives: bool,
+    actions: Vec<Button>,
 }
 
 impl QuietPage {
@@ -127,12 +132,19 @@ impl QuietPage {
             quiet,
             layout,
             arrives: false,
+            actions: Vec::new(),
         }
     }
 
     /// Fades the etching in: the last letter has just left.
     pub(crate) fn arrives(mut self, arrives: bool) -> Self {
         self.arrives = arrives;
+        self
+    }
+
+    /// What the user can do about it, under the line.
+    pub(crate) fn actions(mut self, actions: impl IntoIterator<Item = Button>) -> Self {
+        self.actions.extend(actions);
         self
     }
 }
@@ -157,7 +169,15 @@ impl RenderOnce for QuietPage {
                     .text_role(TextRole::List)
                     .text_color(theme.muted_foreground)
                     .child(line)
-            }));
+            }))
+            .when(!self.actions.is_empty(), |words| {
+                words.child(
+                    h_flex()
+                        .pt(theme.spacing_tokens().sm)
+                        .gap(theme.spacing_tokens().sm)
+                        .children(self.actions),
+                )
+            });
         div()
             .relative()
             .size_full()

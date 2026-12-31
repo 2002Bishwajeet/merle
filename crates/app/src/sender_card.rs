@@ -1,6 +1,8 @@
 //! The avatar in the reader and the card it opens (docs/DESIGN.md, "Photos"): who wrote, and where their
 //! photo came from. A photo never proves who wrote, so nothing here says it does.
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -9,15 +11,24 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, prelude::FluentBuilder as _,
 };
 
-use crate::components::{Avatar, Hint, Hinted as _, address_lines};
+use crate::components::{Avatar, Hint, Hinted as _, address_lines, small_button};
 use crate::sender_photos::{PhotoSource, SenderPhoto};
 use crate::theme::{self, StyledText as _, TextRole};
+
+/// How it stands with the sender and the address book.
+#[derive(Clone)]
+pub(crate) enum Book {
+    Kept,
+    /// The sender isn't in it, and this puts them there.
+    Offered(Rc<dyn Fn(&mut App)>),
+}
 
 #[derive(Clone)]
 pub(crate) struct SenderCard {
     pub(crate) name: SharedString,
     pub(crate) address: SharedString,
     pub(crate) photo: Option<SenderPhoto>,
+    pub(crate) book: Option<Book>,
 }
 
 impl SenderCard {
@@ -100,6 +111,25 @@ impl SenderCard {
                             .text_role(TextRole::Chrome)
                             .text_color(theme.muted_foreground)
                             .child(source)
+                    }))
+                    .children(self.book.clone().map(|book| {
+                        let row = div().pt(space.sm);
+                        match book {
+                            Book::Kept => row
+                                .id("sender-kept")
+                                .test_support()
+                                .aria_label(text!("address_book.kept"))
+                                .text_role(TextRole::Chrome)
+                                .text_color(theme.muted_foreground)
+                                .child(text!("address_book.kept"))
+                                .into_any_element(),
+                            Book::Offered(add) => row
+                                .child(
+                                    small_button("add-to-contacts", text!("address_book.add_sender"), cx)
+                                        .on_click(move |_, _, cx| add(cx)),
+                                )
+                                .into_any_element(),
+                        }
                     })),
             )
     }

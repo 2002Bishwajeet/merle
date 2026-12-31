@@ -49,6 +49,7 @@ use crate::theme;
 use crate::{desktop, menu};
 
 pub(crate) use accounts::item;
+pub(crate) use contacts::standing;
 pub(crate) use controls::{fingerprint, segment};
 pub(crate) use inbox::{category_label, category_name};
 
@@ -229,6 +230,8 @@ pub struct SettingsScreen {
     checks: HashMap<AccountId, Check>,
     /// What became of asking gravatar.com about an account, unless it answered.
     lookups: HashMap<AccountId, Check>,
+    /// How the search for the address book of each account went.
+    contacts_checks: HashMap<AccountId, Check>,
     /// The focus of each account's row, in Accounts and in Agents.
     rows: HashMap<AccountId, FocusHandle>,
     /// The account that is open in Accounts.
@@ -335,6 +338,7 @@ impl SettingsScreen {
             opened: None,
             checks: HashMap::new(),
             lookups: HashMap::new(),
+            contacts_checks: HashMap::new(),
             rows: HashMap::new(),
             account: None,
             identity: None,
@@ -483,6 +487,7 @@ impl SettingsScreen {
         self.checks
             .values()
             .chain(self.lookups.values())
+            .chain(self.contacts_checks.values())
             .any(|check| matches!(check, Check::Running))
             || self.key_work.is_some()
             || self.loading_contacts.is_some()
@@ -570,6 +575,7 @@ impl SettingsScreen {
         self.account = None;
         self.checks.remove(&account);
         self.lookups.remove(&account);
+        self.contacts_checks.remove(&account);
         self.mail
             .update(cx, |mail, cx| mail.remove_account(account, cx))
             .detach();

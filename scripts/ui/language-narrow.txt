@@ -1,10 +1,10 @@
 # Every kind of screen in the made-up test language at 900x700 (#831), where a text a third longer has the least
 # room: the list, its menu, rows checked, the reader and its menu, a reply, a new message, the question
 # before sending it, folded and beside another, the palette, the snooze times, a toast, the account menu, the photo dialog, the question
-# before printing, an empty folder, each area of Settings, the editor of the tabs, an account being edited and
-# added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card about a sender, an
-# invitation, a search, the Junk folder, a message to go out later, the strips about an account's trouble and a
-# first sync, and an import. The first launch is in language-onboarding.txt and
+# before printing, an empty folder, the address book, each area of Settings, the editor of the tabs, an account
+# being edited and added, by a Homebase too, an email an agent asks to send, mail to a missing key, the card
+# about a sender, an invitation, a search, the Junk folder, a message to go out later, the strips about an
+# account's trouble and a first sync, and an import. The first launch is in language-onboarding.txt and
 # fixture/first-launch/language.txt. No text of our own may show in English (`expect-translated`), which is also
 # what a unit test plays this file for; look at the pictures for one that is cut off.
 seed 30
@@ -153,6 +153,43 @@ wait-idle
 expect quiet
 expect-translated
 screenshot language-900x700-14-snoozed-light.png
+# The address book, empty and with people in it, and the form with an address that isn't one.
+click open-contacts
+wait-idle
+expect quiet
+expect-translated
+screenshot language-900x700-14b-no-contacts-light.png
+import contacts
+wait-idle
+click open-contacts
+wait-idle
+key j
+key j
+key j
+key enter
+wait-idle
+expect back-to-contacts
+expect-label contact-name Inès Laurent
+expect-translated
+screenshot language-900x700-14c-contact-light.png
+click edit-contact
+wait-idle
+key tab
+type , nora.example.org
+key enter
+wait-idle
+expect contact-failed
+expect-translated
+screenshot language-900x700-14d-contact-form-light.png
+key escape
+wait-idle
+click delete-contact
+wait 500
+expect dialog
+expect-translated
+screenshot language-900x700-14e-delete-contact-light.png
+key escape
+wait 500
 click open-settings
 wait-idle
 click account-1
