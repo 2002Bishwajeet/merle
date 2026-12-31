@@ -9,6 +9,7 @@ mod attachments;
 mod check;
 mod compose;
 mod filing;
+mod heard;
 mod invitation;
 mod keys;
 mod notices;
@@ -23,6 +24,7 @@ mod sending;
 mod servers;
 mod session;
 mod settings;
+mod shared;
 mod sync;
 mod tabs;
 #[cfg(all(test, feature = "sample"))]
@@ -39,7 +41,7 @@ use mail_service::avatar;
 use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
 
-use crate::notices::Notices;
+use crate::shared::Shared;
 
 pub use about::{IncludedCode, included_code, report_details, source_link, third_party_notices};
 pub use accounts::{AccountDetails, AccountRemoval};
@@ -53,7 +55,7 @@ pub use compose::{
 pub use engine::{Accent, Appearance, Density, NotifyMail, NotifyShows, SenderPhotos};
 pub use filing::{SnoozeTime, SnoozedThread, snooze_times};
 pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
-pub use notices::{Notice, NoticeEmail};
+pub use notices::{MailNotice, NoticeEmail};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
@@ -252,11 +254,7 @@ pub struct MailStore {
     store: Mutex<Store>,
     /// Where it is, for the connections a sync opens beside it.
     place: (PathBuf, Key),
-    /// The messages the news said are waiting for the server, so it says so once for each.
-    queued: Arc<Mutex<HashSet<u64>>>,
-    notices: Arc<Notices>,
-    /// The accounts something from their server is being stored for now.
-    syncing: sync::Accounts,
+    shared: Arc<Shared>,
 }
 
 #[uniffi::export]
@@ -276,10 +274,8 @@ impl MailStore {
         store.forget_trashed_drafts().ok();
         Ok(Self {
             store: Mutex::new(store),
-            notices: Arc::new(Notices::beside(&place.0)),
-            syncing: sync::Accounts::default(),
+            shared: Shared::of(&place.0),
             place,
-            queued: Arc::default(),
         })
     }
 
@@ -382,7 +378,7 @@ impl MailStore {
     }
 
     fn queued(&self) -> MutexGuard<'_, HashSet<u64>> {
-        self.queued.lock().unwrap_or_else(PoisonError::into_inner)
+        self.shared.queued()
     }
 }
 

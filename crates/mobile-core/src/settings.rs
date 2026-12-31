@@ -146,7 +146,7 @@ impl MailStore {
             mail: settings.notify_accounts.mail(account.id),
         });
         Ok(NoticeSettings {
-            on: self.notices.are_on()?,
+            on: self.shared.notices.are_on()?,
             shows: settings.notify_shows,
             accounts: accounts.collect(),
             quiet_hours: settings.quiet_hours,
@@ -159,7 +159,7 @@ impl MailStore {
     /// Turns notifications on, once the phone allows them, or off. Mail that comes while they are off is never
     /// told of.
     pub fn set_notices_on(&self, on: bool) -> Result<(), MailError> {
-        self.notices.turn(on)
+        self.shared.notices.turn(on, &self.lock())
     }
 
     pub fn set_notice_shows(&self, shows: NotifyShows) -> Result<(), MailError> {

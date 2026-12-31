@@ -98,7 +98,7 @@ impl MailStore {
     /// Brings `account` in step with its server and ends: what was done on the phone goes there first, then
     /// new mail and older mail come here. One that is cut short goes on where it was the next time.
     pub fn sync(&self, account: u64, password: &str) -> Result<(), MailError> {
-        let _busy = Busy::with(&self.syncing, AccountId(account));
+        let _busy = Busy::with(&self.shared.syncing, AccountId(account));
         let account = self.account(AccountId(account))?;
         self.wake_snoozed()?;
         let (runtime, worker, mut reports) = self.work(&account, login(&account, password));
@@ -126,7 +126,7 @@ impl MailStore {
         let message = MessageId(message);
         let mailbox = self.lock().message(message)?.ok_or(MailError::Gone)?.mailbox;
         let (id, _) = crate::place_of(&self.lock(), mailbox)?.ok_or(MailError::Gone)?;
-        let _busy = Busy::with(&self.syncing, id);
+        let _busy = Busy::with(&self.shared.syncing, id);
         let (account, login) = self.login(id, password)?;
         // A connection of its own, so the list can go on reading.
         let mut store = Store::open(&self.place.0, &self.place.1)?;

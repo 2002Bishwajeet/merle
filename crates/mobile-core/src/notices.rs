@@ -1,6 +1,7 @@
 //! Which notifications of new mail the app shows and takes away. The engine's [`Notifier`] decides, and
-//! [`mail_service::notice`] words them. What it keeps is in a file beside the store, which names mail by number only.
-//! A notice is written down as shown before the app gets it, so that none is ever told twice.
+//! [`mail_service::notice`] words them. What it keeps is in a file beside the store, with [how far each Inbox was
+//! heard](crate::heard), and names mail by number only. A notice is written down as shown right before the app gets
+//! it, so that none is told twice, and mail that wasn't told of yet when the app was ended is news again.
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Write as _};
@@ -9,8 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use engine::{
-    AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, InboxChange, MailKey, NewMail, Notifier,
-    Settings, SyncEvent,
+    AccountId, Alert, AlertId, AlertKind, Category, FILING_WAIT, MailKey, NewMail, Notifier, NotifyMail,
+    Settings, SyncEvent, Uid,
 };
 use jiff::tz::TimeZone;
 use mail_service::{Report, notice};
@@ -18,13 +19,15 @@ use mail_store::{Key, Store};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::{Instant, timeout_at};
 
+use crate::heard::{HeardMail, Judged};
+use crate::shared::Shared;
 use crate::{MailError, MailStore};
 
 const FILE: &str = "notifications";
 
 /// A notification of new mail, for the app to show.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct Notice {
+pub struct MailNotice {
     /// What it is taken away by.
     pub id: u64,
     pub account: u64,
@@ -46,13 +49,16 @@ pub struct NoticeEmail {
 /// What to show and to take away now.
 #[derive(Debug, Default)]
 pub(crate) struct Told {
-    pub(crate) raise: Vec<Notice>,
+    pub(crate) raise: Vec<MailNotice>,
     pub(crate) withdraw: Vec<u64>,
 }
 
-/// The time zone called `name`, or UTC for one Merle doesn't know.
+/// The time zone called `name`; for one Merle doesn't know, the one the phone is set to, or UTC when that can't be
+/// told either.
 pub(crate) fn zone_called(name: &str) -> TimeZone {
-    TimeZone::get(name).unwrap_or(TimeZone::UTC)
+    TimeZone::get(name)
+        .or_else(|_| TimeZone::try_system())
+        .unwrap_or(TimeZone::UTC)
 }
 
 pub(crate) struct Notices {
@@ -65,30 +71,52 @@ struct State {
     in_front: bool,
     zone: TimeZone,
     /// As the file has it. `None` until it is read, and after a change that couldn't be written there.
-    notifier: Option<Notifier>,
+    kept: Option<Kept>,
+}
+
+struct Kept {
+    notifier: Notifier,
+    heard: HeardMail,
+}
+
+impl Kept {
+    fn save(&self) -> String {
+        format!("{}{}", self.notifier.save(), self.heard.save())
+    }
+
+    fn load(text: &str) -> Self {
+        Self {
+            notifier: Notifier::load(text),
+            heard: HeardMail::load(text),
+        }
+    }
 }
 
 #[uniffi::export]
 impl MailStore {
     /// Says whether the app is in front, with the phone's time zone, such as "Europe/Paris": first when it opens the
-    /// store and then each time that changes. In front nothing is raised, and what comes then is never told of
-    /// later. A store starts as not in front, as a check in the background opens it. Gives the ids of the notices
-    /// whose mail was read or has gone meanwhile, to take away.
+    /// store and then each time that changes. In front nothing is raised, and the mail that is here then is never told
+    /// of later. That holds for every store this process opens on the file; until it is said, none is in front, as
+    /// for a check in the background. Gives the ids of the notices whose mail was read or has gone meanwhile, to
+    /// take away.
     pub fn set_in_front(&self, in_front: bool, zone: &str) -> Result<Vec<u64>, MailError> {
-        let store = self.lock();
-        {
-            let mut state = self.notices.lock();
-            state.in_front = in_front;
-            state.zone = zone_called(zone);
+        let (store, notices) = (self.lock(), &self.shared.notices);
+        notices.move_to(zone_called(zone));
+        // What is here when the app leaves counts as seen, so it is in front until that is written down.
+        if in_front {
+            notices.lock().in_front = true;
         }
-        Ok(self.notices.tell(&store, SystemTime::now(), None)?.withdraw)
+        let told = notices.tell(&store, SystemTime::now(), None);
+        notices.lock().in_front = in_front;
+        Ok(told?.withdraw)
     }
 }
 
 /// What a sync has to tell the notices.
 #[derive(Default)]
 pub(crate) struct News<'a> {
-    pub(crate) change: Option<&'a InboxChange>,
+    /// An account whose new mail to tell of, up to this email or all of it.
+    pub(crate) arrived: Option<(AccountId, Option<Uid>)>,
     /// Mail that waited long enough to be filed: it counts as filed in Primary.
     pub(crate) overdue: &'a [MailKey],
     /// Also tell of the mail held in a quiet time that is over.
@@ -100,7 +128,7 @@ impl Notices {
         let state = State {
             in_front: false,
             zone: TimeZone::UTC,
-            notifier: None,
+            kept: None,
         };
         Self {
             file: store.with_file_name(FILE),
@@ -115,16 +143,16 @@ impl Notices {
     /// Changes what is kept, and writes it down before the answer is given.
     fn change<T>(
         &self,
-        change: impl FnOnce(&mut Notifier, &State) -> Result<T, MailError>,
+        change: impl FnOnce(&mut Kept, &State) -> Result<T, MailError>,
     ) -> Result<T, MailError> {
         let mut state = self.lock();
-        let mut notifier = match state.notifier.take() {
-            Some(notifier) => notifier,
+        let mut kept = match state.kept.take() {
+            Some(kept) => kept,
             None => self.load()?,
         };
-        let changed = change(&mut notifier, &state)?;
-        self.save(&notifier)?;
-        state.notifier = Some(notifier);
+        let changed = change(&mut kept, &state)?;
+        self.save(&kept)?;
+        state.kept = Some(kept);
         Ok(changed)
     }
 
@@ -134,13 +162,18 @@ impl Notices {
     }
 
     pub(crate) fn are_on(&self) -> Result<bool, MailError> {
-        self.change(|notifier, _| Ok(!notifier.quiet()))
+        self.change(|kept, _| Ok(!kept.notifier.quiet()))
     }
 
-    pub(crate) fn turn(&self, on: bool) -> Result<(), MailError> {
-        self.change(|notifier, _| {
+    /// Turns notices on or off. The mail in `store` when they are turned on is never told of.
+    pub(crate) fn turn(&self, on: bool, store: &Store) -> Result<(), MailError> {
+        self.change(|Kept { notifier, heard }, _| {
             if !on {
                 drop_untold(notifier);
+            } else if notifier.quiet() {
+                for account in store.accounts()? {
+                    heard.hear_all(store, account.id)?;
+                }
             }
             notifier.set_quiet(!on);
             Ok(())
@@ -149,48 +182,99 @@ impl Notices {
 
     /// Forgets the mail of `account`; the ids of its notices.
     pub(crate) fn forget(&self, account: AccountId) -> Result<Vec<u64>, MailError> {
-        self.change(|notifier, _| Ok(ids(notifier.forget(account))))
+        self.change(|kept, _| {
+            kept.heard.forget(account);
+            Ok(ids(kept.notifier.forget(account)))
+        })
+    }
+
+    /// The new mail of `account` still to be told of, oldest first: none while nothing is told.
+    pub(crate) fn unheard(&self, store: &Store, account: AccountId) -> Result<Vec<NewMail>, MailError> {
+        self.change(|kept, state| match state.in_front || kept.notifier.quiet() {
+            true => Ok(Vec::new()),
+            false => kept.heard.unheard(store, account),
+        })
+    }
+
+    /// The mail of `account` that is to be told of once it is filed: what waits for that already, and that in `new`.
+    pub(crate) fn unfiled(
+        &self,
+        store: &Store,
+        account: AccountId,
+        new: &[NewMail],
+    ) -> Result<Vec<MailKey>, MailError> {
+        let mut unfiled = self.waiting(account)?;
+        if store.settings()?.notify_accounts.mail(account) == NotifyMail::Primary {
+            unfiled.extend(new.iter().filter(|mail| !mail.seen).map(|mail| mail.key));
+        }
+        let mut waiting = Vec::new();
+        for key in unfiled {
+            if let Some(message) = store.message_at(key.mailbox, key.uid)?
+                && store.filed_under(message.id)?.is_none()
+            {
+                waiting.push(key);
+            }
+        }
+        Ok(waiting)
     }
 
     /// The mail of `account` that waits to be filed.
     fn waiting(&self, account: AccountId) -> Result<Vec<MailKey>, MailError> {
-        self.change(|notifier, _| {
-            let mut waiting = notifier.waiting();
+        self.change(|kept, _| {
+            let mut waiting = kept.notifier.waiting();
             waiting.retain(|key| key.account == account);
             Ok(waiting)
         })
     }
 
-    /// What to show and take away at `now`, after `news`; without any, only what to take away.
+    /// What to show and take away at `now`, after `news`; without any, only what to take away. While the app is in
+    /// front or notices are off, all the mail in `store` counts as heard.
     pub(crate) fn tell(
         &self,
         store: &Store,
         now: SystemTime,
         news: Option<&News>,
     ) -> Result<Told, MailError> {
-        self.change(|notifier, state| {
+        self.change(|Kept { notifier, heard }, state| {
             let settings = store.settings()?;
-            let mut withdrawn = Vec::new();
-            let change = news.and_then(|news| news.change);
-            if let Some(InboxChange::Gone(gone)) = change {
-                withdrawn = notifier.withdraw(gone);
+            let is_silent = state.in_front || notifier.quiet();
+            let mut gone = Vec::new();
+            for account in store.accounts()? {
+                if let Some(renumbered) = heard.follow(store, account.id)? {
+                    gone.extend(
+                        notifier
+                            .mail()
+                            .into_iter()
+                            .filter(|key| key.mailbox == renumbered),
+                    );
+                }
+                match news {
+                    _ if !is_silent => {}
+                    Some(_) => heard.hear_in_step(store, account.id)?,
+                    None => heard.hear_all(store, account.id)?,
+                }
             }
-            let gone = no_longer_new(notifier, store, &settings)?;
-            withdrawn.extend(notifier.withdraw(&gone));
+            gone.extend(no_longer_new(notifier, store, &settings)?);
+            let withdrawn = notifier.withdraw(&gone);
 
             let mut alerts = Vec::new();
             if state.in_front {
                 let waiting = notifier.waiting();
                 notifier.withdraw(&waiting);
             } else if let Some(news) = news
-                && !notifier.quiet()
+                && !is_silent
             {
                 notifier.follow_clock(now, &state.zone, &settings);
                 if news.held {
                     alerts = notifier.recovered(&settings);
                 }
-                if let Some(InboxChange::Arrived(mail)) = change {
-                    alerts.extend(notifier.arrived(mail, &[], &settings));
+                if let Some((account, up_to)) = news.arrived {
+                    let mut mail = heard.unheard(store, account)?;
+                    mail.retain(|mail| up_to.is_none_or(|up_to| mail.key.uid <= up_to));
+                    if let Some(newest) = mail.last() {
+                        heard.hear(account, newest.key.uid);
+                    }
+                    alerts.extend(notifier.arrived(&mail, &[], &settings));
                 }
                 let filed = filed(notifier, store, news.overdue)?;
                 alerts.extend(notifier.filed(&filed, &[], &settings));
@@ -207,21 +291,21 @@ impl Notices {
     }
 
     /// What the last change left. Off until it was turned on, also when the file can't be made sense of.
-    fn load(&self) -> Result<Notifier, MailError> {
+    fn load(&self) -> Result<Kept, MailError> {
         let kept = match std::fs::read_to_string(&self.file) {
-            Ok(text) => Some(Notifier::load(&text)).filter(|notifier| notifier.save() == text),
+            Ok(text) => Some(Kept::load(&text)).filter(|kept| kept.save() == text),
             Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => None,
             Err(error) => return Err(not_kept(&error)),
         };
         Ok(kept.unwrap_or_else(|| {
-            let mut off = Notifier::default();
-            off.set_quiet(true);
+            let mut off = Kept::load("");
+            off.notifier.set_quiet(true);
             off
         }))
     }
 
-    fn save(&self, notifier: &Notifier) -> Result<(), MailError> {
-        let text = notifier.save();
+    fn save(&self, kept: &Kept) -> Result<(), MailError> {
+        let text = kept.save();
         if std::fs::read_to_string(&self.file).is_ok_and(|kept| kept == text) {
             return Ok(());
         }
@@ -305,7 +389,7 @@ fn filed(
         .collect())
 }
 
-fn worded(alerts: Vec<Alert>, store: &Store) -> Result<Vec<Notice>, MailError> {
+fn worded(alerts: Vec<Alert>, store: &Store) -> Result<Vec<MailNotice>, MailError> {
     if alerts.is_empty() {
         return Ok(Vec::new());
     }
@@ -323,7 +407,7 @@ fn worded(alerts: Vec<Alert>, store: &Store) -> Result<Vec<Notice>, MailError> {
             [only] => store.message_at(only.mailbox, only.uid)?,
             _ => None,
         };
-        notices.push(Notice {
+        notices.push(MailNotice {
             id: alert.id.0,
             account: first.account.0,
             opens: opens.map(|message| NoticeEmail {
@@ -346,21 +430,23 @@ pub(crate) enum Heard {
     Overdue(Vec<MailKey>),
 }
 
-/// Follows the sync of one account for what the app is to be told of it.
+/// Follows the running sync of one account for what the app is to be told of it.
 pub(crate) struct Herald {
-    notices: Arc<Notices>,
+    shared: Arc<Shared>,
     account: AccountId,
     store: (PathBuf, Key),
+    judged: Judged,
     /// The mail that waits to be filed, and until when.
     filing: Option<(Instant, Vec<MailKey>)>,
 }
 
 impl Herald {
-    pub(crate) fn new(notices: Arc<Notices>, account: AccountId, store: (PathBuf, Key)) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, account: AccountId, store: (PathBuf, Key)) -> Self {
         Self {
-            notices,
+            shared,
             account,
             store,
+            judged: Judged::of(account),
             filing: None,
         }
     }
@@ -379,32 +465,29 @@ impl Herald {
         }
     }
 
-    pub(crate) fn waits_for_filing(&self) -> bool {
-        self.filing.is_some()
-    }
-
-    /// What the app is to be told after `heard`, and with `held` of mail held in a quiet time too.
-    pub(crate) fn tell(&mut self, heard: &Heard, held: bool) -> Result<Told, MailError> {
-        let news = match heard {
-            Heard::Report(Report::Inbox(change)) => News {
-                change: Some(change),
-                held,
-                ..News::default()
-            },
-            Heard::Report(Report::Filtered | Report::Sync(_, SyncEvent::Watching)) => News {
-                held,
-                ..News::default()
-            },
-            Heard::Overdue(overdue) => News {
-                overdue,
-                held,
-                ..News::default()
-            },
+    /// What the app is to be told after `heard`: also of mail held in a quiet time that is over, and of what an
+    /// earlier sync stored and didn't get to tell of.
+    pub(crate) fn tell(&mut self, heard: &Heard) -> Result<Told, MailError> {
+        let overdue: &[MailKey] = match heard {
+            Heard::Report(
+                report @ (Report::Inbox(_) | Report::Filtered | Report::Sync(_, SyncEvent::Watching)),
+            ) => {
+                self.judged.hear(report);
+                &[]
+            }
+            Heard::Overdue(overdue) => overdue,
             Heard::Report(_) => return Ok(Told::default()),
         };
-        let store = Store::open(&self.store.0, &self.store.1)?;
-        let told = self.notices.tell(&store, SystemTime::now(), Some(&news))?;
-        let waiting = self.notices.waiting(self.account)?;
+        let (mut store, notices) = (Store::open(&self.store.0, &self.store.1)?, &self.shared.notices);
+        let new = notices.unheard(&store, self.account)?;
+        let judged = self.judged.among(&mut store, &new)?.last();
+        let news = News {
+            arrived: judged.map(|newest| (self.account, Some(newest.key.uid))),
+            overdue,
+            held: true,
+        };
+        let told = notices.tell(&store, SystemTime::now(), Some(&news))?;
+        let waiting = notices.waiting(self.account)?;
         self.filing = match self.filing.take() {
             _ if waiting.is_empty() => None,
             None => Some((Instant::now() + FILING_WAIT, waiting)),
@@ -416,7 +499,7 @@ impl Herald {
 
 #[cfg(all(test, feature = "sample"))]
 mod tests {
-    use engine::{FlagUpdate, Flags, MailboxId, NotifyMail, NotifyShows};
+    use engine::{FlagUpdate, Flags, InboxChange, JunkStore as _, MailboxId, NotifyShows};
     use jiff::Timestamp;
 
     use super::*;
@@ -439,21 +522,24 @@ mod tests {
     impl Received {
         fn tell(&self, time: &str, news: &News) -> Told {
             let store = self.store.lock();
-            self.store.notices.tell(&store, at(time), Some(news)).unwrap()
+            self.store
+                .shared
+                .notices
+                .tell(&store, at(time), Some(news))
+                .unwrap()
         }
 
-        /// What a sync in the background leads to when `mail` came.
-        fn arrived(&self, time: &str, mail: Vec<NewMail>) -> Vec<Notice> {
-            let change = InboxChange::Arrived(mail);
+        /// What a sync in the background leads to once the mail that came is judged.
+        fn synced(&self, time: &str) -> Vec<MailNotice> {
             let news = News {
-                change: Some(&change),
+                arrived: Some((AccountId(self.account()), None)),
                 ..News::default()
             };
             self.tell(time, &news).raise
         }
 
         /// What a check at `time` in which nothing came leads to.
-        fn later(&self, time: &str) -> Vec<Notice> {
+        fn later(&self, time: &str) -> Vec<MailNotice> {
             let news = News {
                 held: true,
                 ..News::default()
@@ -481,7 +567,7 @@ mod tests {
         }
     }
 
-    fn said(notices: &[Notice]) -> Vec<(&str, &str)> {
+    fn said(notices: &[MailNotice]) -> Vec<(&str, &str)> {
         notices
             .iter()
             .map(|notice| (notice.title.as_str(), notice.body.as_str()))
@@ -492,23 +578,28 @@ mod tests {
     fn nothing_is_told_until_notifications_are_on_and_what_came_before_never_is() {
         let phone = empty_inbox();
         assert!(!phone.store.notice_settings().unwrap().on);
-        assert_eq!(phone.arrived(NOON, vec![phone.arrive(1, "Before")]), []);
+        phone.arrive(1, "Before");
+        assert_eq!(phone.synced(NOON), []);
+        phone.arrive(2, "Not even heard of");
         phone.store.set_notices_on(true).unwrap();
         assert_eq!(phone.later(NOON), []);
-        let told = phone.arrived(NOON, vec![phone.arrive(2, "After")]);
+        assert_eq!(phone.synced(NOON), []);
+        phone.arrive(3, "After");
+        let told = phone.synced(NOON);
         assert_eq!(said(&told), [("Inès Laurent", "After")]);
 
         phone.store.set_notices_on(false).unwrap();
-        assert_eq!(phone.arrived(NOON, vec![phone.arrive(3, "Off again")]), []);
+        phone.arrive(4, "Off again");
         phone.store.set_notices_on(true).unwrap();
-        assert_eq!(phone.later(NOON), []);
+        assert_eq!(phone.synced(NOON), []);
     }
 
     #[test]
     fn mail_held_when_notifications_are_turned_off_is_dropped() {
         let phone = listening();
         phone.store.set_quiet_hours(true).unwrap();
-        phone.arrived("2026-12-30T23:00:00Z", vec![phone.arrive(1, "Held")]);
+        phone.arrive(1, "Held");
+        phone.synced("2026-12-30T23:00:00Z");
         phone.store.set_notices_on(false).unwrap();
         phone.store.set_notices_on(true).unwrap();
         assert_eq!(phone.later("2026-12-31T08:00:00Z"), []);
@@ -517,19 +608,19 @@ mod tests {
     #[test]
     fn a_notice_opens_its_email_and_is_told_once_also_after_a_restart() {
         let mut phone = listening();
-        let mail = phone.arrive(1, "Keys to the flat");
-        let told = phone.arrived(NOON, vec![mail.clone()]);
+        phone.arrive(1, "Keys to the flat");
+        let told = phone.synced(NOON);
         assert_eq!(said(&told), [("Inès Laurent", "Keys to the flat")]);
         let opens = told[0].opens.clone().unwrap();
         assert_eq!((told[0].account, opens.folder), (phone.account(), phone.inbox));
         let conversation = phone.store.conversation(opens.folder, opens.thread).unwrap();
         assert_eq!(conversation.messages[0].id, opens.message);
 
-        assert_eq!(phone.arrived(NOON, vec![mail.clone()]), []);
+        assert_eq!(phone.synced(NOON), []);
         assert_eq!(phone.later(NOON), []);
         phone.restart();
         assert!(phone.store.notice_settings().unwrap().on);
-        assert_eq!(phone.arrived(NOON, vec![mail]), []);
+        assert_eq!(phone.synced(NOON), []);
         assert_eq!(phone.later(NOON), []);
     }
 
@@ -539,16 +630,21 @@ mod tests {
         let account = phone.account();
         phone.store.set_notice_mail(account, NotifyMail::Primary).unwrap();
         let waits = phone.arrive(1, "Waits to be filed");
-        assert_eq!(phone.arrived(NOON, vec![waits.clone()]), []);
+        assert_eq!(phone.synced(NOON), []);
         phone.store.set_in_front(true, "UTC").unwrap();
         phone.file(&waits, Category::Primary);
         assert_eq!(phone.later(NOON), []);
         phone.store.set_notice_mail(account, NotifyMail::All).unwrap();
-        assert_eq!(phone.arrived(NOON, vec![phone.arrive(2, "Seen as it came")]), []);
+        phone.arrive(2, "Seen as it came");
+        assert_eq!(phone.synced(NOON), []);
+        phone.arrive(3, "Here as the app leaves");
 
         phone.store.set_in_front(false, "UTC").unwrap();
-        assert_eq!(phone.later(NOON), []);
-        let told = phone.arrived(NOON, vec![phone.arrive(3, "In the background")]);
+        assert_eq!(phone.synced(NOON), []);
+        phone.arrive(4, "In the background");
+        // Said again, as a check that opens the store does, it changes nothing.
+        phone.store.set_in_front(false, "UTC").unwrap();
+        let told = phone.synced(NOON);
         assert_eq!(said(&told), [("Inès Laurent", "In the background")]);
     }
 
@@ -557,12 +653,12 @@ mod tests {
         let mut phone = listening();
         phone.store.set_quiet_hours(true).unwrap();
         // 22:00 to 08:00 in Paris is an hour earlier here.
-        phone.store.notices.move_to(zone_called("Europe/Paris"));
+        phone.store.shared.notices.move_to(zone_called("Europe/Paris"));
         let night = [1, 2, 3].map(|uid| phone.arrive(uid, "In the night"));
-        assert_eq!(phone.arrived("2026-12-30T21:00:00Z", night.to_vec()), []);
+        assert_eq!(phone.synced("2026-12-30T21:00:00Z"), []);
         phone.read(&night[0]);
         phone.restart();
-        phone.store.notices.move_to(zone_called("Europe/Paris"));
+        phone.store.shared.notices.move_to(zone_called("Europe/Paris"));
         assert_eq!(phone.later("2026-12-31T06:59:00Z"), []);
         let told = phone.later("2026-12-31T07:00:00Z");
         assert_eq!(
@@ -577,7 +673,8 @@ mod tests {
     fn mail_held_of_an_account_since_silenced_is_not_told() {
         let phone = listening();
         phone.store.set_quiet_hours(true).unwrap();
-        phone.arrived("2026-12-30T23:00:00Z", vec![phone.arrive(1, "Held")]);
+        phone.arrive(1, "Held");
+        phone.synced("2026-12-30T23:00:00Z");
         phone
             .store
             .set_notice_mail(phone.account(), NotifyMail::Nothing)
@@ -593,14 +690,14 @@ mod tests {
             .set_notice_mail(phone.account(), NotifyMail::Primary)
             .unwrap();
         let [letter, offer] = [phone.arrive(1, "A letter"), phone.arrive(2, "An offer")];
-        assert_eq!(phone.arrived(NOON, vec![letter.clone(), offer.clone()]), []);
+        assert_eq!(phone.synced(NOON), []);
         phone.file(&letter, Category::Primary);
         assert_eq!(phone.later(NOON), [], "it waits for what came with it");
         phone.file(&offer, Category::Promotions);
         assert_eq!(said(&phone.later(NOON)), [("Inès Laurent", "A letter")]);
 
         let unfiled = phone.arrive(3, "Not filed");
-        assert_eq!(phone.arrived(NOON, vec![unfiled.clone()]), []);
+        assert_eq!(phone.synced(NOON), []);
         let news = News {
             overdue: &[unfiled.key],
             ..News::default()
@@ -614,9 +711,8 @@ mod tests {
     #[test]
     fn the_notice_of_mail_read_in_the_app_or_gone_is_taken_away() {
         let phone = listening();
-        let [read, gone, renumbered] = [1, 2, 3].map(|uid| phone.arrive(uid, "Hello"));
-        let mail = vec![read.clone(), gone.clone(), renumbered.clone()];
-        let ids: Vec<u64> = phone.arrived(NOON, mail).iter().map(|notice| notice.id).collect();
+        let [read, gone, _] = [1, 2, 3].map(|uid| phone.arrive(uid, "Hello"));
+        let ids: Vec<u64> = phone.synced(NOON).iter().map(|notice| notice.id).collect();
         phone.read(&read);
         assert_eq!(phone.store.set_in_front(true, "UTC").unwrap(), [ids[0]]);
         phone
@@ -625,12 +721,12 @@ mod tests {
             .remove_messages(MailboxId(phone.inbox), &[gone.key.uid])
             .unwrap();
         assert_eq!(phone.store.set_in_front(false, "UTC").unwrap(), [ids[1]]);
-        let change = InboxChange::Gone(vec![renumbered.key]);
-        let news = News {
-            change: Some(&change),
-            ..News::default()
-        };
-        assert_eq!(phone.tell(NOON, &news).withdraw, [ids[2]]);
+        phone.number_anew();
+        // It holds as many as before, and none of them is new.
+        phone.arrive(3, "Hello");
+        let told = phone.tell(NOON, &News::default());
+        assert_eq!((said(&told.raise), told.withdraw), (Vec::new(), vec![ids[2]]));
+        assert_eq!(phone.synced(NOON), []);
     }
 
     #[test]
@@ -641,7 +737,8 @@ mod tests {
             (2, NotifyShows::OnlyThatMailCame, ("New mail", "")),
         ] {
             phone.store.set_notice_shows(shows).unwrap();
-            let told = phone.arrived(NOON, vec![phone.arrive(uid, "Secret")]);
+            phone.arrive(uid, "Secret");
+            let told = phone.synced(NOON);
             assert_eq!(said(&told), [says]);
         }
     }
@@ -649,7 +746,8 @@ mod tests {
     #[test]
     fn what_is_kept_names_no_one_and_when_it_makes_no_sense_nothing_is_told() {
         let mut phone = listening();
-        phone.arrived(NOON, vec![phone.arrive(1, "Keys to the flat")]);
+        phone.arrive(1, "Keys to the flat");
+        phone.synced(NOON);
         let file = phone.directory.path().join(FILE);
         let kept = std::fs::read_to_string(&file).unwrap();
         for word in ["Inès", "example.org", "Keys"] {
@@ -665,21 +763,86 @@ mod tests {
     #[test]
     fn a_notice_that_cannot_be_written_down_is_not_told() {
         let phone = listening();
-        let mail = phone.arrive(1, "Hello");
+        phone.arrive(1, "Hello");
         // What is written goes here first.
         let blocked = phone.directory.path().join(FILE).with_extension("new");
         std::fs::create_dir(&blocked).unwrap();
-        let change = InboxChange::Arrived(vec![mail]);
         let news = News {
-            change: Some(&change),
+            arrived: Some((AccountId(phone.account()), None)),
             ..News::default()
         };
-        let store = phone.store.lock();
-        let told = phone.store.notices.tell(&store, at(NOON), Some(&news));
+        let told = {
+            let store = phone.store.lock();
+            phone.store.shared.notices.tell(&store, at(NOON), Some(&news))
+        };
         let words = told.unwrap_err().to_string();
         assert!(
             !words.contains(&*phone.directory.path().to_string_lossy()),
             "{words}"
         );
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(said(&phone.synced(NOON)), [("Inès Laurent", "Hello")]);
+    }
+
+    #[test]
+    fn two_stores_on_one_file_tell_as_one() {
+        let phone = listening();
+        let beside = phone.beside();
+        phone.arrive(1, "First");
+        let first = phone.synced(NOON);
+        // The other one writes what is kept, and what was told is still known.
+        beside.set_in_front(true, "UTC").unwrap();
+        phone.arrive(2, "In front");
+        assert_eq!(phone.synced(NOON), []);
+        beside.set_in_front(false, "UTC").unwrap();
+        phone.arrive(3, "Second");
+        let second = phone.synced(NOON);
+        assert_eq!(said(&second), [("Inès Laurent", "Second")]);
+        assert_ne!(first[0].id, second[0].id);
+        let ids = vec![first[0].id, second[0].id];
+        assert_eq!(beside.remove_account(phone.account()).unwrap(), ids);
+    }
+
+    #[test]
+    fn a_running_sync_tells_what_is_judged_and_what_an_earlier_one_left() {
+        let phone = listening();
+        let account = AccountId(phone.account());
+        let shared = phone.store.shared.clone();
+        let mut herald = Herald::new(shared, account, phone.store.place.clone());
+        let mut hear = |report| said(&herald.tell(&Heard::Report(report)).unwrap().raise).len();
+        phone.arrive(1, "Left");
+        assert_eq!(hear(Report::Sync(account, SyncEvent::Watching)), 0);
+        phone.judge();
+        let late = phone.arrive(2, "Came");
+        assert_eq!(hear(Report::Filtered), 1);
+        let arrived = InboxChange::Arrived(vec![late]);
+        assert_eq!(hear(Report::Inbox(arrived)), 1);
+        assert_eq!(hear(Report::Filtered), 0);
+    }
+
+    #[test]
+    fn mail_the_junk_filter_has_yet_to_judge_waits_for_it_though_the_rules_are_done() {
+        let phone = listening();
+        let account = AccountId(phone.account());
+        let trusts = |settings: &mut Settings| settings.junk.trust_server(account, true);
+        phone.store.lock().change_settings(trusts).unwrap();
+        let shared = phone.store.shared.clone();
+        let mut herald = Herald::new(shared, account, phone.store.place.clone());
+        let mut raised = || herald.tell(&Heard::Report(Report::Filtered)).unwrap().raise.len();
+        phone.arrive(1, "Perhaps junk");
+        phone.judge();
+        assert_eq!(raised(), 0);
+        let mut store = phone.store.lock();
+        let due = store.junk_wanted(account).unwrap();
+        store.keep_in_inbox(due[0]).unwrap();
+        drop(store);
+        assert_eq!(raised(), 1);
+    }
+
+    #[test]
+    fn a_zone_merle_does_not_know_is_the_one_the_phone_is_set_to() {
+        assert_eq!(zone_called("Europe/Paris").iana_name(), Some("Europe/Paris"));
+        let phones = TimeZone::try_system().unwrap_or(TimeZone::UTC);
+        assert_eq!(zone_called("Mars/Olympus_Mons"), phones);
     }
 }

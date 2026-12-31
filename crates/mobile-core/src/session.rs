@@ -8,11 +8,13 @@ use engine::{Account, AccountId, Error, SyncEvent, Wake};
 use mail_service::{Report, Sending, Status, Worker};
 use mail_store::{Key, Store};
 use tokio::runtime::Runtime;
+use tokio::task::JoinHandle;
 
 use crate::compose::save_to_server;
 use crate::notices::{Heard, Herald};
+use crate::shared::Shared;
 use crate::sync::{Busy, explain};
-use crate::{MailError, MailStore, Notice};
+use crate::{MailError, MailNotice, MailStore};
 
 /// What a running sync has to say.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -23,7 +25,10 @@ pub enum SyncNews {
     Changed,
     /// Notifications of new mail to show, and those whose mail was read or has gone, by their ids. None are
     /// shown while the app is in front ([`MailStore::set_in_front`]).
-    Notices { raise: Vec<Notice>, withdraw: Vec<u64> },
+    Notices {
+        raise: Vec<MailNotice>,
+        withdraw: Vec<u64>,
+    },
     /// The whole Inbox is here, and new mail comes as it arrives.
     InStep,
     /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
@@ -51,7 +56,15 @@ pub trait SyncWatcher: Send + Sync {
 /// A running sync. It ends when it is stopped or let go of; one started later goes on where it was.
 #[derive(uniffi::Object)]
 pub struct Syncing {
-    running: Mutex<Option<(Worker, Runtime, Busy)>>,
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    worker: Worker,
+    runtime: Runtime,
+    /// Tells the app what is heard of the sync.
+    hearing: JoinHandle<()>,
+    _busy: Busy,
 }
 
 #[uniffi::export]
@@ -65,7 +78,7 @@ impl MailStore {
         password: Option<String>,
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
-        let busy = Busy::with(&self.syncing, AccountId(account));
+        let busy = Busy::with(&self.shared.syncing, AccountId(account));
         let (account, login) = self.login(AccountId(account), password)?;
         self.wake_snoozed()?;
         {
@@ -74,13 +87,14 @@ impl MailStore {
             save_owed(&mut store, &account, &owed);
         }
         let (runtime, worker, mut reports) = self.work(&account, login);
-        let (wake, place, queued) = (worker.waker(), self.place.clone(), self.queued.clone());
-        let mut herald = Herald::new(self.notices.clone(), account.id, self.place.clone());
-        runtime.spawn(async move {
+        let (wake, place, shared) = (worker.waker(), self.place.clone(), self.shared.clone());
+        let mut herald = Herald::new(shared.clone(), account.id, self.place.clone());
+        let mut telling = Some(Busy::with(&shared.telling, account.id));
+        let hearing = runtime.spawn(async move {
             let mut failed = HashSet::new();
             let mut follow = |report| {
                 if let Report::Sending(_, drafts) = report {
-                    let news = after_sending(drafts, &account, &place, &queued);
+                    let news = after_sending(drafts, &account, &place, &shared);
                     wake();
                     return news;
                 }
@@ -101,7 +115,11 @@ impl MailStore {
             };
             while let Some(heard) = herald.next(&mut reports).await {
                 // Those that couldn't be written down aren't told, as they could be told again.
-                let told = herald.tell(&heard, true).unwrap_or_default();
+                let told = herald.tell(&heard).unwrap_or_default();
+                // What comes from now on is for a check to tell of.
+                if let Heard::Report(Report::Stopped(..)) = heard {
+                    telling.take();
+                }
                 if let Heard::Report(report) = heard {
                     let news = follow(report);
                     news.into_iter().for_each(|news| watcher.heard(news));
@@ -115,7 +133,12 @@ impl MailStore {
             }
         });
         Ok(Arc::new(Syncing {
-            running: Mutex::new(Some((worker, runtime, busy))),
+            running: Mutex::new(Some(Running {
+                worker,
+                runtime,
+                hearing,
+                _busy: busy,
+            })),
         }))
     }
 
@@ -129,7 +152,7 @@ impl MailStore {
             store.forget_searches()?;
         }
         // The account is gone whatever becomes of its notices, whose mail nothing finds any more.
-        Ok(self.notices.forget(AccountId(account)).unwrap_or_default())
+        Ok(self.shared.notices.forget(AccountId(account)).unwrap_or_default())
     }
 }
 
@@ -138,7 +161,7 @@ impl Syncing {
     /// Sends what was done and written on the phone now, or connects again now rather than after a pause.
     pub fn wake(&self) {
         self.ask(Wake::Replay);
-        if let Some((worker, ..)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(Running { worker, .. }) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             worker.send_due();
         }
     }
@@ -151,8 +174,18 @@ impl Syncing {
     /// Ends the sync, and returns once it writes nothing to the store any more.
     pub fn stop(&self) {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some((worker, runtime, _busy)) = running {
-            runtime.block_on(worker.stop());
+        if let Some(Running {
+            worker,
+            runtime,
+            hearing,
+            _busy,
+        }) = running
+        {
+            runtime.block_on(async {
+                worker.stop().await;
+                // What was heard until then is still told, and written down as told.
+                hearing.await.ok();
+            });
             // Its threads end now, not when the app lets go of this. A name being looked up isn't waited for.
             runtime.shutdown_background();
         }
@@ -161,7 +194,7 @@ impl Syncing {
 
 impl Syncing {
     fn ask(&self, wake: Wake) {
-        if let Some((worker, ..)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(Running { worker, .. }) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             worker.ask(wake);
         }
     }
@@ -197,9 +230,9 @@ pub(crate) fn after_sending(
     drafts: Vec<(u64, Sending)>,
     account: &Account,
     place: &(PathBuf, Key),
-    queued: &Mutex<HashSet<u64>>,
+    shared: &Shared,
 ) -> Vec<SyncNews> {
-    let news = of_sending(drafts, &mut queued.lock().unwrap_or_else(PoisonError::into_inner));
+    let news = of_sending(drafts, &mut shared.queued());
     // What can't be tidied now is by the next sync.
     if let Ok(mut store) = Store::open(&place.0, &place.1) {
         tidy(&mut store, account, &news).ok();

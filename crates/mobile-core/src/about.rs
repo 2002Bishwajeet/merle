@@ -69,6 +69,9 @@ mod tests {
         let included = included_code();
         let named = |name: &str| included.iter().filter(|code| code.name == name).count();
         assert_eq!((named("jiff"), named("uniffi")), (1, 1));
+        // C sources that only a build script depends on, but not what builds them.
+        assert_eq!((named("openssl-src"), named("sqlcipher-src")), (1, 1));
+        assert_eq!((named("cc"), named("pkg-config")), (0, 0));
         // Merle's own crates are under its own licence, and the test server isn't in the apps.
         assert_eq!(
             (named("engine"), named("mobile-core"), named("fixture")),

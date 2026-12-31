@@ -357,8 +357,7 @@ fn new_mail_is_told_once_by_a_check_or_a_running_sync_and_never_in_front() {
         let news = next();
         assert!(!matches!(news, SyncNews::Notices { .. }), "{news:?}");
     }
-    // Until the junk filter is done with it, and the sync heard of it.
-    std::thread::sleep(Duration::from_secs(5));
+    // The junk filter may still be at it: what is here as the app leaves counts as seen all the same.
     store.set_in_front(false, "UTC").unwrap();
     bob_writes("In the background");
     let told = loop {

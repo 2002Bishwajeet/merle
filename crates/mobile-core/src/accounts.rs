@@ -89,16 +89,17 @@ impl MailStore {
         let (account, store) = (AccountId(account), self.lock());
         Ok(AccountRemoval {
             drafts: count(store.count_drafts_kept_here(account)?),
-            to_send: count(store.drafts_to_send(account)?.len()),
+            to_send: count(store.count_drafts_to_send(account)?),
         })
     }
 }
 
 impl MailStore {
-    /// Has `account` use `servers`, which took its password.
+    /// Has `account` use `servers`, which took its password. What was done here that the old server wasn't told of yet
+    /// is dropped with its mail when the account moves, as on the desktop.
     fn keep_servers(&self, account: AccountId, servers: Servers) -> Result<Vec<u64>, MailError> {
         // Held to the end: a sync that starts now waits, and reads the new servers.
-        let syncing = self.syncing.lock();
+        let syncing = self.shared.syncing.lock();
         let mut store = self.lock();
         let before = account_in(&store, account)?;
         let mut changed = before.clone();
@@ -109,12 +110,12 @@ impl MailStore {
                 "Merle is still getting this account's mail. Try again in a moment.",
             ));
         }
-        let withdrawn = match moves {
-            true => self.notices.forget(account)?,
-            false => Vec::new(),
-        };
         account::replace(&mut store, &before, &mut changed)?;
-        Ok(withdrawn)
+        // The account has moved whatever becomes of its notices, whose mail nothing finds any more.
+        Ok(match moves {
+            true => self.shared.notices.forget(account).unwrap_or_default(),
+            false => Vec::new(),
+        })
     }
 }
 
@@ -122,8 +123,6 @@ impl MailStore {
 mod tests {
     use std::sync::Arc;
     use std::time::{Duration, SystemTime};
-
-    use engine::InboxChange;
 
     use super::*;
     use crate::notices::News;
@@ -138,13 +137,17 @@ mod tests {
         /// A notice of an email in the Inbox, and its id.
         fn told(&self) -> u64 {
             self.store.set_notices_on(true).unwrap();
-            let change = InboxChange::Arrived(vec![self.arrive(1, "Hello")]);
+            self.arrive(1, "Hello");
             let news = News {
-                change: Some(&change),
+                arrived: Some((AccountId(self.account()), None)),
                 ..News::default()
             };
             let store = self.store.lock();
-            let told = self.store.notices.tell(&store, SystemTime::now(), Some(&news));
+            let told = self
+                .store
+                .shared
+                .notices
+                .tell(&store, SystemTime::now(), Some(&news));
             told.unwrap().raise[0].id
         }
     }
@@ -176,6 +179,23 @@ mod tests {
     }
 
     #[test]
+    fn an_account_moves_though_its_notices_cannot_be_written_down_and_they_go_later() {
+        let phone = empty_inbox();
+        let account = AccountId(phone.account());
+        let notice = phone.told();
+        let blocked = phone.directory.path().join("notifications.new");
+        std::fs::create_dir(&blocked).unwrap();
+        let elsewhere = Servers {
+            imap_host: "imap.example.net".to_owned(),
+            ..phone.servers()
+        };
+        let withdrawn = phone.store.keep_servers(account, elsewhere.clone()).unwrap();
+        assert_eq!((withdrawn, phone.servers()), (Vec::new(), elsewhere));
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(phone.store.set_in_front(true, "UTC").unwrap(), [notice]);
+    }
+
+    #[test]
     fn another_user_of_the_same_server_starts_without_mail_too() {
         let phone = empty_inbox();
         let servers = Servers {
@@ -202,7 +222,7 @@ mod tests {
             ..phone.servers()
         };
         // Even while it syncs, as that goes on at the same place.
-        let _busy = Busy::with(&phone.store.syncing, account);
+        let _busy = Busy::with(&phone.store.shared.syncing, account);
         assert_eq!(
             phone.store.keep_servers(account, servers.clone()).unwrap(),
             [0; 0]
@@ -220,7 +240,8 @@ mod tests {
             imap_host: "imap.example.net".to_owned(),
             ..before.clone()
         };
-        let busy = Busy::with(&phone.store.syncing, account);
+        // One that another store of this process runs counts too.
+        let busy = Busy::with(&phone.beside().shared.syncing, account);
         let refused = phone.store.keep_servers(account, elsewhere.clone());
         assert!(matches!(refused, Err(MailError::CannotDo { .. })), "{refused:?}");
         assert_eq!(phone.servers(), before);
@@ -229,9 +250,9 @@ mod tests {
         phone.restart();
 
         let store = Arc::new(phone.store);
-        let moving = store.syncing.lock();
+        let moving = store.shared.syncing.lock();
         let syncing = store.clone();
-        let sync = std::thread::spawn(move || Busy::with(&syncing.syncing, account));
+        let sync = std::thread::spawn(move || Busy::with(&syncing.shared.syncing, account));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!sync.is_finished());
         drop(moving);
