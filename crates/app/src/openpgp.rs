@@ -705,6 +705,7 @@ pub(crate) mod tests {
                 vec![id],
                 Trust {
                     encrypted: true,
+                    quantum_safe: Some(false),
                     ..Trust::default()
                 },
                 Some("Hello Ann,\r\n\r\nthe budget is attached.\r\n\r\nBob"),

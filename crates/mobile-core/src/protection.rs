@@ -144,8 +144,8 @@ fn encryption(trust: &Trust, smime: bool) -> Option<Fact> {
             format!(
                 "Mail servers can't read the text. They can see who wrote to whom, and when. {}",
                 match trust.quantum_safe {
-                    true => "It is also protected against future quantum computers.",
-                    false => "It isn't protected against future quantum computers.",
+                    Some(true) => "It is also protected against future quantum computers.",
+                    _ => "It isn't protected against future quantum computers.",
                 }
             ),
         )
@@ -273,8 +273,8 @@ mod tests {
             encryption(&trust, false).unwrap().detail
         };
         let safe = "It is also protected against future quantum computers.";
-        assert!(detail(true).ends_with(safe), "{}", detail(true));
+        assert!(detail(Some(true)).ends_with(safe), "{}", detail(Some(true)));
         let unsafe_ = "It isn't protected against future quantum computers.";
-        assert!(detail(false).ends_with(unsafe_), "{}", detail(false));
+        assert!(detail(Some(false)).ends_with(unsafe_), "{}", detail(Some(false)));
     }
 }

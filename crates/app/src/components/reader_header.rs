@@ -131,10 +131,9 @@ fn sender_details(sender: &Sender) -> SharedString {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Whether an encrypted message stays closed to a quantum computer, for who looks closer. `None` when it isn't
-/// encrypted or couldn't be decrypted.
+/// Whether an encrypted message stays closed to a quantum computer, for who looks closer.
 fn protection_details(trust: &Trust) -> Option<SharedString> {
-    (trust.encrypted && trust.undecryptable.is_none()).then(|| match trust.quantum_safe {
+    trust.quantum_safe.map(|safe| match safe {
         true => text!("trust.quantum_safe"),
         false => text!("trust.not_quantum_safe"),
     })
@@ -547,24 +546,22 @@ mod tests {
 
     #[test]
     fn the_details_of_encrypted_mail_say_whether_it_is_quantum_safe() {
-        let details = |encrypted, quantum_safe, undecryptable| {
+        let details = |quantum_safe| {
             protection_details(&Trust {
-                encrypted,
+                encrypted: true,
                 quantum_safe,
-                undecryptable,
                 ..Trust::default()
             })
         };
         assert_eq!(
-            details(true, true, None).unwrap(),
+            details(Some(true)).unwrap(),
             "Protected against future quantum computers"
         );
         assert_eq!(
-            details(true, false, None).unwrap(),
+            details(Some(false)).unwrap(),
             "Not protected against future quantum computers"
         );
-        assert_eq!(details(true, false, Some(Undecryptable::NoKey)), None);
-        assert_eq!(details(false, false, None), None);
+        assert_eq!(details(None), None);
     }
 
     #[test]

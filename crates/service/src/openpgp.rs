@@ -308,7 +308,7 @@ fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact:
     };
     Trust {
         encrypted: opened.encrypted,
-        quantum_safe: opened.quantum_safe,
+        quantum_safe: opened.encrypted.then_some(opened.quantum_safe),
         signature,
         subject_signed: opened.subject_signed,
         protected_part: opened.message.protected_part,
@@ -680,7 +680,7 @@ mod tests {
             let trust = read(raw, Some(&address(BOB)), None, &mut store).trust;
             assert_eq!(
                 (trust.encrypted, trust.quantum_safe),
-                (true, quantum_safe),
+                (true, Some(quantum_safe)),
                 "{to}"
             );
         }
