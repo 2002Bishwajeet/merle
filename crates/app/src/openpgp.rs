@@ -1,26 +1,21 @@
 //! OpenPGP between the store and the screens (SPEC §3.6): reading protected mail with the keys
-//! kept in the store, the keys compose and Settings show, and the keys Autocrypt headers offer.
-//! `mail_service` protects outgoing mail. Secret keys never leave the encrypted store (ADR-0003).
+//! kept in the store, the keys compose shows, and the keys Autocrypt headers offer. `mail_service`
+//! protects outgoing mail and has the keys Settings shows. Secret keys never leave the encrypted store
+//! (ADR-0003).
 
-use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
+use engine::{Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
-use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key};
+use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::openpgp::usable_keys;
 pub use mail_service::openpgp::{KeyStatus, Keys, Readable, key_status, outgoing, own_keys, read};
-use mail_service::openpgp::{contact_key, decide, usable_keys};
-use mail_service::{put_in_place, staged};
-use mail_store::{KeptKey, Store};
+use mail_service::{keyring, put_in_place, staged};
+use mail_store::Store;
 
 use crate::reasons::said;
-
-/// Whether `armored` is a secret key by its armor header.
-pub fn holds_secret_key(armored: &str) -> bool {
-    armored.contains("PRIVATE KEY BLOCK")
-}
 
 /// Whether `key` can do now what `does` asks, [`PublicKey::signs_for`] or
 /// [`PublicKey::encrypts_for`], for any of its addresses.
@@ -39,129 +34,6 @@ pub fn origin_label(origin: KeyOrigin) -> SharedString {
     }
 }
 
-/// A contact's key as Settings lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContactKey {
-    /// The address it is kept for.
-    pub email: String,
-    pub fingerprint: Fingerprint,
-    pub origin: KeyOrigin,
-    pub acceptance: Acceptance,
-    /// When the user verified it, if they did and the date was kept.
-    pub checked_at: Option<SystemTime>,
-    /// The fingerprint of a different key Autocrypt offered since, until the user reviews it.
-    pub pending: Option<Fingerprint>,
-    /// Whether mail to the address was encrypted to it when it was read.
-    pub encrypts: bool,
-}
-
-/// Every contact's key. Reads and checks each one, and Autocrypt adds one for every sender that
-/// offers a key: call it off the UI thread.
-pub fn contact_keys(store: &Store) -> Result<Vec<ContactKey>, String> {
-    let now = SystemTime::now();
-    let keys = store.public_keys().map_err(said)?;
-    Ok(keys
-        .into_iter()
-        .filter_map(|(email, kept)| read_contact_key(email, kept, now))
-        .collect())
-}
-
-/// The key `kept` for `email`, read and checked, or `None` when it can't be.
-pub(crate) fn read_contact_key(email: String, kept: KeptKey, now: SystemTime) -> Option<ContactKey> {
-    let key = PublicKey::from_bytes(&kept.key).ok()?;
-    Some(ContactKey {
-        encrypts: kept.acceptance.encrypts(kept.origin) && key.encrypts_for(&email, now),
-        email,
-        fingerprint: key.fingerprint(),
-        origin: kept.origin,
-        acceptance: kept.acceptance,
-        checked_at: kept.checked_at,
-        pending: kept
-            .pending
-            .and_then(|pending| Some(PublicKey::from_bytes(&pending).ok()?.fingerprint())),
-    })
-}
-
-/// Records what the user decided about the key kept for `email`, whose fingerprint is `shown`.
-pub fn set_acceptance(
-    store: &mut Store,
-    email: &str,
-    shown: &Fingerprint,
-    acceptance: Acceptance,
-) -> Result<(), String> {
-    was_decided(decide(store, email, shown, acceptance))
-}
-
-/// Uses the key pending for `email`, whose fingerprint is `shown`, in place of the one kept: the user
-/// compared it, so it is verified. Or drops it.
-pub fn decide_pending_key(
-    store: &mut Store,
-    email: &str,
-    shown: &Fingerprint,
-    use_it: bool,
-) -> Result<(), String> {
-    let kept = store.public_key(email).map_err(said)?;
-    let pending = still_shown(kept.and_then(|kept| kept.pending), shown)?;
-    was_decided(match use_it {
-        true => store.use_pending_key(email, &pending),
-        false => store.dismiss_pending_key(email, &pending),
-    })
-}
-
-/// Refuses a decision on a key that isn't the one `shown`: mail read since it was may have offered
-/// another.
-fn still_shown(key: Option<Vec<u8>>, shown: &Fingerprint) -> Result<Vec<u8>, String> {
-    key.filter(|key| PublicKey::from_bytes(key).is_ok_and(|key| key.fingerprint() == *shown))
-        .ok_or_else(|| text!("contacts.changed_since").into())
-}
-
-/// What a decision on a key came to: the store takes none on a key that mail replaced since it was read.
-fn was_decided(decided: mail_store::Result<bool>) -> Result<(), String> {
-    match decided.map_err(said)? {
-        true => Ok(()),
-        false => Err(text!("contacts.changed_since").into()),
-    }
-}
-
-/// The key kept for a contact's `email`, armored.
-pub fn armored_contact_key(store: &Store, email: &str) -> Result<String, String> {
-    let contact =
-        contact_key(store, email).ok_or_else(|| text!("keys.none_kept", email = email).to_string())?;
-    contact.key.to_armored().map_err(said)
-}
-
-/// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
-/// any address in a user ID, so a key naming several is kept only for those without another key;
-/// a key naming one address replaces that address's key.
-pub fn import_public_key(store: &mut Store, armored: &str) -> Result<String, String> {
-    let key = PublicKey::from_armored(armored).map_err(|_| text!("keys.not_a_public_key").to_string())?;
-    let emails = key.emails();
-    if emails.is_empty() {
-        return Err(text!("keys.names_nobody").into());
-    }
-    let (imported, kept): (Vec<String>, Vec<String>) = emails.iter().cloned().partition(|email| {
-        emails.len() == 1
-            || contact_key(store, email).is_none_or(|other| other.key.fingerprint() == key.fingerprint())
-    });
-    if imported.is_empty() {
-        return Err(text!("keys.nothing_imported", addresses = kept.join(", ")).into());
-    }
-    let bytes = key.to_bytes().map_err(said)?;
-    for email in &imported {
-        store.import_public_key(email, &bytes).map_err(said)?;
-    }
-    let imported = imported.join(", ");
-    Ok(match kept.is_empty() {
-        true => text!("keys.imported", addresses = imported),
-        false => text!(
-            "keys.imported_some",
-            addresses = imported,
-            others = kept.join(", ")
-        ),
-    }
-    .into())
-}
-
 /// Writes the secret key with `fingerprint` to the file `to`, armored and protected with
 /// `passphrase`, readable by the user alone, and then records it as the key's last backup.
 /// Protecting it runs the key's S2K: call it off the UI thread.
@@ -171,223 +43,14 @@ pub fn back_up(
     passphrase: &str,
     to: &Path,
 ) -> Result<(), String> {
-    let keys = ReadOnlyKeys(store.secret_keys().map_err(said)?);
-    let armored = mail_pgp::export_secret_key(fingerprint, passphrase, &keys).map_err(said)?;
+    let backup = keyring::back_up(store, fingerprint, passphrase).map_err(said)?;
     let mut file = staged(to).map_err(said)?;
-    file.write_all(armored.as_bytes()).map_err(said)?;
+    file.write_all(backup.armored.as_bytes()).map_err(said)?;
     put_in_place(file, to).map_err(said)?;
-    if let Err(error) = record_backup(store, fingerprint, &keys) {
+    if let Err(error) = backup.record(store) {
         log::warn!("a key's backup was written, but its date wasn't kept: {error}");
     }
     Ok(())
-}
-
-/// A failure is told in English, for the log.
-fn record_backup(store: &mut Store, fingerprint: &Fingerprint, keys: &ReadOnlyKeys) -> Result<(), String> {
-    let held = mail_pgp::public_keys(keys)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .find(|key| key.fingerprint() == *fingerprint)
-        .ok_or("the key is gone")?;
-    let held = held.to_bytes().map_err(|error| error.to_string())?;
-    store
-        .record_key_backup(&fingerprint.0, &held)
-        .map_err(|error| error.to_string())
-}
-
-/// How long before a key expires its owner is asked to extend it.
-const EXPIRES_SOON: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// What the user's S/MIME certificates that are valid now do for the mail of an address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Certified {
-    Signs,
-    SignsAndEncrypts,
-}
-
-/// How it stands with the key of one of the user's addresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyState {
-    NoKey,
-    /// No key, but an S/MIME certificate instead.
-    Certificate(Certified),
-    NotBackedUp,
-    /// The last backup was written then.
-    BackedUp(SystemTime),
-    /// In use, but for 30 days at most.
-    Expires(SystemTime),
-    /// In use, but what it signs with is for 30 days at most.
-    SigningExpires(SystemTime),
-    Expired(SystemTime),
-    /// It still signs, but what it encrypts with expired then.
-    EncryptionExpired(SystemTime),
-    /// Mail can still be encrypted to it, but what it signs with expired then.
-    SigningExpired(SystemTime),
-    CannotEncrypt,
-    CannotSign,
-    Revoked,
-    /// The key is for an address the user has no account for.
-    OtherAddress,
-    /// Mail from the key's address uses another one.
-    Replaced,
-}
-
-/// What to do first about a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyStep {
-    Create,
-    BackUp,
-    Extend,
-}
-
-impl KeyState {
-    /// What the key needs, if anything.
-    pub fn next(self) -> Option<KeyStep> {
-        match self {
-            Self::NoKey
-            | Self::Certificate(Certified::Signs)
-            | Self::CannotEncrypt
-            | Self::CannotSign
-            | Self::Revoked
-            | Self::OtherAddress => Some(KeyStep::Create),
-            Self::NotBackedUp => Some(KeyStep::BackUp),
-            Self::Expires(_)
-            | Self::SigningExpires(_)
-            | Self::Expired(_)
-            | Self::EncryptionExpired(_)
-            | Self::SigningExpired(_) => Some(KeyStep::Extend),
-            Self::BackedUp(_) | Self::Certificate(Certified::SignsAndEncrypts) | Self::Replaced => None,
-        }
-    }
-
-    /// The day the state is about, when the key or a part of it expires or did.
-    pub fn ends(self) -> Option<SystemTime> {
-        match self {
-            Self::Expires(at)
-            | Self::SigningExpires(at)
-            | Self::Expired(at)
-            | Self::EncryptionExpired(at)
-            | Self::SigningExpired(at) => Some(at),
-            _ => None,
-        }
-    }
-}
-
-/// Whether mail from an address of the key with `fingerprint`, one of the user's `own`, uses it at `now`.
-pub fn mail_uses(own: &[PublicKey], fingerprint: &Fingerprint, now: SystemTime) -> bool {
-    let Some(key) = own.iter().find(|key| key.fingerprint() == *fingerprint) else {
-        return false;
-    };
-    key.emails().iter().any(|email| {
-        own_signing_key(own, email, now) == Some(key) || own_encryption_key(own, email, now) == Some(key)
-    })
-}
-
-/// The user's keys, and what tells how each stands.
-pub struct OwnKeys<'k, 'a> {
-    pub keys: &'k [PublicKey],
-    /// When the last backup of each was written.
-    pub backups: &'a HashMap<Fingerprint, SystemTime>,
-    /// Every address the user sends from.
-    pub addresses: &'a [String],
-    pub now: SystemTime,
-}
-
-impl<'k> OwnKeys<'k, '_> {
-    /// The key of the user's address `email` and how it stands: the one its mail uses, or else the one
-    /// that could last. `certificate` is what its S/MIME certificates do.
-    pub fn of(&self, email: &str, certificate: Option<Certified>) -> (KeyState, Option<&'k PublicKey>) {
-        let signs = own_signing_key(self.keys, email, self.now);
-        match (signs, own_encryption_key(self.keys, email, self.now)) {
-            (Some(signer), Some(key)) => (self.in_use(key, signer == key), Some(key)),
-            (Some(key), None) => (self.only_signs(key, email), Some(key)),
-            (None, Some(key)) => {
-                let state = key
-                    .signs_until(self.now)
-                    .filter(|until| *until <= self.now)
-                    .map_or(KeyState::CannotSign, KeyState::SigningExpired);
-                (state, Some(key))
-            }
-            (None, None) => match (self.lapsed(email), certificate) {
-                (Some((state, key)), _) => (state, Some(key)),
-                (None, Some(does)) => (KeyState::Certificate(does), None),
-                (None, None) if self.keys.iter().any(|key| self.is_foreign(key)) => {
-                    (KeyState::OtherAddress, None)
-                }
-                (None, None) => (KeyState::NoKey, None),
-            },
-        }
-    }
-
-    /// How it stands with `key`, which [`Self::of`] gives for none of the accounts. It may still sign their
-    /// mail, when another key encrypts it.
-    pub fn spare(&self, key: &PublicKey) -> KeyState {
-        let used = self.addresses.iter().find_map(|email| {
-            let (state, theirs) = self.of(email, None);
-            (theirs == Some(key)).then_some(state)
-        });
-        let signs = || {
-            let signed = |email: &&String| own_signing_key(self.keys, email, self.now) == Some(key);
-            let email = self.addresses.iter().find(signed)?;
-            Some(self.only_signs(key, email))
-        };
-        match used.or_else(signs) {
-            Some(state) => state,
-            None if self.is_foreign(key) => KeyState::OtherAddress,
-            None => KeyState::Replaced,
-        }
-    }
-
-    fn is_foreign(&self, key: &PublicKey) -> bool {
-        !self.addresses.iter().any(|email| key.has_email(email))
-    }
-
-    /// How it stands with `key`, which mail is encrypted to, and signed with too if it `signs`.
-    fn in_use(&self, key: &PublicKey, signs: bool) -> KeyState {
-        let soon = |until: &SystemTime| *until <= self.now + EXPIRES_SOON;
-        let encrypts_until = key.encrypts_until(self.now).filter(soon);
-        let signs_until = key.signs_until(self.now).filter(|until| signs && soon(until));
-        match (encrypts_until, signs_until) {
-            (Some(at), Some(signing)) if signing < at => KeyState::SigningExpires(signing),
-            (Some(at), _) => KeyState::Expires(at),
-            (None, Some(signing)) => KeyState::SigningExpires(signing),
-            (None, None) => self
-                .backups
-                .get(&key.fingerprint())
-                .map_or(KeyState::NotBackedUp, |at| KeyState::BackedUp(*at)),
-        }
-    }
-
-    /// How it stands with `key`, which signs mail from `email` but can't encrypt it.
-    fn only_signs(&self, key: &PublicKey, email: &str) -> KeyState {
-        self.stopped_encrypting(key, email)
-            .map_or(KeyState::CannotEncrypt, KeyState::EncryptionExpired)
-    }
-
-    /// When `key` stopped encrypting for `email`, if extending it is all that takes to encrypt again.
-    fn stopped_encrypting(&self, key: &PublicKey, email: &str) -> Option<SystemTime> {
-        match key.check_encrypts_for(email, self.now) {
-            Err(Unusable::Expired | Unusable::NoEncryptionSubkey) => {
-                key.encrypts_until(self.now).filter(|until| *until <= self.now)
-            }
-            _ => None,
-        }
-    }
-
-    /// The key for `email` when none can be used now: the one that expired last, or else any.
-    fn lapsed(&self, email: &str) -> Option<(KeyState, &'k PublicKey)> {
-        let theirs = self.keys.iter().filter(|key| key.has_email(email));
-        let key = theirs.max_by_key(|key| self.stopped_encrypting(key, email))?;
-        let state = match (
-            self.stopped_encrypting(key, email),
-            key.check_encrypts_for(email, self.now),
-        ) {
-            (Some(at), _) => KeyState::Expired(at),
-            (None, Err(Unusable::Revoked)) => KeyState::Revoked,
-            _ => KeyState::CannotEncrypt,
-        };
-        Some((state, key))
-    }
 }
 
 /// One way a draft is protected, without words: the language can change while it waits for approval.
@@ -468,15 +131,17 @@ pub(crate) fn protections(store: &Store, draft: &LocalDraft) -> Vec<Protection> 
 pub(crate) mod tests {
     use engine::Query;
     use mail_mime::Draft;
-    use mail_service::openpgp::recipient_key;
+    use mail_pgp::Unusable;
+    use mail_service::keyring::import_public_key;
+    use mail_service::openpgp::contact_key;
+    use mail_service::smime;
     use mail_service::trust::{Signature, Trust, Undecryptable};
     use mail_smime::testing::{Ca, pkcs12};
     use mail_store::{Key, Order};
     use tempfile::TempDir;
 
     use super::*;
-    use crate::smime;
-    use crate::texts::tests::{as_written, in_the_test_language};
+    use crate::texts::tests::as_written;
 
     fn protection_lines(store: &Store, draft: &LocalDraft) -> Vec<(&'static str, String)> {
         as_written(protections(store, draft).iter().map(Protection::line))
@@ -508,25 +173,6 @@ pub(crate) mod tests {
         let (dir, mut store) = store();
         let key = mail_pgp::generate_key(owner, &mut Keys(&mut store)).unwrap();
         (dir, store, key)
-    }
-
-    fn contact(email: &str, key: &PublicKey) -> ContactKey {
-        ContactKey {
-            email: email.into(),
-            fingerprint: key.fingerprint(),
-            origin: KeyOrigin::Imported,
-            acceptance: Acceptance::Verified,
-            checked_at: None,
-            pending: None,
-            encrypts: true,
-        }
-    }
-
-    /// Bob's store with `key` kept for `email` as found on WKD, decided as `acceptance`.
-    fn found(store: &mut Store, email: &str, key: &PublicKey, acceptance: Acceptance) {
-        let key = key.to_bytes().unwrap();
-        store.keep_found_key(email, &key, KeyOrigin::Wkd).unwrap();
-        store.set_acceptance(email, &key, acceptance).unwrap();
     }
 
     fn draft(from: Address, to: Address, encrypt: bool, sign: bool) -> (Draft, LocalDraft) {
@@ -778,243 +424,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn each_state_of_a_key_has_its_next_step() {
-        use mail_pgp::testing::{Subkey, TestKey, day};
-        let ann = || TestKey::new(&["ann@example.org"]);
-        let older = || ann().certify(1, Some(20));
-        let signing_until =
-            |days| TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(days));
-        let now = day(100);
-        let of = |keys: &[TestKey], backed_up: bool, certificate: Option<Certified>| {
-            let keys: Vec<_> = keys.iter().map(TestKey::public_key).collect();
-            let backups = keys
-                .iter()
-                .filter(|_| backed_up)
-                .map(|key| (key.fingerprint(), day(50)))
-                .collect();
-            let addresses = ["ann@example.org".to_owned(), "bob@example.org".to_owned()];
-            let own = OwnKeys {
-                keys: &keys,
-                backups: &backups,
-                addresses: &addresses,
-                now,
-            };
-            let (state, key) = own.of("ann@example.org", certificate);
-            let which = key.map(|key| keys.iter().position(|other| other == key).unwrap());
-            (state, state.next(), which)
-        };
-        let table = [
-            (of(&[], false, None), KeyState::NoKey, Some(KeyStep::Create), None),
-            (
-                of(&[ann()], false, None),
-                KeyState::NotBackedUp,
-                Some(KeyStep::BackUp),
-                Some(0),
-            ),
-            (
-                of(&[ann()], true, None),
-                KeyState::BackedUp(day(50)),
-                None,
-                Some(0),
-            ),
-            (
-                of(&[ann().certify(1, Some(131))], true, None),
-                KeyState::BackedUp(day(50)),
-                None,
-                Some(0),
-            ),
-            (
-                of(&[ann().certify(1, Some(130))], true, None),
-                KeyState::Expires(day(130)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(&[older(), ann().certify(1, Some(60))], true, None),
-                KeyState::Expired(day(60)),
-                Some(KeyStep::Extend),
-                Some(1),
-            ),
-            (
-                of(&[ann().bind(Subkey::Encryption, 1, Some(130))], true, None),
-                KeyState::Expires(day(130)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(&[ann().bind(Subkey::Encryption, 1, Some(10))], true, None),
-                KeyState::EncryptionExpired(day(10)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(
-                    &[TestKey::with_signing_subkey(&["ann@example.org"])
-                        .bind(Subkey::Encryption, 1, Some(10))
-                        .bind(Subkey::Signing, 1, Some(10))],
-                    true,
-                    None,
-                ),
-                KeyState::Expired(day(10)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(&[ann().revoke_subkey(Subkey::Encryption, 1)], false, None),
-                KeyState::CannotEncrypt,
-                Some(KeyStep::Create),
-                Some(0),
-            ),
-            (
-                of(&[signing_until(10)], false, None),
-                KeyState::SigningExpired(day(10)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(
-                    &[TestKey::with_signing_subkey(&["ann@example.org"]).revoke_subkey(Subkey::Signing, 1)],
-                    false,
-                    None,
-                ),
-                KeyState::CannotSign,
-                Some(KeyStep::Create),
-                Some(0),
-            ),
-            (
-                of(&[signing_until(130)], true, None),
-                KeyState::SigningExpires(day(130)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(&[signing_until(131)], true, None),
-                KeyState::BackedUp(day(50)),
-                None,
-                Some(0),
-            ),
-            (
-                of(
-                    &[signing_until(120).bind(Subkey::Encryption, 1, Some(110))],
-                    true,
-                    None,
-                ),
-                KeyState::Expires(day(110)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(
-                    &[signing_until(110).bind(Subkey::Encryption, 1, Some(120))],
-                    true,
-                    None,
-                ),
-                KeyState::SigningExpires(day(110)),
-                Some(KeyStep::Extend),
-                Some(0),
-            ),
-            (
-                of(
-                    &[ann().revoke_subkey(Subkey::Encryption, 1), signing_until(10)],
-                    true,
-                    None,
-                ),
-                KeyState::BackedUp(day(50)),
-                None,
-                Some(1),
-            ),
-            (
-                of(&[ann().revoke(1)], true, None),
-                KeyState::Revoked,
-                Some(KeyStep::Create),
-                Some(0),
-            ),
-            (
-                of(&[TestKey::new(&["ann@example.net"])], true, None),
-                KeyState::OtherAddress,
-                Some(KeyStep::Create),
-                None,
-            ),
-            (
-                of(&[TestKey::new(&["bob@example.org"])], true, None),
-                KeyState::NoKey,
-                Some(KeyStep::Create),
-                None,
-            ),
-            (
-                of(&[], false, Some(Certified::SignsAndEncrypts)),
-                KeyState::Certificate(Certified::SignsAndEncrypts),
-                None,
-                None,
-            ),
-            (
-                of(&[], false, Some(Certified::Signs)),
-                KeyState::Certificate(Certified::Signs),
-                Some(KeyStep::Create),
-                None,
-            ),
-            (
-                of(&[older(), ann()], false, Some(Certified::SignsAndEncrypts)),
-                KeyState::NotBackedUp,
-                Some(KeyStep::BackUp),
-                Some(1),
-            ),
-        ];
-        for (row, (given, state, next, which)) in table.into_iter().enumerate() {
-            assert_eq!(given, (state, next, which), "row {row}");
-        }
-    }
-
-    #[test]
-    fn a_key_no_account_uses_is_in_use_elsewhere_replaced_or_for_another_address() {
-        use mail_pgp::testing::{Subkey, TestKey, day};
-        let keys = [
-            TestKey::new(&["ann@example.org"]).certify(1, Some(20)),
-            TestKey::new(&["ann@example.org"]),
-            TestKey::new(&["alias@example.org"]),
-            TestKey::new(&["ann@example.net"]),
-        ]
-        .map(|key| key.public_key());
-        let own = OwnKeys {
-            keys: &keys,
-            backups: &HashMap::new(),
-            addresses: &["ann@example.org".to_owned(), "alias@example.org".to_owned()],
-            now: day(100),
-        };
-        assert_eq!(
-            [0, 2, 3].map(|key| own.spare(&keys[key])),
-            [KeyState::Replaced, KeyState::NotBackedUp, KeyState::OtherAddress]
-        );
-
-        let encrypts = TestKey::with_signing_subkey(&["ann@example.org"]).bind(Subkey::Signing, 1, Some(10));
-        let signer = || TestKey::new(&["ann@example.org"]);
-        for (signs, state) in [
-            (
-                signer().revoke_subkey(Subkey::Encryption, 1),
-                KeyState::CannotEncrypt,
-            ),
-            (
-                signer().bind(Subkey::Encryption, 1, Some(10)),
-                KeyState::EncryptionExpired(day(10)),
-            ),
-        ] {
-            let keys = [signs.public_key(), encrypts.public_key()];
-            let own = OwnKeys { keys: &keys, ..own };
-            assert_eq!(own.of("ann@example.org", None).1, Some(&keys[1]));
-            assert_eq!(own.spare(&keys[0]), state);
-        }
-    }
-
-    #[test]
-    fn why_a_backup_is_not_dated_is_logged_in_english() {
-        let (_dir, mut store, key) = with_key(&ann());
-        in_the_test_language();
-        let none = ReadOnlyKeys(Vec::new());
-        let failed = record_backup(&mut store, &key.fingerprint(), &none);
-        assert_eq!(failed, Err("the key is gone".to_owned()));
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_backup_can_be_read_by_its_user_only() {
@@ -1172,56 +581,8 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn an_imported_public_key_is_kept_for_its_address() {
-        let (_dir, mut store) = store();
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let note = import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
-        assert_eq!(
-            (note.as_str(), contact_keys(&store).unwrap()),
-            (
-                "Imported the key for bob@example.org.",
-                vec![contact("bob@example.org", &bob_key)]
-            )
-        );
-    }
-
-    #[test]
-    fn a_contact_s_key_is_copied_armored_from_the_store() {
-        let (_dir, mut store) = store();
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
-        let armored = armored_contact_key(&store, "bob@example.org").unwrap();
-        assert_eq!(
-            (
-                PublicKey::from_armored(&armored).unwrap(),
-                armored_contact_key(&store, "carol@example.org")
-            ),
-            (bob_key, Err("No key is kept for carol@example.org.".into()))
-        );
-    }
-
     /// GnuPG's key with the user IDs `Bob <bob@example.org>` and `Boss <boss@example.org>`.
     const BOB_AND_BOSS: &str = include_str!("../tests/fixtures/bob-and-boss.pub.asc");
-
-    #[test]
-    fn importing_a_key_with_another_address_keeps_that_address_s_own_key() {
-        let (_dir, mut store) = store();
-        let (_boss_dir, _, boss_key) = with_key(&address("Boss", "boss@example.org"));
-        import_public_key(&mut store, &boss_key.to_armored().unwrap()).unwrap();
-        let note = import_public_key(&mut store, BOB_AND_BOSS).unwrap();
-        let bob_key = PublicKey::from_armored(BOB_AND_BOSS).unwrap();
-        assert_eq!(
-            (note.as_str(), contact_keys(&store).unwrap()),
-            (
-                "Imported the key for bob@example.org. Kept the other keys of boss@example.org.",
-                vec![
-                    contact("bob@example.org", &bob_key),
-                    contact("boss@example.org", &boss_key)
-                ]
-            )
-        );
-    }
 
     #[test]
     fn mail_is_encrypted_to_the_key_kept_for_each_address() {
@@ -1236,20 +597,6 @@ pub(crate) mod tests {
         let raw = outgoing(&mut store, &built, &local).unwrap();
         let read = read(raw, Some(&ann()), None, &mut boss_store);
         assert_eq!(read.message.text, Some("Meet at noon.".into()));
-    }
-
-    #[test]
-    fn a_key_with_several_addresses_is_kept_for_each_without_another_key() {
-        let (_dir, mut store) = store();
-        let note = import_public_key(&mut store, BOB_AND_BOSS).unwrap();
-        assert_eq!(
-            (
-                note.contains("bob@example.org"),
-                note.contains("boss@example.org"),
-                store.public_keys().unwrap().len()
-            ),
-            (true, true, 2)
-        );
     }
 
     #[test]
@@ -1352,126 +699,6 @@ pub(crate) mod tests {
         assert_eq!(
             (attachments, read.trust.unprotected_attachments, read.raw),
             (vec![(Some("invoice.pdf"), vec![2])], true, raw.into_bytes())
-        );
-    }
-
-    #[test]
-    fn importing_something_else_as_a_public_key_says_so() {
-        let (_dir, mut store) = store();
-        assert_eq!(
-            import_public_key(&mut store, "hello").map(|_| ()),
-            Err("That isn't an armored public key.".into())
-        );
-    }
-
-    #[test]
-    fn a_key_found_online_is_not_encrypted_to_until_accepted() {
-        let (_dir, mut store, _) = with_key(&ann());
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        found(&mut store, "bob@example.org", &bob_key, Acceptance::Undecided);
-        let before = key_status(&mut store, "ann@example.org", &[bob()]);
-        set_acceptance(
-            &mut store,
-            "bob@example.org",
-            &bob_key.fingerprint(),
-            Acceptance::Accepted,
-        )
-        .unwrap();
-        let after = key_status(&mut store, "ann@example.org", &[bob()]);
-        assert_eq!(
-            (before.unaccepted, before.unknown, after.missing),
-            (vec!["bob@example.org".to_owned()], Vec::new(), Vec::new())
-        );
-    }
-
-    #[test]
-    fn a_pending_key_change_warns_and_keeps_encrypting_to_the_accepted_key() {
-        let (_dir, mut store, _) = with_key(&ann());
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        let (_forger_dir, _, forged) = with_key(&bob());
-        let offer = |store: &mut Store, key: &PublicKey, secs: u64| {
-            let sent = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-            store
-                .collect_autocrypt_key("bob@example.org", &key.to_bytes().unwrap(), sent)
-                .unwrap();
-        };
-        offer(&mut store, &bob_key, 100);
-        set_acceptance(
-            &mut store,
-            "bob@example.org",
-            &bob_key.fingerprint(),
-            Acceptance::Accepted,
-        )
-        .unwrap();
-        offer(&mut store, &forged, 200);
-        let status = key_status(&mut store, "ann@example.org", &[bob()]);
-        let own = own_keys(&store).unwrap();
-        assert_eq!(
-            (
-                status.pending,
-                status.missing,
-                recipient_key(&store, &own, "bob@example.org").map(|key| key.fingerprint()),
-                contact_keys(&store).unwrap()
-            ),
-            (
-                vec!["bob@example.org".to_owned()],
-                Vec::new(),
-                Some(bob_key.fingerprint()),
-                vec![ContactKey {
-                    origin: KeyOrigin::Autocrypt,
-                    acceptance: Acceptance::Accepted,
-                    pending: Some(forged.fingerprint()),
-                    ..contact("bob@example.org", &bob_key)
-                }]
-            )
-        );
-    }
-
-    #[test]
-    fn a_new_key_is_taken_only_as_the_one_the_user_compared_and_is_then_verified() {
-        let (_dir, mut store) = store();
-        let keys = [1, 2, 3].map(|_| with_key(&bob()).2);
-        let offer = |store: &mut Store, key: &PublicKey, secs: u64| {
-            let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
-            store
-                .collect_autocrypt_key("bob@example.org", &key.to_bytes().unwrap(), sent)
-                .unwrap();
-        };
-        offer(&mut store, &keys[0], 100);
-        let first = keys[0].fingerprint();
-        set_acceptance(&mut store, "bob@example.org", &first, Acceptance::Accepted).unwrap();
-        offer(&mut store, &keys[1], 200);
-        offer(&mut store, &keys[2], 300);
-        let kept = |store: &Store| {
-            let key = contact_keys(store).unwrap().remove(0);
-            (key.fingerprint, key.acceptance, key.pending)
-        };
-        let [_, second, third] = keys.each_ref().map(PublicKey::fingerprint);
-        let stale = decide_pending_key(&mut store, "bob@example.org", &second, true);
-        assert!(stale.is_err());
-        assert_eq!(kept(&store), (first, Acceptance::Accepted, Some(third.clone())));
-        decide_pending_key(&mut store, "bob@example.org", &third, true).unwrap();
-        assert_eq!(kept(&store), (third, Acceptance::Verified, None));
-        let gone = set_acceptance(&mut store, "bob@example.org", &second, Acceptance::Verified);
-        assert!(gone.is_err());
-    }
-
-    #[test]
-    fn a_rejected_key_is_not_encrypted_to_nor_looked_up_again() {
-        let (_dir, mut store, _) = with_key(&ann());
-        let (_bob_dir, _, bob_key) = with_key(&bob());
-        import_public_key(&mut store, &bob_key.to_armored().unwrap()).unwrap();
-        set_acceptance(
-            &mut store,
-            "bob@example.org",
-            &bob_key.fingerprint(),
-            Acceptance::Rejected,
-        )
-        .unwrap();
-        let status = key_status(&mut store, "ann@example.org", &[bob()]);
-        assert_eq!(
-            (status.missing, status.unaccepted, status.unknown),
-            (vec!["bob@example.org".to_owned()], Vec::new(), Vec::new())
         );
     }
 

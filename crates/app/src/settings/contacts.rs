@@ -20,6 +20,8 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use mail_pgp::Fingerprint;
+use mail_service::correspondents::Correspondent;
+use mail_service::keyring::ContactKey;
 use mail_smime::Certificate;
 
 use super::SettingsScreen;
@@ -27,9 +29,8 @@ use super::accounts::item;
 use super::controls::{Group, Row, Standing, key_fingerprint, on_screen, reveal};
 use super::encryption::{certificate_description, remove_certificate_button};
 use crate::components::{Avatar, first_button, muted_line, small_button};
-use crate::correspondents::Correspondent;
 use crate::format;
-use crate::openpgp::{ContactKey, origin_label};
+use crate::openpgp::origin_label;
 use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
 

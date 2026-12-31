@@ -17,6 +17,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder as _,
 };
 use mail_service::contacts::Error;
+use mail_service::correspondents;
 use mail_store::{BookImport, BookRow, KeptContact};
 
 use crate::attachments::{download_dir, sanitize_filename};
@@ -24,7 +25,6 @@ use crate::components::{
     Avatar, Hint, Hinted as _, MessageRow, SyncStrip, error_line, labelled_field, muted_line, page_button,
     page_cancel, page_field, small_button, status_toast,
 };
-use crate::correspondents;
 use crate::inbox::{FocusSearch, LIST_KEY_CONTEXT, sheet};
 use crate::mail::{Mail, MailEvent};
 use crate::quiet::{Quiet, QuietPage};
