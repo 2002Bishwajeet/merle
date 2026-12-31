@@ -316,12 +316,20 @@ pub fn can_be_known(email: &str) -> bool {
     is_valid_email(&email) && !list && !machine && !is_relay(&email)
 }
 
-/// Whether mail from `from` may be signed for by `signer`: the same domain, or one under the other. Without a
-/// list of public suffixes, two domains under a third don't align, as they would in DMARC, and a domain that
-/// others register names under is signed for by any of them.
+/// Whether mail from `from` may be signed for by `signer`: the same domain, or one under the other. A public suffix,
+/// which others register names under, holds none of them. Two domains under a third don't align, as they would in
+/// DMARC.
 pub fn is_aligned(from: &str, signer: &str) -> bool {
-    let holds = |domain: &str, above: &str| above.contains('.') && is_under(domain, above);
+    let holds = |domain: &str, above: &str| {
+        above.contains('.') && is_under(domain, above) && (domain == above || !is_public_suffix(above))
+    };
     holds(from, signer) || holds(signer, from)
+}
+
+/// Whether `domain` is on the public suffix list, private suffixes such as `github.io` included.
+fn is_public_suffix(domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.');
+    psl::suffix_str(domain) == Some(domain)
 }
 
 /// A DKIM-Signature field, as far as it says what the signature covers (RFC 6376 §3.5).
@@ -1178,6 +1186,15 @@ mod tests {
             ("example.org", "example.net", false),
             ("example.org", "notexample.org", false),
             ("example.org", "org", false),
+            ("uk.com", "evil.uk.com", false),
+            ("github.io", "x.github.io", false),
+            ("x.github.io", "github.io", false),
+            ("co.uk", "evil.co.uk", false),
+            ("uk.com.", "evil.uk.com.", false),
+            ("公司.cn", "evil.公司.cn", false),
+            ("xn--55qx5d.cn", "evil.xn--55qx5d.cn", false),
+            ("uk.com", "uk.com", true),
+            ("example.uk.com", "mail.example.uk.com", true),
         ];
         for (from, signer, aligned) in table {
             assert_eq!(is_aligned(from, signer), aligned, "{from} signed by {signer}");
