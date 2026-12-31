@@ -196,7 +196,8 @@ goes out is encrypted, so a draft to be encrypted is not saved in Drafts on the 
 
 `read_message` and `read_thread` report, for each message, `encryption` (`none`, `decrypted`,
 `not_decrypted`) and `signature` (`none`, `verified`, `unknown_key`, `bad`, `unchecked` for an
-encrypted message that was not decrypted). A signature is `verified` only by one of the user's
+encrypted message that was not decrypted, or a signature that no longer counts: its key was revoked or
+had expired, or it uses MD5, SHA-1 or RIPEMD-160). A signature is `verified` only by one of the user's
 own keys or a sender key the user accepted. No key material is returned.
 
 Every call is logged with the client's name from `initialize`, and the account, draft,

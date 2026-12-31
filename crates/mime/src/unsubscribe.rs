@@ -19,6 +19,10 @@ pub enum Unsubscribe {
 /// The form body of an RFC 8058 one-click POST, which `List-Unsubscribe-Post` offers.
 const ONE_CLICK_BODY: &str = "List-Unsubscribe=One-Click";
 
+/// The longest subject or body, in characters, that is sent as the list gave it. Services put a token there
+/// that says who leaves which list: a SHA-256 in hexadecimal (64), a UUID (36) and a word or two fit.
+const MAX_LINE: usize = 128;
+
 impl Unsubscribe {
     /// Reads `List-Unsubscribe` and `List-Unsubscribe-Post` from a message's header `fields`
     /// (as [`engine::header_fields`] gives them). One-click first: it needs nothing from the
@@ -80,7 +84,8 @@ fn uris(header: &str) -> Vec<String> {
     out
 }
 
-/// A `mailto:` URI (RFC 6068) as a message to send, if it names one plausible address.
+/// A `mailto:` URI (RFC 6068) as a message to send, if it names one plausible address. It goes out from the
+/// user's address without being shown, so a subject or body of more than one short line is left out.
 fn mailto(uri: &str) -> Option<Unsubscribe> {
     if !uri.get(..7)?.eq_ignore_ascii_case("mailto:") {
         return None;
@@ -95,15 +100,19 @@ fn mailto(uri: &str) -> Option<Unsubscribe> {
     let (mut subject, mut body) = (None, None);
     for (key, value) in query.split('&').filter_map(|pair| pair.split_once('=')) {
         match key.to_ascii_lowercase().as_str() {
-            "subject" => subject = Some(single_line(&percent_decode(value))),
+            "subject" => subject = Some(percent_decode(value)),
             "body" => body = Some(percent_decode(value)),
             _ => {}
         }
     }
     let or_default = |value: Option<String>| {
         value
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| "unsubscribe".to_owned())
+            .as_deref()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.chars().count() <= MAX_LINE)
+            .filter(|line| !line.contains(char::is_control))
+            .unwrap_or("unsubscribe")
+            .to_owned()
     };
     Some(Unsubscribe::Mail {
         to,
@@ -242,6 +251,37 @@ mod tests {
             panic!("{offer:?}");
         };
         assert!(!subject.contains(['\r', '\n']));
+    }
+
+    #[test]
+    fn a_subject_or_body_is_sent_only_when_it_is_one_short_line() {
+        let token = format!(
+            "unsubscribe.{}.{}",
+            "5f".repeat(32),
+            "0b9e4c1a-7d52-4f0e-9a63-2c8d1e7f5a34"
+        );
+        let (longest, longer) = ("a".repeat(128), "a".repeat(129));
+        let unsubscribe = "unsubscribe";
+        for (given, sent) in [
+            (token.as_str(), token.as_str()),
+            (&longest, &longest),
+            (&longer, unsubscribe),
+            ("leave%20news%0D%0A", "leave news"),
+            ("leave%0D%0Aand%20more", unsubscribe),
+            ("leave%0Aand%20more", unsubscribe),
+            ("%20%0D%0A", unsubscribe),
+        ] {
+            let mail = |subject: &str, body: &str| {
+                Some(Unsubscribe::Mail {
+                    to: "leave@lists.example".into(),
+                    subject: subject.into(),
+                    body: body.into(),
+                })
+            };
+            let with = |field| offered(&format!("<mailto:leave@lists.example?{field}={given}>"), None);
+            assert_eq!(with("subject"), mail(sent, unsubscribe), "{given}");
+            assert_eq!(with("body"), mail(unsubscribe, sent), "{given}");
+        }
     }
 
     #[test]

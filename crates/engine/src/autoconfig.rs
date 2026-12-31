@@ -2,9 +2,9 @@
 //! configuration over HTTPS, then Thunderbird's provider database (ISPDB), then the domain's own
 //! configuration over plain HTTP, then the ISPDB entry of the provider that receives the domain's
 //! mail (its MX). The lookups run at once, and a lower-ranked answer is used only once every
-//! higher-ranked one has failed. Only the domain is sent, never the address. Answers over plain
-//! HTTP or chosen by DNS can be forged on the network, so the user confirms them before
-//! connecting.
+//! higher-ranked one has failed; one over plain HTTP, only once the ISPDB has said that it doesn't
+//! list the domain. Only the domain is sent, never the address. Answers over plain HTTP or chosen
+//! by DNS can be forged on the network, so the user confirms them before connecting.
 //!
 //! The ISPDB parser is ported from Overlook (MIT), `overlook-provider/src/autoconfig.rs`.
 
@@ -60,12 +60,16 @@ impl Found {
     }
 }
 
+/// A server that couldn't be asked, or whose answer doesn't settle it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unanswered;
+
 /// The network as autoconfig uses it. Implementations block; [`lookup`] calls them on threads
 /// of their own.
 pub trait Net: Send + Sync + 'static {
-    /// The body of a successful GET of `url`, or `None`. An `https` URL must not be answered
-    /// over plain HTTP, redirects included.
-    fn get(&self, url: &str) -> Option<String>;
+    /// The document at `url`, or `None` when its server says there is none. An `https` URL must not
+    /// be answered over plain HTTP, redirects included.
+    fn get(&self, url: &str) -> Result<Option<String>, Unanswered>;
 
     /// The most preferred mail exchanger of `domain`.
     fn mx(&self, domain: &str) -> Option<String>;
@@ -99,9 +103,9 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
         let (net, answers, email) = (net.clone(), answers.clone(), email.to_owned());
         std::thread::spawn(move || drop(answers.send((rank, candidate.ask(&*net, &email)))));
     }
-    let mut answers: Vec<Option<Option<Found>>> = vec![None; count];
-    while let Ok((rank, found)) = answered.recv() {
-        answers[rank] = Some(found);
+    let mut answers: Vec<Option<Answer>> = vec![None; count];
+    while let Ok((rank, answer)) = answered.recv() {
+        answers[rank] = Some(answer);
         if let Some(decided) = decided(&answers) {
             return decided;
         }
@@ -109,38 +113,53 @@ pub fn lookup(email: &str, net: Arc<dyn Net>) -> Option<Found> {
     None
 }
 
+/// The servers one lookup found, or `None` when it was told that there are none.
+type Answer = Result<Option<Found>, Unanswered>;
+
+/// The rank of the provider database among the candidates of [`lookup`].
+const DATABASE: usize = 2;
+
 enum Candidate {
     Get(String, Source),
     Mx(String),
 }
 
 impl Candidate {
-    fn ask(self, net: &dyn Net, email: &str) -> Option<Found> {
-        match self {
-            Candidate::Get(url, source) => parse(&net.get(&url)?, email, source),
+    fn ask(self, net: &dyn Net, email: &str) -> Answer {
+        let (url, source) = match self {
+            Candidate::Get(url, source) => (url, source),
             Candidate::Mx(domain) => {
-                let exchanger = net.mx(&domain)?.trim_end_matches('.').to_ascii_lowercase();
-                let provider = provider_of(&exchanger)?;
-                if provider == domain {
-                    return None;
+                let Some(exchanger) = net.mx(&domain) else {
+                    return Ok(None);
+                };
+                let exchanger = exchanger.trim_end_matches('.').to_ascii_lowercase();
+                match provider_of(&exchanger) {
+                    Some(provider) if provider != domain => {
+                        (format!("{ISPDB}{provider}"), Source::Mx(exchanger))
+                    }
+                    _ => return Ok(None),
                 }
-                parse(
-                    &net.get(&format!("{ISPDB}{provider}"))?,
-                    email,
-                    Source::Mx(exchanger),
-                )
             }
+        };
+        match net.get(&url)? {
+            None => Ok(None),
+            Some(document) => parse(&document, email, source).map(Some).ok_or(Unanswered),
         }
     }
 }
 
-/// The best answer once every better-ranked lookup has failed; `Some(None)` once all failed.
-fn decided(answers: &[Option<Option<Found>>]) -> Option<Option<Found>> {
+/// The best answer once every better-ranked lookup has failed; `Some(None)` once all failed. Whoever
+/// is on the network can answer over plain HTTP and block the rest, so that answer counts only once
+/// the provider database has said that it doesn't list the domain.
+fn decided(answers: &[Option<Answer>]) -> Option<Option<Found>> {
+    let unlisted = answers[DATABASE] == Some(Ok(None));
     for answer in answers {
         match answer {
             None => return None,
-            Some(None) => {}
-            Some(Some(found)) => return Some(Some(found.clone())),
+            Some(Ok(Some(found))) if unlisted || found.source != Source::DomainOverHttp => {
+                return Some(Some(found.clone()));
+            }
+            Some(_) => {}
         }
     }
     Some(None)
@@ -317,6 +336,8 @@ mod tests {
     struct FakeNet {
         pages: HashMap<String, (String, Duration)>,
         mx: HashMap<String, String>,
+        /// What the URLs start with whose servers can't be reached.
+        blocked: Option<&'static str>,
         asked: Mutex<Vec<String>>,
     }
 
@@ -330,14 +351,25 @@ mod tests {
             self.mx.insert(domain.into(), exchanger.into());
             self
         }
+
+        fn blocking(self, start: &'static str) -> Self {
+            Self {
+                blocked: Some(start),
+                ..self
+            }
+        }
     }
 
     impl Net for FakeNet {
-        fn get(&self, url: &str) -> Option<String> {
-            self.asked.lock().unwrap().push(url.into());
-            let (body, delay) = self.pages.get(url)?;
-            std::thread::sleep(*delay);
-            Some(body.clone())
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+            self.asked.lock().map_err(|_| Unanswered)?.push(url.into());
+            if self.blocked.is_some_and(|start| url.starts_with(start)) {
+                return Err(Unanswered);
+            }
+            Ok(self.pages.get(url).map(|(body, delay)| {
+                std::thread::sleep(*delay);
+                body.clone()
+            }))
         }
 
         fn mx(&self, domain: &str) -> Option<String> {
@@ -576,9 +608,37 @@ mod tests {
     }
 
     #[test]
-    fn a_configuration_over_plain_http_is_not_trusted() {
+    fn a_configuration_over_plain_http_counts_once_the_database_says_it_lists_none_and_is_not_trusted() {
         let net = FakeNet::default().page(OVER_HTTP, config("plain.example.org"), Duration::ZERO);
-        assert!(!found(net).unwrap().trusted());
+        let found = found(net).unwrap();
+        assert_eq!(
+            (found.host.as_str(), found.trusted()),
+            ("plain.example.org", false)
+        );
+    }
+
+    #[test]
+    fn a_configuration_over_plain_http_does_not_count_while_the_database_has_not_answered() {
+        let over_http = || FakeNet::default().page(OVER_HTTP, config("plain.example.org"), Duration::ZERO);
+        let unreadable = over_http().page(LISTED, "<html/>".into(), Duration::ZERO);
+        for net in [
+            over_http().blocking("https://"),
+            over_http().blocking(LISTED),
+            unreadable,
+        ] {
+            assert_eq!(found(net), None);
+        }
+    }
+
+    #[test]
+    fn a_configuration_over_plain_http_counts_when_only_the_domain_cannot_be_reached_over_https() {
+        let net = FakeNet::default()
+            .page(OVER_HTTP, config("plain.example.org"), Duration::ZERO)
+            .blocking("https://autoconfig.example.org");
+        assert_eq!(
+            host_and_source(found(net)),
+            Some(("plain.example.org".into(), Source::DomainOverHttp))
+        );
     }
 
     #[test]

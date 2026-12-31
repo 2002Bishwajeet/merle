@@ -13,7 +13,7 @@ use mail_pgp::{
 use mail_store::Store;
 use zeroize::Zeroizing;
 
-use crate::trust::{Sender, Signature, Trust, Undecryptable};
+use crate::trust::{Doubt, Sender, Signature, Trust, Undecryptable};
 use crate::{Unprotected, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
@@ -171,13 +171,18 @@ pub fn sender(
     if let Some(signer) = signer {
         let verified = signer.verified.as_ref();
         store.pin_key(&from.email, verified.map(|key| key.0.as_str()))?;
-        match &signer.signed {
-            Some(SignatureCheck {
-                status: SignatureStatus::Valid,
-                signer: Some(key),
-            }) => store.signed_by(message, Some(&key.0))?,
-            Some(check) if check.status == SignatureStatus::UnknownKey => store.signed_by(message, None)?,
-            _ => {}
+        if let Some(check) = &signer.signed {
+            let by = check.signer.as_ref();
+            // Another key than the one the user verified stays another, whatever became of it.
+            let is_another = verified.is_some_and(|verified| Some(verified) != by);
+            match (check.status, by) {
+                (SignatureStatus::Invalid, _) => {}
+                (SignatureStatus::UnknownKey, _) => store.signed_by(message, None)?,
+                (status, Some(key)) if status == SignatureStatus::Valid || is_another => {
+                    store.signed_by(message, Some(&key.0))?;
+                }
+                _ => store.signed_by(message, Some(mail_store::FORMER_KEY))?,
+            }
         }
     }
     let trust = store.trust(message)?;
@@ -267,7 +272,13 @@ fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact:
         Some(check) => match check.status {
             SignatureStatus::Invalid => Signature::Bad,
             SignatureStatus::UnknownKey => Signature::UnknownKey(sender),
-            SignatureStatus::Valid => {
+            status => {
+                let doubt = match status {
+                    SignatureStatus::Revoked => Some(Doubt::Revoked),
+                    SignatureStatus::Expired => Some(Doubt::Expired),
+                    SignatureStatus::Uncheckable => Some(Doubt::Uncheckable),
+                    _ => None,
+                };
                 let signed = |key: &PublicKey| Some(key.fingerprint()) == check.signer;
                 let signer = own
                     .iter()
@@ -280,11 +291,12 @@ fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact:
                     });
                 let name = || sender.clone();
                 match signer {
-                    Some((key, acceptance, origin)) if key.has_email(&sender) => match acceptance {
-                        Acceptance::Verified => Signature::Verified(name()),
-                        Acceptance::Accepted => Signature::Accepted(name()),
-                        Acceptance::Rejected => Signature::Rejected(name()),
-                        Acceptance::Undecided => Signature::Undecided(name(), origin),
+                    Some((key, acceptance, origin)) if key.has_email(&sender) => match (acceptance, doubt) {
+                        (Acceptance::Rejected, _) => Signature::Rejected(name()),
+                        (_, Some(doubt)) => Signature::Unverified(name(), doubt),
+                        (Acceptance::Verified, None) => Signature::Verified(name()),
+                        (Acceptance::Accepted, None) => Signature::Accepted(name()),
+                        (Acceptance::Undecided, None) => Signature::Undecided(name(), origin),
                     },
                     Some((key, _, _)) => {
                         Signature::OtherSigner(key.emails().first().cloned().unwrap_or_default())
@@ -488,7 +500,7 @@ pub struct KeyStatus {
     pub unusable: Vec<(String, Unusable)>,
     /// Those of `missing` with no key kept at all, to look up.
     pub unknown: Vec<String>,
-    /// The recipients whose mail offered a different key than the one the user decided on.
+    /// The recipients whose mail offered a different key than the one kept.
     pub pending: Vec<String>,
 }
 
@@ -761,21 +773,81 @@ mod tests {
 
     #[test]
     fn a_key_with_another_fingerprint_waits_for_the_user() {
-        let (_dir, mut store) = store();
         let (old, other) = (bob().certify(1, Some(30)), bob());
-        offer(&mut store, &old, 100);
-        accept(&mut store, &old, Acceptance::Verified);
-        let before = kept(&store);
-        offer(&mut store, &other, 200);
-        let waiting = mail_store::KeptKey {
-            pending: Some(other.public_key().to_bytes().unwrap()),
-            ..before
-        };
-        assert_eq!(kept(&store), waiting);
+        for acceptance in [
+            Acceptance::Undecided,
+            Acceptance::Accepted,
+            Acceptance::Verified,
+            Acceptance::Rejected,
+        ] {
+            let (_dir, mut store) = store();
+            offer(&mut store, &old, 100);
+            accept(&mut store, &old, acceptance);
+            let before = kept(&store);
+            offer(&mut store, &other, 200);
+            let waiting = mail_store::KeptKey {
+                pending: Some(other.public_key().to_bytes().unwrap()),
+                ..before
+            };
+            assert_eq!(kept(&store), waiting);
 
-        offer(&mut store, &old.certify(20, Some(400)), 300);
-        assert_eq!(expires(&store, 25), Some(testing::day(400)));
-        assert_eq!(kept(&store).pending, waiting.pending);
+            offer(&mut store, &old.clone().certify(20, Some(400)), 300);
+            assert_eq!(expires(&store, 25), Some(testing::day(400)));
+            assert_eq!(kept(&store).pending, waiting.pending);
+        }
+    }
+
+    #[test]
+    fn a_signature_by_a_key_that_ended_before_it_is_neither_verified_nor_accepted() {
+        let good = bob();
+        let ends = good.clone().certify(1, Some(10));
+        let revoked = good.clone().revoke(30);
+        let by_bob = |key: &TestKey, on, acceptance| {
+            let (_dir, mut store) = store();
+            store
+                .import_public_key(BOB, &key.public_key().to_bytes().unwrap())
+                .unwrap();
+            accept(&mut store, key, acceptance);
+            read(good.sign_mail(BOB, on), Some(&address(BOB)), None, &mut store)
+                .trust
+                .signature
+        };
+        let unverified = |doubt| Signature::Unverified(BOB.into(), doubt);
+        for (acceptance, counts) in [
+            (Acceptance::Verified, Signature::Verified(BOB.into())),
+            (Acceptance::Accepted, Signature::Accepted(BOB.into())),
+            (
+                Acceptance::Undecided,
+                Signature::Undecided(BOB.into(), KeyOrigin::Imported),
+            ),
+        ] {
+            assert_eq!(
+                [(&ends, 5), (&ends, 20), (&revoked, 5), (&revoked, 40)]
+                    .map(|(key, on)| by_bob(key, on, acceptance)),
+                [
+                    counts,
+                    unverified(Doubt::Expired),
+                    unverified(Doubt::Revoked),
+                    unverified(Doubt::Revoked)
+                ]
+            );
+        }
+        let rejected = Signature::Rejected(BOB.into());
+        assert_eq!(by_bob(&revoked, 5, Acceptance::Rejected), rejected);
+    }
+
+    #[test]
+    fn a_signature_with_a_broken_hash_function_is_not_verified() {
+        let key = TestKey::rsa(&[BOB]);
+        let (_dir, mut store) = store();
+        store
+            .import_public_key(BOB, &key.public_key().to_bytes().unwrap())
+            .unwrap();
+        let raw = key.sign_mail_with(testing::HashAlgorithm::Sha1, BOB, 5);
+        assert_eq!(
+            read(raw, Some(&address(BOB)), None, &mut store).trust.signature,
+            Signature::Unverified(BOB.into(), Doubt::Uncheckable)
+        );
     }
 
     const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\

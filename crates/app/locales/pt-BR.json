@@ -490,7 +490,7 @@
   "compose.key.lapsed_sign": "Esta mensagem não pode ser criptografada nem assinada. Crie ou importe uma chave nos Ajustes ou desative “Assinar”.",
   "compose.key.missing": "Nenhuma chave para %{addresses}.",
   "compose.key.missing_certificate": "Nenhum certificado para %{addresses}.",
-  "compose.key.new_offered": "Um e-mail de %{addresses} ofereceu uma nova chave. Nada muda até você revisá-la nos Ajustes.",
+  "compose.key.new_offered": "Um e-mail de %{addresses} ofereceu uma nova chave. Revise-a nos Ajustes.",
   "compose.key.no_encryption": "A chave de %{address} não pode criptografar.",
   "compose.key.none_for": "Você não tem uma chave para %{address}. Gere ou importe uma nos Ajustes ou desative “Criptografar”.",
   "compose.key.none_signs": "Nenhuma das suas chaves pode assinar por %{address}. Gere ou importe uma nos Ajustes ou desative “Assinar”.",
