@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use engine::{Acceptance, Account, Address, KeyOrigin};
-use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key};
+use engine::{Acceptance, Account, Address, KeyOrigin, MessageId};
+use mail_pgp::{
+    Fingerprint, PublicKey, ReadOnlyKeys, Unusable, encrypted_to, own_encryption_key, own_signing_key,
+};
 use mail_smime::Certificate;
 use mail_store::{KeptKey, Store};
 
@@ -203,6 +205,44 @@ impl Backup {
     pub fn record(&self, store: &mut Store) -> Result<(), Error> {
         let held = self.held.to_bytes()?;
         Ok(store.record_key_backup(&self.held.fingerprint().0, &held)?)
+    }
+}
+
+/// What of the mail here can't be read again once a secret key of the user's is deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MailLost {
+    /// Messages encrypted to it and to no other key of the user's.
+    pub messages: usize,
+    /// Messages that hide who they are encrypted to, which it may open.
+    pub unsure: usize,
+}
+
+/// How many messages are looked for at a time.
+const ENCRYPTED_PER_PAGE: usize = 100;
+
+/// What of the mail stored here only the secret key `fingerprint` opens, by what the messages say of
+/// themselves. Reads every encrypted one, one after another: call it off the UI thread.
+pub fn mail_lost_without(store: &Store, fingerprint: &Fingerprint) -> Result<MailLost, Error> {
+    let own = own_keys(store)?;
+    let mut lost = MailLost::default();
+    let mut after = MessageId(0);
+    loop {
+        let page = store.encrypted_bodies(after, ENCRYPTED_PER_PAGE)?;
+        let Some(last) = page.last() else {
+            return Ok(lost);
+        };
+        after = *last;
+        for id in page {
+            let body = store.body(id)?;
+            let Some(to) = body.and_then(|raw| encrypted_to(&raw, &own)) else {
+                continue;
+            };
+            if to.keys == [fingerprint.clone()] {
+                lost.messages += 1;
+            } else if to.keys.is_empty() && to.hidden {
+                lost.unsure += 1;
+            }
+        }
     }
 }
 

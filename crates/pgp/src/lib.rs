@@ -16,7 +16,7 @@ pub use keys::{
     has_passphrase, import_secret_key, own_encryption_key, own_signing_key, public_keys, set_expiry,
     timing_safe_keys,
 };
-pub use open::{MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, open};
+pub use open::{EncryptedTo, MAX_PLAINTEXT, Opened, SignatureCheck, SignatureStatus, encrypted_to, open};
 pub use protect::{Protection, protect};
 pub use wkd::{HttpsKeys, KeyClient, find_key};
 

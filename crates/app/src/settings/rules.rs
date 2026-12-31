@@ -1073,6 +1073,89 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_says_in_english_what_the_phones_say_of_it() {
+        let folder = |name: &str, role| Mailbox {
+            name: name.into(),
+            delimiter: Some('/'),
+            role,
+            spare_role: None,
+            sync: None,
+        };
+        let folders = [
+            (MailboxId(1), folder("INBOX", Some(MailboxRole::Inbox))),
+            (MailboxId(2), folder("Entwürfe", Some(MailboxRole::Drafts))),
+            (MailboxId(3), folder("Gesendet", Some(MailboxRole::Sent))),
+            (MailboxId(4), folder("Archiv", Some(MailboxRole::Archive))),
+            (MailboxId(5), folder("Spam", Some(MailboxRole::Junk))),
+            (MailboxId(6), folder("Papierkorb", Some(MailboxRole::Trash))),
+            (MailboxId(7), folder("Receipts", None)),
+        ];
+        let operators = [
+            Operator::Contains,
+            Operator::ContainsNot,
+            Operator::Is,
+            Operator::BeginsWith,
+            Operator::EndsWith,
+        ];
+        let fields = [
+            TextField::From,
+            TextField::Recipients,
+            TextField::Subject,
+            TextField::Header("X-Kind".into()),
+        ];
+        let texts = fields.iter().flat_map(|field| {
+            operators.map(|operator| Condition::Text {
+                field: field.clone(),
+                operator,
+                value: "a, b".into(),
+            })
+        });
+        let sizes = [0, 1, 2, 1500, KIB, 1500 * KIB, MIB, 2000 * MIB, u64::MAX];
+        let sizes = sizes
+            .into_iter()
+            .flat_map(|bytes| [Condition::LargerThan(bytes), Condition::SmallerThan(bytes)]);
+        let conditions: Vec<_> = texts
+            .chain(sizes)
+            .chain([true, false].map(Condition::Attachment))
+            .collect();
+        let places = folders.iter().map(|(_, folder)| folder.name.clone());
+        let actions: Vec<_> = places
+            .chain(["Gone".to_owned()])
+            .flat_map(|name| [RuleAction::Move(name.clone()), RuleAction::Copy(name)])
+            .chain([
+                RuleAction::MarkRead,
+                RuleAction::Flag,
+                RuleAction::Tag("work".into()),
+                RuleAction::Delete,
+                RuleAction::Stop,
+            ])
+            .collect();
+        let same = |matches, conditions: &[Condition], actions: &[RuleAction]| {
+            let rule = Rule {
+                account: AccountId(1),
+                name: "1".into(),
+                enabled: true,
+                matches,
+                conditions: conditions.to_vec(),
+                actions: actions.to_vec(),
+            };
+            assert_eq!(
+                summary(&rule, &folders),
+                mail_service::rules::words(&rule, &folders)
+            );
+        };
+        for condition in &conditions {
+            same(Matches::All, std::slice::from_ref(condition), &actions[..1]);
+        }
+        for action in &actions {
+            same(Matches::All, &conditions[..1], std::slice::from_ref(action));
+        }
+        for matches in [Matches::All, Matches::Any] {
+            same(matches, &conditions, &actions);
+        }
+    }
+
+    #[test]
     fn a_size_is_read_as_it_is_shown() {
         for bytes in [0, 1500, 500 * KIB, 5 * MIB] {
             assert_eq!(size_of(&shown_size(bytes)), Some(bytes), "{bytes}");

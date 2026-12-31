@@ -21,6 +21,7 @@ pub mod meeting;
 pub mod notice;
 pub mod openpgp;
 mod outbox;
+pub mod rules;
 pub mod smime;
 #[cfg(test)]
 mod tests;

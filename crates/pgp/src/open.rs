@@ -1,8 +1,8 @@
 use std::io::Read;
 
 use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
-use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Message};
-use pgp::packet::Signature;
+use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Esk, Message};
+use pgp::packet::{PublicKeyEncryptedSessionKey, Signature};
 use pgp::types::{KeyDetails, Password};
 
 use crate::keys::{names_issuer, secret_keys};
@@ -115,6 +115,58 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
     opened.message.reply_to = outer.reply_to;
     opened.message.unsubscribe = outer.unsubscribe;
     Ok(opened)
+}
+
+/// Which keys a message is encrypted to, as far as it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedTo {
+    /// Those of the given keys it names.
+    pub keys: Vec<Fingerprint>,
+    /// It hides one or more of its recipients, so any key may open it.
+    pub hidden: bool,
+}
+
+/// Which of `keys` the raw message is encrypted to, read without opening it. `None` when it isn't encrypted with
+/// OpenPGP, or says nothing that can be read.
+pub fn encrypted_to(raw: &[u8], keys: &[PublicKey]) -> Option<EncryptedTo> {
+    let outer = parse(raw);
+    let data = match outer.pgp? {
+        Pgp::MimeEncrypted => match pgp_payload(raw)? {
+            PgpPayload::Encrypted(data) => data,
+            PgpPayload::Signed { .. } => return None,
+        },
+        Pgp::InlineEncrypted => {
+            let block = armored_block(outer.text.as_deref()?, MESSAGE_BEGIN, MESSAGE_END);
+            block.ok()?.as_bytes().to_vec()
+        }
+        Pgp::MimeSigned | Pgp::InlineSigned => return None,
+    };
+    let (message, _) = Message::from_reader(data.as_slice()).ok()?;
+    let Message::Encrypted { esk, .. } = message else {
+        return None;
+    };
+    let named = esk.iter().filter_map(|esk| match esk {
+        Esk::PublicKeyEncryptedSessionKey(to) => Some(to),
+        Esk::SymKeyEncryptedSessionKey(_) => None,
+    });
+    let (hidden, named): (Vec<_>, Vec<_>) = named.partition(|to| match to {
+        PublicKeyEncryptedSessionKey::V3 { id, .. } => id.is_wildcard(),
+        PublicKeyEncryptedSessionKey::V6 { fingerprint, .. } => fingerprint.is_none(),
+        PublicKeyEncryptedSessionKey::Other { .. } => true,
+    });
+    let is_named = |PublicKey(key): &&PublicKey| {
+        named.iter().any(|to| {
+            to.match_identity(&key.primary_key)
+                || key
+                    .public_subkeys
+                    .iter()
+                    .any(|subkey| to.match_identity(&subkey.key))
+        })
+    };
+    Some(EncryptedTo {
+        keys: keys.iter().filter(is_named).map(PublicKey::fingerprint).collect(),
+        hidden: !hidden.is_empty(),
+    })
 }
 
 /// RFC 3156: a `multipart/encrypted` entity decrypts to another entity, which may itself be

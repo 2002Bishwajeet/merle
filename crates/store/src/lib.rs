@@ -34,6 +34,7 @@ mod settings;
 mod snooze;
 mod tab_preview;
 mod tabs;
+mod templates;
 mod thread;
 mod writer;
 
@@ -89,6 +90,7 @@ pub use sends::{AskedBy, Leave, QueuedSend, SEND_WAITS, SENDS_WAITING, SendDiges
 pub use settings::{KeptKey, KeyBackup};
 pub use tab_preview::{TabPreview, TakenBy};
 pub use tabs::DeletedTab;
+pub use templates::Template;
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
@@ -236,6 +238,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0067_subject_order.sql"),
     include_str!("../migrations/0068_draft_formatting.sql"),
     include_str!("../migrations/0069_address_book.sql"),
+    include_str!("../migrations/0070_templates.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

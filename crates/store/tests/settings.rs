@@ -609,6 +609,33 @@ fn a_decided_key_keeps_a_different_autocrypt_key_pending() {
 }
 
 #[test]
+fn each_key_has_the_date_of_the_latest_mail_that_offered_it() {
+    let mut fixture = decided(Acceptance::Accepted);
+    let store = &mut fixture.store;
+    let offer = |store: &mut Store, key: &[u8], secs| {
+        store
+            .collect_autocrypt_key("bob@example.org", key, at(secs))
+            .unwrap();
+        store.keys_offered_at("Bob@example.org").unwrap()
+    };
+    assert_eq!(offer(store, b"key", 150), (Some(at(150)), None));
+    assert_eq!(offer(store, b"other key", 200), (Some(at(150)), Some(at(200))));
+    assert!(
+        store
+            .dismiss_pending_key("bob@example.org", b"other key")
+            .unwrap()
+    );
+    assert_eq!(
+        store.keys_offered_at("bob@example.org").unwrap(),
+        (Some(at(150)), None)
+    );
+    store.import_public_key("bob@example.org", b"imported").unwrap();
+    for unknown in ["bob@example.org", "ann@example.org"] {
+        assert_eq!(store.keys_offered_at(unknown).unwrap(), (None, None));
+    }
+}
+
+#[test]
 fn older_mail_offering_another_key_leaves_no_pending_key() {
     let mut fixture = decided(Acceptance::Accepted);
     let store = &mut fixture.store;

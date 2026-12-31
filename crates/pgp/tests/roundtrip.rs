@@ -12,11 +12,12 @@ use mail_mime::{
 };
 use mail_pgp::testing::TestKey;
 use mail_pgp::{
-    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
-    protect, public_keys,
+    EncryptedTo, Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, encrypted_to,
+    generate_key, open, protect, public_keys,
 };
 use pgp::composed::{ArmorOptions, Deserializable, DetachedSignature, MessageBuilder, SignedSecretKey};
 use pgp::crypto::hash::HashAlgorithm;
+use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{CompressionAlgorithm, Password};
 
 struct Person {
@@ -251,6 +252,50 @@ fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
         ),
         (false, None, false, Some(ProtectedPart::Encrypted))
     );
+}
+
+#[test]
+fn a_message_says_which_of_the_given_keys_it_is_encrypted_to_unless_it_hides_them() {
+    let (ann, bob, sealed) = ann_to_bob(Protection::SignAndEncrypt);
+    let carol = person("Carol");
+    let keys = [&ann, &bob, &carol].map(|person| person.key.clone());
+    let to = |people: &[&Person], hidden| {
+        Some(EncryptedTo {
+            keys: people.iter().map(|person| person.key.fingerprint()).collect(),
+            hidden,
+        })
+    };
+    assert_eq!(encrypted_to(&sealed, &keys), to(&[&ann, &bob], false));
+    assert_eq!(encrypted_to(&sealed, &keys[2..]), to(&[], false));
+
+    let secret = |person: &Person| SignedSecretKey::from_bytes(person.store.0[0].1.as_slice()).unwrap();
+    let mut builder =
+        MessageBuilder::from_bytes("", "Hi").seipd_v1(&mut rand::rng(), SymmetricKeyAlgorithm::AES256);
+    let [open, hidden] = [&ann, &bob].map(|person| secret(person).to_public_key().public_subkeys.remove(0));
+    builder.encrypt_to_key(&mut rand::rng(), &open).unwrap();
+    builder
+        .encrypt_to_key_anonymous(&mut rand::rng(), &hidden)
+        .unwrap();
+    let armored = builder
+        .to_armored_string(&mut rand::rng(), ArmorOptions::default())
+        .unwrap();
+    let mut inline = ann_to_bob_draft();
+    inline.text = format!("Read this:\n\n{armored}").into();
+    assert_eq!(
+        encrypted_to(&build_message(&inline), &keys),
+        to(&[&ann], true),
+        "in the text of an email, with one recipient hidden"
+    );
+
+    let signed = protect(&self::to(&ann, &bob), Protection::Sign, &[], &ann.store).unwrap();
+    for raw in [
+        signed.as_slice(),
+        &build_message(&ann_to_bob_draft()),
+        &build_encrypted(&ann_to_bob_draft(), "not OpenPGP"),
+        b"",
+    ] {
+        assert_eq!(encrypted_to(raw, &keys), None);
+    }
 }
 
 /// Ann's `multipart/signed` message under `subject`, signing protected headers (RFC 9788) that

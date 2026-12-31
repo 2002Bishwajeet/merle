@@ -1,17 +1,19 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
+use engine::testing::FakeServer;
 use engine::{Acceptance, Account, AccountId, Identities, Identity, KeyOrigin};
-use mail_pgp::PublicKey;
 use mail_pgp::testing::{Subkey, TestKey, day};
+use mail_pgp::{Protection, PublicKey};
 use mail_smime::testing::Ca;
 use mail_store::{Key, Store};
 use tempfile::TempDir;
 
-use super::{handed_over, person};
+use super::{first_synced, handed_over, person};
 use crate::keyring::{
-    Certified, ContactKey, Error, ImportedKey, KeyState, KeyStep, OwnKeys, armored_contact_key, back_up,
-    contact_keys, decide_pending_key, generate, import_public_key, set_acceptance, set_expiry,
+    Certified, ContactKey, Error, ImportedKey, KeyState, KeyStep, MailLost, OwnKeys, armored_contact_key,
+    back_up, contact_keys, decide_pending_key, generate, import_public_key, mail_lost_without,
+    set_acceptance, set_expiry,
 };
 use crate::openpgp::{Keys, key_status, own_keys, recipient_key};
 
@@ -69,12 +71,64 @@ fn a_backup_holds_the_key_as_it_was_and_is_dated_once_recorded() {
     );
 }
 
+/// `raw` as a message of its own.
+fn numbered(raw: &[u8], number: usize) -> Vec<u8> {
+    let raw = String::from_utf8(raw.to_vec()).unwrap();
+    let (before, id) = raw.split_once("Message-ID: <").unwrap();
+    format!("{before}Message-ID: <{number}.{id}").into_bytes()
+}
+
+#[test]
+fn deleting_a_key_loses_the_mail_that_no_other_of_the_users_opens() {
+    const OTHER: &str = "ann@work.example";
+    let (_dir, _profile, mut store, submission) = handed_over();
+    let mine = [ANN, OTHER].map(|email| {
+        let key = TestKey::new(&[email]).save(&mut Keys(&mut store));
+        (email.to_owned(), key)
+    });
+    let (_theirs_dir, mut theirs, _) = with_key(BOB);
+    let mut from_bob = |to: &[&str], protection| {
+        let draft = mail_mime::Draft {
+            from: person(BOB),
+            to: to.iter().copied().map(person).collect(),
+            text: "See you there.".into(),
+            ..mail_mime::Draft::new(&submission.account.identities.default_identity())
+        };
+        mail_pgp::protect(&draft, protection, &mine, &Keys(&mut theirs)).unwrap()
+    };
+    let only_ann = from_bob(&[ANN], Protection::SignAndEncrypt);
+    let server = FakeServer::new("demo1@example.org", "secret");
+    // More than are gone through at a time.
+    let mut mail: Vec<_> = (0..101).map(|number| numbered(&only_ann, number)).collect();
+    mail.push(from_bob(&[ANN, OTHER], Protection::Encrypt));
+    mail.push(from_bob(&[OTHER], Protection::Encrypt));
+    mail.push(from_bob(&[ANN], Protection::Sign));
+    // Its text isn't here.
+    mail.push(numbered(&only_ann, 200));
+    for raw in &mail {
+        server.deliver("INBOX", raw).unwrap();
+    }
+    let first = first_synced(&server, &mut store, submission.account.id);
+    let inbox = store.message(first).unwrap().unwrap().mailbox;
+    for (uid, raw) in (1..).zip(&mail[..mail.len() - 1]) {
+        let uid = engine::Uid::new(uid).unwrap();
+        let id = store.message_at(inbox, uid).unwrap().unwrap().id;
+        store.save_body(id, raw).unwrap();
+    }
+    let lost = |key: &PublicKey| mail_lost_without(&store, &key.fingerprint()).unwrap();
+    let messages = |messages| MailLost { messages, unsure: 0 };
+    assert_eq!(
+        mine.each_ref().map(|(_, key)| lost(key)),
+        [messages(101), messages(1)]
+    );
+}
+
 #[test]
 fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended() {
-    for generated in [true, false] {
+    for (generated, expired) in [(true, true), (true, false), (false, true)] {
         let (_dir, mut store) = store();
         let old = TestKey::new(&[ANN])
-            .bind(Subkey::Encryption, 1, Some(10))
+            .bind(Subkey::Encryption, 1, expired.then_some(10))
             .save(&mut Keys(&mut store))
             .fingerprint();
         let new = match generated {
@@ -92,7 +146,7 @@ fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended() {
         assert_eq!(
             (used, usable),
             ([Some(&new), Some(&new)], true),
-            "generated: {generated}"
+            "generated: {generated}, expired: {expired}"
         );
     }
 }

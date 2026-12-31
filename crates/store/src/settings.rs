@@ -633,6 +633,18 @@ impl Store {
         Ok(())
     }
 
+    /// When the latest mail was sent that offered the key kept for `address`, and the pending one. `None` for a key
+    /// no mail offered.
+    pub fn keys_offered_at(&self, address: &str) -> Result<(Option<SystemTime>, Option<SystemTime>)> {
+        let time = |secs: Option<u64>| secs.map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
+        let offered = self.conn.query_row(
+            "SELECT autocrypt_at, iif(pending_key IS NULL, NULL, pending_at) FROM public_keys WHERE address = ?1",
+            [address.to_lowercase()],
+            |row| Ok((time(row.get(0)?), time(row.get(1)?))),
+        );
+        Ok(offered.optional()?.unwrap_or_default())
+    }
+
     /// Keeps `renewed`, a later state of the key `kept` for `address`, in its place: what the user decided
     /// about it stays, and so does the key pending. Says whether it did: not when another key is kept by
     /// now, or none.
