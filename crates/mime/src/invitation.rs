@@ -366,6 +366,9 @@ pub(crate) fn read_lines<'t>(text: &'t str, mut each: impl FnMut(&'t str, Proper
         }
         each(inside, property);
     }
+    for zone in &mut zones {
+        zone.settle();
+    }
     zones
 }
 
@@ -377,40 +380,72 @@ pub(crate) struct Property<'t> {
     pub(crate) value: &'t str,
 }
 
-/// How a property tells the time.
+/// How a property tells the time. The names of zones are as they are [`shown`].
+#[derive(Clone)]
 pub(crate) enum Clock<'c> {
     /// Whole days.
     Days,
     Utc,
     /// That of the zone named, which the time zone database has.
-    Known(TimeZone, &'c str),
+    Known(TimeZone, Option<String>),
     /// That of the zone named, which the calendar describes.
-    Described(&'c Zone<'c>, &'c str),
+    Described(&'c Zone<'c>, Option<String>),
     /// That where the reader is, or in the zone named, which nobody here knows.
-    Local(Option<&'c str>),
+    Local(Option<String>),
+}
+
+/// How the dates of one property tell the time: each by the zone, unless it is a day or in UTC.
+pub(crate) struct Clocks<'c> {
+    days: bool,
+    zone: Clock<'c>,
+}
+
+impl<'c> Clocks<'c> {
+    /// The clock that the date `value` is told by.
+    pub(crate) fn of(&self, value: &str) -> Clock<'c> {
+        if self.days || value.len() == 8 {
+            Clock::Days
+        } else if value.ends_with('Z') {
+            Clock::Utc
+        } else {
+            self.zone.clone()
+        }
+    }
 }
 
 impl Clock<'_> {
+    /// What it shows at the time that `value` says by it, midnight for a day.
+    pub(crate) fn read(&self, value: &str) -> Option<DateTime> {
+        match self {
+            Clock::Days => {
+                let day = Date::strptime("%Y%m%d", value).ok()?;
+                Some(day.to_datetime(Time::midnight()))
+            }
+            Clock::Utc => civil(value.strip_suffix('Z')?),
+            _ => civil(value),
+        }
+    }
+
     /// When it shows `at`.
     pub(crate) fn moment(&self, at: DateTime) -> Option<Moment> {
         let (known, zone) = match self {
             Clock::Days => return Some(Moment::Day(at.date())),
             Clock::Utc => return Some(Moment::At(Offset::UTC.to_timestamp(at).ok()?)),
-            Clock::Known(zone, id) => {
+            Clock::Known(zone, name) => {
                 let at = at.to_zoned_datetime(zone.clone()).ok();
-                (at.map(|at| at.timestamp()), Some(*id))
+                (at.map(|at| at.timestamp()), name)
             }
-            Clock::Described(zone, id) => {
+            Clock::Described(zone, name) => {
                 let offset = zone.offset(at);
-                (offset.and_then(|offset| offset.to_timestamp(at).ok()), Some(*id))
+                (offset.and_then(|offset| offset.to_timestamp(at).ok()), name)
             }
-            Clock::Local(zone) => (None, *zone),
+            Clock::Local(name) => (None, name),
         };
         Some(match known {
             Some(at) => Moment::At(at),
             None => Moment::Local {
                 at,
-                zone: zone.and_then(shown),
+                zone: zone.clone(),
             },
         })
     }
@@ -477,7 +512,7 @@ impl<'t> Property<'t> {
     /// When it says, in the zone it names, which one of `zones` may describe.
     pub(crate) fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
         let clock = self.clock(zones);
-        clock.moment(self.written(&clock)?)
+        clock.moment(clock.read(self.value)?)
     }
 
     /// The clock its time is told by.
@@ -485,15 +520,19 @@ impl<'t> Property<'t> {
     where
         't: 'c,
     {
-        let day = self
-            .param("VALUE")
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"));
-        if day || self.value.len() == 8 {
-            Clock::Days
-        } else if self.value.ends_with('Z') {
-            Clock::Utc
-        } else {
-            self.zone(zones)
+        self.clocks(zones).of(self.value)
+    }
+
+    /// The clocks of each of its dates.
+    pub(crate) fn clocks<'c>(&self, zones: &'c [Zone<'c>]) -> Clocks<'c>
+    where
+        't: 'c,
+    {
+        Clocks {
+            days: self
+                .param("VALUE")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("DATE")),
+            zone: self.zone(zones),
         }
     }
 
@@ -508,24 +547,13 @@ impl<'t> Property<'t> {
         let Some(id) = id else {
             return Clock::Local(None);
         };
+        let name = shown(id);
         match TimeZone::get(id) {
-            Ok(zone) => Clock::Known(zone, id),
+            Ok(zone) => Clock::Known(zone, name),
             Err(_) => match zones.iter().find(|zone| zone.id == Some(id)) {
-                Some(zone) => Clock::Described(zone, id),
-                None => Clock::Local(Some(id)),
+                Some(zone) => Clock::Described(zone, name),
+                None => Clock::Local(name),
             },
-        }
-    }
-
-    /// What its `clock` shows, midnight for a day.
-    pub(crate) fn written(&self, clock: &Clock<'_>) -> Option<DateTime> {
-        match clock {
-            Clock::Days => {
-                let day = Date::strptime("%Y%m%d", self.value).ok()?;
-                Some(day.to_datetime(Time::midnight()))
-            }
-            Clock::Utc => civil(self.value.strip_suffix('Z')?),
-            _ => civil(self.value),
         }
     }
 
@@ -622,14 +650,20 @@ impl<'t> Event<'t> {
 #[derive(Default)]
 pub(crate) struct Zone<'t> {
     id: Option<&'t str>,
+    /// Those read so far, until they are settled.
     observances: Vec<Observance>,
-    /// It has a rule that isn't one of [`Yearly`]'s, so what time it is there isn't known.
+    /// The dates one began on, in order, each with its place among them.
+    dates: Vec<(DateTime, usize, Offset)>,
+    /// Those that begin each year.
+    each_year: Vec<EachYear>,
+    /// It has a rule that isn't one of [`Yearly`]'s, or too many, so what time it is there isn't known.
     unclear: bool,
 }
 
 /// Standard or summer time: when it began, or begins each year, and how far it is from UTC.
 #[derive(Default)]
 struct Observance {
+    first: Option<DateTime>,
     began: Vec<DateTime>,
     yearly: Option<Yearly>,
     offset: Option<Offset>,
@@ -643,13 +677,27 @@ struct Yearly {
     until: Option<DateTime>,
 }
 
+/// An observance that begins each year.
+struct EachYear {
+    yearly: Yearly,
+    since: DateTime,
+    time: Time,
+    place: usize,
+    offset: Offset,
+}
+
+/// The most yearly changes read of a time zone, as each is looked at for every time there. A real one has about ten.
+const MAX_YEARLY: usize = 64;
+
 impl Zone<'_> {
     fn take(&mut self, property: Property<'_>) {
         let Some(observance) = self.observances.last_mut() else {
             return;
         };
         if property.is("DTSTART") {
-            observance.began.splice(0..0, civil(property.value));
+            let first = civil(property.value);
+            observance.first = first.or(observance.first);
+            observance.began.extend(first);
         } else if property.is("RDATE") {
             observance
                 .began
@@ -662,35 +710,56 @@ impl Zone<'_> {
         }
     }
 
+    /// Orders what was read, so that [`Zone::offset`] needn't go through all of it.
+    fn settle(&mut self) {
+        for (place, observance) in std::mem::take(&mut self.observances).into_iter().enumerate() {
+            let began = observance.began;
+            let (Some(offset), Some(since)) = (observance.offset, began.iter().min().copied()) else {
+                continue;
+            };
+            let time = observance.first.unwrap_or(began[0]).time();
+            self.each_year.extend(observance.yearly.map(|yearly| EachYear {
+                yearly,
+                since,
+                time,
+                place,
+                offset,
+            }));
+            self.dates.extend(began.into_iter().map(|at| (at, place, offset)));
+        }
+        self.dates.sort_unstable();
+        self.unclear |= self.each_year.len() > MAX_YEARLY;
+    }
+
     /// How far the zone is from UTC when its clocks show `at`.
     fn offset(&self, at: DateTime) -> Option<Offset> {
         if self.unclear {
             return None;
         }
-        let began = |observance: &Observance| Some((observance.began(at)?, observance.offset?));
-        let (_, offset) = self
-            .observances
+        let past = self.dates.partition_point(|(began, ..)| *began <= at);
+        let last = self.dates[..past].last().copied();
+        let yearly = self
+            .each_year
             .iter()
-            .filter_map(began)
-            .max_by_key(|(began, _)| *began)?;
+            .filter_map(|each| Some((each.began(at)?, each.place, each.offset)));
+        let (.., offset) = yearly.chain(last).max()?;
         Some(offset)
     }
 }
 
-impl Observance {
+impl EachYear {
     /// When it last began by `at`.
     fn began(&self, at: DateTime) -> Option<DateTime> {
-        let first = *self.began.first()?;
-        let dates = self.began.iter().copied().filter(|began| *began <= at).max()?;
-        let yearly = self.yearly.as_ref().and_then(|yearly| {
-            let by = yearly.until.map_or(at, |until| until.min(at));
-            [by.year(), by.year() - 1].into_iter().find_map(|year| {
-                let month = Date::new(year, yearly.month, 1).ok()?;
-                let day = month.nth_weekday_of_month(yearly.nth, yearly.weekday).ok()?;
-                Some(day.to_datetime(first.time())).filter(|began| *began <= by)
-            })
-        });
-        Some(yearly.map_or(dates, |yearly| yearly.max(dates)))
+        if at < self.since {
+            return None;
+        }
+        let yearly = &self.yearly;
+        let by = yearly.until.map_or(at, |until| until.min(at));
+        [by.year(), by.year() - 1].into_iter().find_map(|year| {
+            let month = Date::new(year, yearly.month, 1).ok()?;
+            let day = month.nth_weekday_of_month(yearly.nth, yearly.weekday).ok()?;
+            Some(day.to_datetime(self.time)).filter(|began| *began <= by)
+        })
     }
 }
 

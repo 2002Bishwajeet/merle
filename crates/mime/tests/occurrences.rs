@@ -7,7 +7,7 @@ use std::time::Instant;
 use engine::{Address, Attendance};
 use jiff::civil::date;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Span, Timestamp};
 use mail_mime::{Alarm, Event, EventState, Guest, Moment, Occurrence, Occurrences, occurrences, parse};
 use proptest::prelude::*;
 
@@ -567,6 +567,7 @@ fn a_rule_with_too_many_steps_is_refused() {
         "FREQ=DAILY;FREQ=DAILY",
         "FREQ=DAILY;UNTIL=20270101;until=20270102",
         "FREQ=SECONDLY",
+        "FREQ=SECONDLY;COUNT=400000",
         "FREQ=MINUTELY;INTERVAL=5",
         "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=1,2,3;BYMINUTE=1,2,3;BYSECOND=1,2,3",
         // Days that never come, looked for by the second.
@@ -577,6 +578,8 @@ fn a_rule_with_too_many_steps_is_refused() {
         "FREQ=DAILY;BYHOUR=257",
         "FREQ=WEEKLY;BYMONTHDAY=3",
         "FREQ=MONTHLY;BYDAY=XX",
+        "FREQ=MONTHLY;BYDAY=MO,2TU",
+        "FREQ=WEEKLY;BYDAY=1MO",
         "FREQ=YEARLY;RSCALE=CHINESE",
         "INTERVAL=2",
     ] {
@@ -592,7 +595,7 @@ fn a_rule_with_too_many_steps_is_refused() {
     for rule in [
         "FREQ=SECONDLY;COUNT=3",
         "FREQ=SECONDLY;UNTIL=19700101T000002Z",
-        "FREQ=HOURLY;UNTIL=20261201T000000Z",
+        "FREQ=HOURLY;UNTIL=19900101T000000Z",
     ] {
         assert_eq!(december(rule).refused, [0; 0], "{rule}");
     }
@@ -600,19 +603,90 @@ fn a_rule_with_too_many_steps_is_refused() {
 
 #[test]
 fn a_text_of_many_series_ends() {
-    let series = "DTSTART:20260101T090000Z\nRRULE:FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30";
-    let found = on(&calendar(&[series; 100]), "2026-01-01", "2027-01-01");
-    assert!(found.list.is_empty() && !found.refused.is_empty());
-
     // Times that never come.
-    let series = "DTSTART:20280101T090000Z\nRRULE:FREQ=SECONDLY;INTERVAL=2;BYSECOND=1";
-    let found = on(&calendar(&[series; 100]), "2026-01-01", "2027-01-01");
-    assert!(found.list.is_empty() && !found.refused.is_empty());
+    for rule in [
+        "FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30",
+        "FREQ=SECONDLY;INTERVAL=2;BYSECOND=1",
+        "FREQ=YEARLY;BYSETPOS=2",
+        "FREQ=MONTHLY;BYSETPOS=2",
+        "FREQ=WEEKLY;BYSETPOS=2",
+        "FREQ=DAILY;BYSETPOS=2",
+        "FREQ=HOURLY;BYSETPOS=2",
+        "FREQ=HOURLY;INTERVAL=7;BYHOUR=9;BYDAY=MO",
+    ] {
+        let series = format!("DTSTART:20280102T090000Z\nRRULE:{rule}");
+        let found = on(&calendar(&[series.as_str(); 40]), "2026-01-01", "2027-01-01");
+        assert!(found.list.is_empty() && !found.refused.is_empty(), "{rule}");
+    }
 
     let daily = "DTSTART:20260101T090000Z\nDURATION:PT15M\nRRULE:FREQ=DAILY;COUNT=200";
     let found = on(&calendar(&[daily; 300]), "2026-01-01", "2027-01-01");
     assert_eq!((found.list.len(), found.refused.len()), (LIMIT, 0));
     assert_eq!(found.list[LIMIT - 1].starts, at("2026-01-04T09:00:00Z"));
+}
+
+#[test]
+fn a_calendar_of_many_ordinary_series_has_all_of_them() {
+    for (rule, times) in [
+        ("DTSTART;VALUE=DATE:19700412\nRRULE:FREQ=YEARLY", 1),
+        (
+            "DTSTART;VALUE=DATE:19700412\nRRULE:FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=12",
+            1,
+        ),
+        ("DTSTART:20150408T090000Z\nRRULE:FREQ=WEEKLY;BYDAY=WE", 4),
+    ] {
+        let series = format!("UID:4c2fe0a5-9cd8-4f0e\nSUMMARY:Every time\n{rule}");
+        let found = on(&calendar(&[series.as_str(); 240]), "2027-04-01", "2027-05-01");
+        assert_eq!(
+            (found.list.len(), found.refused.len()),
+            (240 * times, 0),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn a_big_time_zone_ends() {
+    // Every day of 55 years from the last to the first, by turns one hour and two from UTC.
+    let mut days: [Vec<_>; 2] = Default::default();
+    for (index, day) in date(2025, 1, 1)
+        .series(Span::new().days(-1))
+        .take(20_000)
+        .enumerate()
+    {
+        days[index % 2].push(day.strftime("%Y%m%dT000000").to_string());
+    }
+    let zone = format!(
+        "BEGIN:VTIMEZONE\r\nTZID:Here\r\n\
+         BEGIN:STANDARD\r\nTZOFFSETTO:+0100\r\nRDATE:{}\r\nEND:STANDARD\r\n\
+         BEGIN:DAYLIGHT\r\nTZOFFSETTO:+0200\r\nRDATE:{}\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n",
+        days[0].join(","),
+        days[1].join(",")
+    );
+    let event = "DTSTART;TZID=Here:20240101T120000\nRRULE:FREQ=HOURLY;COUNT=8000";
+    let read = |zone: &str| {
+        let text = calendar(&[event; 5]).replace("VERSION:2.0\r\n", zone);
+        on(&text, "2024-01-01", "2025-01-01")
+    };
+    let found = read(&zone);
+    assert_eq!((found.list.len(), found.refused.len()), (LIMIT, 0));
+    let times = starts(&found);
+    let mut hours = times.iter().step_by(5).map(String::as_str);
+    assert_eq!(hours.next(), Some("2024-01-01T11:00:00Z"));
+    // The next day begins an hour later there.
+    assert_eq!(hours.nth(11), Some("2024-01-01T23:00:00Z"));
+
+    // More yearly changes than a time zone has: what time it is there isn't known.
+    let yearly = "BEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETTO:+0100\r\n\
+         RRULE:FREQ=YEARLY;BYDAY=1SU;BYMONTH=1\r\nEND:STANDARD\r\n";
+    let zone = |changes: usize| {
+        format!(
+            "BEGIN:VTIMEZONE\r\nTZID:Here\r\n{}END:VTIMEZONE\r\n",
+            yearly.repeat(changes)
+        )
+    };
+    assert_eq!(starts(&read(&zone(20)))[0], "2024-01-01T11:00:00Z");
+    assert_eq!(starts(&read(&zone(5_000)))[0], "2024-01-01T12:00:00 Here");
 }
 
 #[test]
@@ -707,6 +781,7 @@ const PARTS: &[&str] = &[
     "BYWEEKNO=53,-53",
     "BYMONTH=2",
     "BYSETPOS=-1,366",
+    "BYSETPOS=2",
     "BYHOUR=0,23",
     "BYMINUTE=59",
     "BYSECOND=0,59",

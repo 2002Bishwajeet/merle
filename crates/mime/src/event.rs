@@ -2,7 +2,7 @@
 //!
 //! calcard-next only works out a series' rule, on the clock the series is written by, and only [`by_rule`] names it.
 //! Time zones are read as an invitation's are, and what differs in a series is applied here. calcard-next walks a
-//! series from its first day and looks for a day that never comes until the year 9999, so [`Rule::cost`] is asked first.
+//! series from its first day and looks for a day that never comes for centuries, so [`Rule::cost`] is asked first.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -16,15 +16,24 @@ use crate::invitation::{
     Clock, MAX_ID, Moment, Property, Zone, civil, read_lines, shown, unescaped, unfolded, weekday,
 };
 
-/// The most days and times of day looked at for the series of one text. A daily series since 1900 takes 46,000.
-const MAX_STEPS: u64 = 500_000;
-/// Added to the steps of a rule that may never have another day, for looking until the year 9999.
-const SEARCH: u64 = 20_000;
+/// The most steps for one series, each about as long as finding one of its times. A daily series since 1900 takes 46,000.
+const MAX_STEPS: u64 = 200_000;
+/// The most steps for all series of a text, by its length: a birthday takes up to 4,000 for its 100 bytes and more.
+const STEPS_A_BYTE: u64 = 50;
+const MAX_ALL_STEPS: u64 = 5_000_000;
+/// The most periods calcard-next looks through for the next time of a series.
+const MAX_SEARCH: u64 = 100_000;
+/// How many periods it passes in a step when their hour, minute or second is left out.
+const PASSED: u64 = 6;
+/// The most times of a series about the window that may turn out to be outside it, as all are held at once.
+const MAX_ABOUT: u64 = 50_000;
 /// The most bytes read of an event's notes.
 const MAX_NOTES: usize = 1 << 16;
 /// Clocks differ from UTC by less, also in a zone that skipped a day.
 const MARGIN: SignedDuration = SignedDuration::from_hours(48);
 const DAY: SignedDuration = SignedDuration::from_hours(24);
+/// After these the calendar has the same days again.
+const CENTURIES: SignedDuration = SignedDuration::from_hours(24 * 146_097);
 
 /// An event of a calendar: one meeting, a whole series, or what differs in one meeting of a series.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +90,7 @@ pub struct Occurrences {
     pub events: Vec<Event>,
     /// Those in the window, by their start.
     pub list: Vec<Occurrence>,
-    /// The series, as indices of `events`, whose rule can't be read or takes too many steps. Of their meetings only
+    /// The series, as indices of `events`, whose rule can't be read or takes too many steps, or that follow too many. Of their meetings only
     /// those with an event of their own are in `list`.
     pub refused: Vec<usize>,
 }
@@ -105,9 +114,13 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
     let window = Window { from, to, zone };
     let mut calendar = Calendar::read(written, &zones, &window);
 
-    let mut found = Vec::new();
+    let mut found = Found {
+        limit,
+        list: Vec::new(),
+    };
     let mut refused = Vec::new();
-    let mut steps = MAX_STEPS;
+    let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let mut steps = bytes.saturating_mul(STEPS_A_BYTE).clamp(MAX_STEPS, MAX_ALL_STEPS);
     for (index, series) in calendar.planned.iter().enumerate() {
         if series.event.occurrence.is_some() {
             continue;
@@ -123,7 +136,8 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
         };
         let repeats = series.written.rule.is_some() || !series.written.added.is_empty();
         let mut seen = HashSet::new();
-        for time in times.into_iter().chain(series.added(&zones)) {
+        let times = times.into_iter().filter_map(|at| series.instance(at));
+        for time in times.chain(series.added(&zones)) {
             let Some(at) = window.position(&time.planned).filter(|&at| seen.insert(at)) else {
                 continue;
             };
@@ -140,7 +154,7 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
             };
             if let Some((event, starts, ends)) = on {
                 let planned = repeats.then_some(time.planned);
-                found.extend(window.holds(Occurrence {
+                found.add(window.holds(Occurrence {
                     event,
                     planned,
                     starts,
@@ -151,23 +165,42 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
     }
     for event in calendar.changed.into_values() {
         let change = &calendar.planned[event].event;
-        found.extend(window.holds(Occurrence {
+        found.add(window.holds(Occurrence {
             event,
             planned: change.occurrence.clone(),
             starts: change.starts.clone(),
             ends: change.ends.clone(),
         }));
     }
-    found.sort_by_key(|(at, occurrence)| (*at, occurrence.event));
-    found.truncate(limit);
+    found.cut();
     Occurrences {
         events: calendar
             .planned
             .into_iter()
             .map(|planned| planned.event)
             .collect(),
-        list: found.into_iter().map(|(_, occurrence)| occurrence).collect(),
+        list: found.list.into_iter().map(|(_, occurrence)| occurrence).collect(),
         refused,
+    }
+}
+
+/// The first `limit` occurrences of those added, with their starts, once it is cut.
+struct Found {
+    limit: usize,
+    list: Vec<(Timestamp, Occurrence)>,
+}
+
+impl Found {
+    fn add(&mut self, occurrence: Option<(Timestamp, Occurrence)>) {
+        self.list.extend(occurrence);
+        if self.list.len() / 2 > self.limit {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        self.list.sort_by_key(|(at, occurrence)| (*at, occurrence.event));
+        self.list.truncate(self.limit);
     }
 }
 
@@ -289,7 +322,7 @@ impl<'c> Planned<'c> {
         let own = written.starts;
         let start = own.or(written.occurrence)?;
         let clock = start.clock(zones);
-        let at = start.written(&clock)?;
+        let at = clock.read(start.value)?;
         let starts = clock.moment(at)?;
         let length = written
             .ends
@@ -302,7 +335,7 @@ impl<'c> Planned<'c> {
             // The day alone is what counts for a series of whole days.
             Some(occurrence) if series.is_some_and(|series| matches!(series.clock, Clock::Days)) => {
                 let clock = occurrence.clock(zones);
-                Some(Moment::Day(occurrence.written(&clock)?.date()))
+                Some(Moment::Day(clock.read(occurrence.value)?.date()))
             }
             Some(occurrence) => Some(occurrence.moment(zones)?),
             None => None,
@@ -334,10 +367,8 @@ impl<'c> Planned<'c> {
         })
     }
 
-    /// What its clock shows at the time of `property`.
-    fn shows(&self, property: Property<'_>, zones: &[Zone<'_>]) -> Option<DateTime> {
-        let clock = property.clock(zones);
-        let written = property.written(&clock)?;
+    /// What its clock shows when another `clock` shows `written`.
+    fn shows(&self, written: DateTime, clock: &Clock<'_>) -> Option<DateTime> {
         let there = match clock.moment(written)? {
             Moment::At(at) => self.clock.shows(at),
             _ => None,
@@ -345,9 +376,17 @@ impl<'c> Planned<'c> {
         Some(there.unwrap_or(written))
     }
 
+    fn instance(&self, at: DateTime) -> Option<Instance> {
+        Some(Instance {
+            planned: self.clock.moment(at)?,
+            at,
+            ends: None,
+        })
+    }
+
     /// The times its rule plans about the window, or its only one without a rule: all that can be on in it, when they
-    /// take the time and length of one of `later`. `None` when the rule can't be read or takes more than `steps`, which
-    /// it is taken from. `spare` is how many can be needed without counting those `excluded` or outside the window.
+    /// take the time and length of one of `later`. `None` when the rule can't be read or takes too many steps, which
+    /// are taken from `steps`, those left for the text. `spare` is how many can be needed without counting those `excluded` or outside the window.
     fn times(
         &self,
         later: &[Later],
@@ -356,15 +395,11 @@ impl<'c> Planned<'c> {
         window: &Window<'_>,
         spare: usize,
         steps: &mut u64,
-    ) -> Option<Vec<Instance>> {
+    ) -> Option<Vec<DateTime>> {
         let Some(rule) = self.written.rule else {
-            return Some(vec![Instance {
-                planned: self.event.starts.clone(),
-                at: self.at,
-                ends: Some(self.event.ends.clone()),
-            }]);
+            return Some(vec![self.at]);
         };
-        let mut rule = Rule::read(rule)?;
+        let rule = Rule::read(rule, self.at)?;
         let until = match rule.until {
             Some(until) => Some(self.until(until, window)?),
             None => None,
@@ -387,32 +422,22 @@ impl<'c> Planned<'c> {
         let start = Offset::UTC.to_timestamp(self.at).ok()?;
         let last = until.and_then(|until| Offset::UTC.to_timestamp(until).ok());
         let cost = rule.cost(start.duration_until(last.map_or(to, |last| last.min(to))))?;
-        *steps = steps.checked_sub(cost)?;
-        let most = u64::try_from(spare)
-            .unwrap_or(u64::MAX)
-            .saturating_add(excluded.count().saturating_mul(rule.steps(DAY)))
-            .saturating_add(rule.steps(before.saturating_add(after)))
-            .min(cost);
-
-        if let Some(until) = until {
-            rule.parts
-                .push(format!("UNTIL={}", until.strftime("%Y%m%dT%H%M%S")));
+        if cost > MAX_STEPS {
+            return None;
         }
-        let times = by_rule(
-            self.at,
-            &rule.parts.join(";"),
-            from,
-            to,
-            usize::try_from(most).ok()?,
-        )?;
-        let time = |at| {
-            Some(Instance {
-                planned: self.clock.moment(at)?,
-                at,
-                ends: None,
-            })
-        };
-        Some(times.into_iter().filter_map(time).collect())
+        *steps = steps.checked_sub(cost)?;
+        let about = excluded
+            .count()
+            .saturating_mul(rule.times(DAY))
+            .saturating_add(rule.times(before.saturating_add(after)))
+            .min(cost);
+        if about > MAX_ABOUT {
+            return None;
+        }
+        let most = spare.saturating_add(usize::try_from(about).ok()?);
+        let times = by_rule(self.at, &rule.parts, until, (from, to), most)?;
+        *steps = steps.saturating_sub(u64::try_from(times.len()).ok()?);
+        Some(times)
     }
 
     /// The last time a rule's `until` allows, on the clock of the series. A day allows all of it.
@@ -434,33 +459,34 @@ impl<'c> Planned<'c> {
 
     /// The times it has beside its rule.
     fn added<'a>(&'a self, zones: &'a [Zone<'a>]) -> impl Iterator<Item = Instance> + 'a {
-        self.written
-            .added
-            .iter()
-            .flat_map(Property::each)
-            .filter_map(|date| {
+        self.written.added.iter().flat_map(move |dates| {
+            let clocks = dates.clocks(zones);
+            dates.each().filter_map(move |date| {
                 let (start, end) = match date.value.split_once('/') {
-                    Some((start, end)) => (Property { value: start, ..date }, Some(end)),
-                    None => (date, None),
+                    Some((start, end)) => (start, Some(end)),
+                    None => (date.value, None),
                 };
-                let at = self.shows(start, zones)?;
+                let clock = clocks.of(start);
+                let written = clock.read(start)?;
+                let at = self.shows(written, &clock)?;
                 let ends = match end {
-                    Some(lasts) if lasts.starts_with('P') => {
-                        let clock = start.clock(zones);
-                        Length::read(lasts)?.end(&clock, start.written(&clock)?)
+                    Some(lasts) if lasts.starts_with('P') => Length::read(lasts)?.end(&clock, written),
+                    Some(end) => {
+                        let clock = clocks.of(end);
+                        clock.read(end).and_then(|end| clock.moment(end))
                     }
-                    Some(end) => Property { value: end, ..date }.moment(zones),
                     None => None,
                 };
                 Some(Instance {
                     planned: match self.clock {
                         Clock::Days => Moment::Day(at.date()),
-                        _ => start.moment(zones)?,
+                        _ => clock.moment(written)?,
                     },
                     at,
                     ends,
                 })
             })
+        })
     }
 }
 
@@ -483,7 +509,9 @@ impl Later {
         since: Timestamp,
         event: usize,
     ) -> Option<Later> {
-        let planned = series.shows(change.written.occurrence?, zones)?;
+        let occurrence = change.written.occurrence?;
+        let clock = occurrence.clock(zones);
+        let planned = series.shows(clock.read(occurrence.value)?, &clock)?;
         let there = match change.event.starts {
             Moment::At(at) if matches!(change.clock, Clock::Utc) => series.clock.shows(at),
             _ => None,
@@ -524,16 +552,19 @@ impl Excluded {
             days: HashSet::new(),
             times: HashSet::new(),
         };
-        for date in series.written.excluded.iter().flat_map(Property::each) {
-            let clock = date.clock(zones);
-            let Some(written) = date.written(&clock) else {
-                continue;
-            };
-            if matches!(clock, Clock::Days) || matches!(series.clock, Clock::Days) {
-                excluded.days.insert(written.date());
-            } else {
-                let at = clock.moment(written);
-                excluded.times.extend(at.and_then(|at| window.position(&at)));
+        for dates in &series.written.excluded {
+            let clocks = dates.clocks(zones);
+            for date in dates.each() {
+                let clock = clocks.of(date.value);
+                let Some(written) = clock.read(date.value) else {
+                    continue;
+                };
+                if matches!(clock, Clock::Days) || matches!(series.clock, Clock::Days) {
+                    excluded.days.insert(written.date());
+                } else {
+                    let at = clock.moment(written);
+                    excluded.times.extend(at.and_then(|at| window.position(&at)));
+                }
             }
         }
         excluded
@@ -619,144 +650,217 @@ impl Length {
 /// What is needed of a recurrence rule (RFC 5545 §3.3.10) to tell how long it takes to work out.
 struct Rule<'t> {
     /// Its parts as written, but for `UNTIL`.
-    parts: Vec<String>,
+    parts: String,
     until: Option<&'t str>,
     count: Option<u64>,
     interval: i64,
     /// The seconds of the shortest period of its frequency.
     period: i64,
-    /// How many days it looks at in each period.
-    days: u64,
-    /// How many times of day it has on each of them.
-    times: u64,
-    /// How many of its parts leave out days.
-    filters: u32,
-    /// Whether some part leaves out times.
-    sparse: bool,
+    /// The steps to look through a period of its frequency that has none of its times.
+    look: u64,
+    /// The most times it has in a period.
+    most: u64,
+    /// How long it may go without a time: not at all, a year, or for ever.
+    gap: SignedDuration,
+    /// How many periods of a day can have a time, when the hours, minutes or seconds of some are left out.
+    a_day: Option<u64>,
 }
 
 const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const WEEK: i64 = 7 * DAY.as_secs();
+const MONTH: i64 = 28 * DAY.as_secs();
+const YEAR: i64 = 365 * DAY.as_secs();
 
 impl<'t> Rule<'t> {
-    /// `None` for a rule with a part that isn't known, is there twice or has a value it can't have.
-    fn read(text: &'t str) -> Option<Rule<'t>> {
-        let mut rule = Rule {
-            parts: Vec::new(),
-            until: None,
-            count: None,
-            interval: 1,
-            period: 0,
-            days: 1,
-            times: 1,
-            filters: 0,
-            sparse: false,
-        };
-        let (mut hours, mut minutes, mut seconds) = (0, 0, 0);
+    /// `None` for a rule with a part that isn't known, is there twice or has a value it can't have. `at` is when its
+    /// series starts.
+    fn read(text: &'t str, at: DateTime) -> Option<Rule<'t>> {
+        let (mut until, mut count, mut interval, mut period) = (None, None, 1, 0);
+        let mut lists: HashMap<String, u64> = HashMap::new();
         let mut names = HashSet::new();
+        let mut parts = Vec::new();
         for part in text.split(';').filter(|part| !part.is_empty()) {
             let (name, value) = part.split_once('=')?;
             let name = name.to_ascii_uppercase();
             if !names.insert(name.clone()) {
                 return None;
             }
-            let filters = match name.as_str() {
+            match name.as_str() {
                 "FREQ" => {
-                    (rule.period, rule.days) = match value.to_ascii_uppercase().as_str() {
-                        "YEARLY" => (365 * DAY.as_secs(), 366),
-                        "MONTHLY" => (28 * DAY.as_secs(), 31),
-                        "WEEKLY" => (WEEK, 7),
-                        "DAILY" => (DAY.as_secs(), 1),
-                        "HOURLY" => (HOUR, 1),
-                        "MINUTELY" => (MINUTE, 1),
-                        "SECONDLY" => (1, 1),
+                    period = match value.to_ascii_uppercase().as_str() {
+                        "YEARLY" => YEAR,
+                        "MONTHLY" => MONTH,
+                        "WEEKLY" => WEEK,
+                        "DAILY" => DAY.as_secs(),
+                        "HOURLY" => HOUR,
+                        "MINUTELY" => MINUTE,
+                        "SECONDLY" => 1,
                         _ => return None,
-                    };
-                    0
+                    }
                 }
                 "UNTIL" => {
-                    rule.until = Some(value);
+                    until = Some(value);
                     continue;
                 }
-                "INTERVAL" => {
-                    rule.interval = i64::from(value.parse::<u16>().ok()?.max(1));
-                    0
-                }
-                "COUNT" => {
-                    rule.count = Some(value.parse::<u32>().ok().filter(|&count| count > 0)?.into());
-                    0
-                }
-                "BYHOUR" => {
-                    hours = numbers(value, 0..=23)?;
-                    0
-                }
-                "BYMINUTE" => {
-                    minutes = numbers(value, 0..=59)?;
-                    0
-                }
-                "BYSECOND" => {
-                    seconds = numbers(value, 0..=59)?;
-                    0
-                }
+                "INTERVAL" => interval = i64::from(value.parse::<u16>().ok()?.max(1)),
+                "COUNT" => count = Some(value.parse::<u32>().ok().filter(|&count| count > 0)?.into()),
+                "WKST" if weekday(value).is_some() => {}
+                "RSCALE" if value.eq_ignore_ascii_case("GREGORIAN") => {}
+                "SKIP" if value.eq_ignore_ascii_case("OMIT") => {}
                 "BYDAY" => {
-                    value.split(',').try_for_each(|day| weekday(day).map(drop))?;
-                    1
+                    for day in value.split(',') {
+                        let name = if weekday(day)?.0.is_some() { "NTH" } else { "DAYS" };
+                        *lists.entry(name.to_owned()).or_default() += 1;
+                    }
                 }
-                "BYMONTHDAY" => numbers(value, -31..=31).map(|_| 1)?,
-                "BYYEARDAY" => numbers(value, -366..=366).map(|_| 1)?,
-                "BYWEEKNO" => numbers(value, -53..=53).map(|_| 1)?,
-                "BYMONTH" => numbers(value, 1..=12).map(|_| 1)?,
-                "BYSETPOS" => numbers(value, -366..=366).map(|_| 1)?,
-                "WKST" => weekday(value).map(|_| 0)?,
-                "RSCALE" if value.eq_ignore_ascii_case("GREGORIAN") => 0,
-                "SKIP" if value.eq_ignore_ascii_case("OMIT") => 0,
-                _ => return None,
-            };
-            rule.filters += filters;
-            rule.parts.push(format!("{name}={value}"));
+                _ => {
+                    let range = match name.as_str() {
+                        "BYHOUR" => 0..=23,
+                        "BYMINUTE" | "BYSECOND" => 0..=59,
+                        "BYMONTHDAY" => -31..=31,
+                        "BYYEARDAY" | "BYSETPOS" => -366..=366,
+                        "BYWEEKNO" => -53..=53,
+                        "BYMONTH" => 1..=12,
+                        _ => return None,
+                    };
+                    lists.insert(name.clone(), numbers(value, range)?);
+                }
+            }
+            parts.push(format!("{name}={value}"));
         }
-        if rule.period == 0 {
+        let list = |name: &str| lists.get(name).copied().unwrap_or(0);
+        let (nth, days, months) = (list("NTH"), list("DAYS"), list("BYMONTH"));
+        // The first Monday of a week or a day means nothing, and calcard-next has no days for it beside every Monday.
+        if period == 0 || nth > 0 && (days > 0 || period < MONTH) {
             return None;
         }
-        for (count, period) in [(hours, HOUR), (minutes, MINUTE), (seconds, 1)] {
-            if rule.period > period {
-                rule.times *= count.max(1);
+
+        let (each_month, weeks, mut look) = match period {
+            YEAR if months > 0 => (months, 5 * months, 8 + 2 * months),
+            YEAR if lists.is_empty() => (12, 53, 8),
+            YEAR => (12, 53, 30),
+            MONTH => (1, 5, 3),
+            WEEK => (1, 1, 2),
+            _ => (1, 1, 1),
+        };
+        let nths = if period == YEAR && months == 0 {
+            1
+        } else {
+            each_month
+        };
+        let by_day = [
+            list("BYMONTHDAY") * each_month,
+            days * weeks + nth * nths,
+            list("BYYEARDAY"),
+            list("BYWEEKNO") * 14,
+        ];
+        let same_day = if period == YEAR { months.max(1) } else { 1 };
+        let mut most = by_day
+            .into_iter()
+            .filter(|&days| days > 0)
+            .min()
+            .unwrap_or(same_day);
+        // Those it goes through for each period.
+        let mut numbers: u64 = lists.values().sum();
+        let mut a_day = 1;
+        let mut sparse = false;
+        for (name, unit, all) in [
+            ("BYHOUR", HOUR, 24_u64),
+            ("BYMINUTE", MINUTE, 60),
+            ("BYSECOND", 1, 60),
+        ] {
+            let times = list(name);
+            if period > unit {
+                most = most.saturating_mul(times.max(1));
             } else {
-                rule.sparse |= count > 0;
+                sparse |= times > 0;
+                numbers -= times;
+                let all = match period == unit {
+                    true => all.div_ceil(u64::try_from(interval).ok()?),
+                    false => all,
+                };
+                a_day *= if times > 0 { times.min(all) } else { all };
             }
         }
-        Some(rule)
+        // It tries one hour after another for one of the list.
+        if period == HOUR && sparse {
+            look += 3;
+        }
+        let places = list("BYSETPOS");
+        if places > 0 {
+            most = most.min(places);
+        }
+
+        // Its day of the month, which not all months have.
+        let late = period >= MONTH && by_day == [0; 4] && at.day() > 28;
+        let filters = [nth + days, months, u64::from(late)].into_iter();
+        let filters = filters.chain(["BYMONTHDAY", "BYYEARDAY", "BYWEEKNO"].map(list));
+        let filters = filters.filter(|&numbers| numbers > 0).count();
+        let skips_days = interval > 1 && period * interval > DAY.as_secs() && period != WEEK;
+        let skips_times = interval > 1 && sparse;
+        let gap = match filters {
+            0 if places == 0 => SignedDuration::ZERO,
+            1 if places == 0 && !skips_days && !skips_times => DAY * 366,
+            _ => CENTURIES,
+        };
+        look += numbers / 4;
+        Some(Rule {
+            parts: parts.join(";"),
+            until,
+            count,
+            interval,
+            period,
+            look,
+            most,
+            gap,
+            a_day: sparse.then_some(a_day),
+        })
     }
 
-    /// The most days and times of day it looks at in `span`.
-    fn steps(&self, span: SignedDuration) -> u64 {
+    /// The most periods it looks through in `span`.
+    fn periods(&self, span: SignedDuration) -> u64 {
         let periods = span.as_secs() / (self.period * self.interval);
-        let periods = u64::try_from(periods).unwrap_or(0).saturating_add(2);
-        let periods = match self.count {
-            Some(count) if self.filters == 0 && !self.sparse => periods.min(count),
-            _ => periods,
-        };
-        periods.saturating_mul(self.days).saturating_mul(self.times)
+        u64::try_from(periods).unwrap_or(0).saturating_add(2)
     }
 
-    /// The most steps it takes to work it out for `span` from its first day, and to find that the next one is after it.
-    /// `None` for a rule that may look too long for that one.
+    /// The most periods in `span` that have a time.
+    fn found(&self, span: SignedDuration) -> u64 {
+        let days = u64::try_from(span.as_secs() / DAY.as_secs()).unwrap_or(0);
+        let periods = self.periods(span);
+        self.a_day.map_or(periods, |a_day| {
+            periods.min(days.saturating_add(2).saturating_mul(a_day))
+        })
+    }
+
+    /// The most times it has in `span`.
+    fn times(&self, span: SignedDuration) -> u64 {
+        let times = self.found(span).saturating_mul(self.most);
+        self.count.map_or(times, |count| count.min(times))
+    }
+
+    /// The most steps it takes to work it out for `span` from its first day, and to find that the next time is after
+    /// it. `None` for a rule that may look too long for that one.
     fn cost(&self, span: SignedDuration) -> Option<u64> {
-        let skips_days =
-            self.interval > 1 && self.period * self.interval > DAY.as_secs() && self.period != WEEK;
-        let search = match self.filters {
-            0 => 0,
-            1 if !skips_days => self.steps(DAY * 366),
-            _ if self.period < HOUR => return None,
-            _ => SEARCH,
+        if self.gap == CENTURIES && self.period < HOUR {
+            return None;
+        }
+        let search = self.periods(self.gap).min(MAX_SEARCH);
+        let passed = match self.a_day {
+            // Without a time that comes, it passes all of a day.
+            Some(_) => self.periods(span).saturating_add(self.periods(DAY)) / PASSED,
+            None => 0,
         };
-        // Without a time that comes, it looks at each period of a day.
-        let times = match self.sparse {
-            true => u64::try_from(DAY.as_secs() / self.period).ok()?,
-            false => 0,
+        let found = match self.count {
+            Some(count) if self.gap.is_zero() => count.min(self.found(span)),
+            _ => self.found(span),
         };
-        Some(self.steps(span).saturating_add(search).saturating_add(times))
+        let found = found.saturating_mul(self.look.max(self.most));
+        Some(
+            found
+                .saturating_add(search.saturating_mul(self.look))
+                .saturating_add(passed),
+        )
     }
 }
 
@@ -769,25 +873,45 @@ fn numbers(value: &str, range: RangeInclusive<i16>) -> Option<u64> {
     })
 }
 
-/// The first `most` times from `from` to `to` of a series that starts `at` and repeats by `rule`, all on its own clock,
-/// which here is written as UTC. `None` when calcard-next can't use the rule.
-fn by_rule(at: DateTime, rule: &str, from: Timestamp, to: Timestamp, most: usize) -> Option<Vec<DateTime>> {
+/// The first `most` times in the window `from` and `to` of a series that starts `at` and repeats by the parts of `rule`
+/// `until` its end, all on its own clock, which here is written as UTC. `None` when calcard-next can't use the rule.
+fn by_rule(
+    at: DateTime,
+    rule: &str,
+    until: Option<DateTime>,
+    (from, to): (Timestamp, Timestamp),
+    most: usize,
+) -> Option<Vec<DateTime>> {
     use calcard_next::common::timezone::Tz;
     use calcard_next::icalendar::ICalendar;
 
-    let at = at.strftime("%Y%m%dT%H%M%S");
-    let text =
-        format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:{at}\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n");
+    // It looks for the next time until the year 9999, so the series is worked out as late as it can be.
+    let start = Offset::UTC.to_timestamp(at).ok()?;
+    let last = until.and_then(|until| Offset::UTC.to_timestamp(until).ok());
+    let last = last.map_or(to, |last| last.min(to)).max(start);
+    let left = last.duration_until(Timestamp::MAX);
+    let later = CENTURIES * i32::try_from(left.as_secs() / CENTURIES.as_secs()).ok()?;
+    let to = to.saturating_add(later).ok()?;
+    let from = from.max(start).saturating_add(later).ok()?;
+    let at = at.checked_add(later).ok()?;
+    // An end that is too late for this is after the window.
+    let until = until.and_then(|until| until.checked_add(later).ok());
+
+    let form = "%Y%m%dT%H%M%S";
+    let until = until.map_or_default(|until| format!(";UNTIL={}", until.strftime(form)));
+    let text = format!(
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:{}\nRRULE:{rule}{until}\nEND:VEVENT\nEND:VCALENDAR\n",
+        at.strftime(form)
+    );
     let series = ICalendar::parse(text).ok()?;
     let expanded = series.expand_dates_between(Tz::Floating, from, to, most);
     // One that isn't of a series is the first day of a rule it could not read.
     let usable =
         expanded.errors.is_empty() && expanded.events.iter().all(|event| event.series_comp_id.is_some());
     usable.then(|| {
-        expanded
-            .events
-            .iter()
-            .map(|event| event.start.datetime())
+        let times = expanded.events.iter();
+        times
+            .filter_map(|event| event.start.datetime().checked_sub(later).ok())
             .collect()
     })
 }
