@@ -475,6 +475,10 @@ fn a_rule_ends_on_the_day_it_says() {
         ("DTSTART;TZID=Europe/Paris:20270112T150000", "20270114"),
         ("DTSTART;TZID=Europe/Paris:20270112T150000", "20270114T150000"),
         ("DTSTART:20270112T150000", "20270114T150000Z"),
+        (
+            "DTSTART;TZID=W. Europe Standard Time:20270112T150000",
+            "20270114T140000Z",
+        ),
         ("DTSTART;VALUE=DATE:20270112", "20270114"),
         ("DTSTART;VALUE=DATE:20270112", "20270114T230000Z"),
     ] {
@@ -499,6 +503,31 @@ fn the_same_text_follows_the_reader_to_another_zone() {
     assert_eq!(starts_in("UTC"), ["2027-01-12", "2027-01-12T23:00:00"]);
 }
 
+#[test]
+fn an_event_without_an_end_that_can_be_read_is_kept() {
+    let text = calendar(&[
+        "UID:a\nDTSTART:20270112T090000Z\nDTEND:20270112T100000Z\nRRULE:FREQ=DAILY;COUNT=2",
+        "UID:a\nRECURRENCE-ID:20270113T090000Z\nDTSTART:20270113T110000Z\nDTEND:",
+        "UID:b\nDTSTART:20270114T090000Z\nDTEND:not-a-date",
+        "UID:c\nDTSTART:20270115T090000Z\nDTEND:not-a-date\nDURATION:PT1H",
+    ]);
+    let found = on(&text, "2027-01-01", "2027-02-01");
+    let times: Vec<_> = found
+        .list
+        .iter()
+        .map(|on| (on.starts.clone(), on.ends.clone()))
+        .collect();
+    assert_eq!(
+        times,
+        [
+            (at("2027-01-12T09:00:00Z"), at("2027-01-12T10:00:00Z")),
+            (at("2027-01-13T11:00:00Z"), at("2027-01-13T11:00:00Z")),
+            (at("2027-01-14T09:00:00Z"), at("2027-01-14T09:00:00Z")),
+            (at("2027-01-15T09:00:00Z"), at("2027-01-15T10:00:00Z")),
+        ]
+    );
+}
+
 const EVERY_SECOND: &str = "UID:a\nDTSTART:19700101T000000Z\nRRULE:FREQ=SECONDLY";
 
 #[test]
@@ -512,6 +541,12 @@ fn perf_an_every_second_rule_is_refused_within_10_ms() {
     assert!(took.as_millis() < 10, "{took:?}");
 }
 
+/// The part of a rule with each number under `end`.
+fn every(name: &str, end: u8) -> String {
+    let numbers: Vec<_> = (0..end).map(|number| number.to_string()).collect();
+    format!("{name}={}", numbers.join(","))
+}
+
 #[test]
 fn a_rule_with_too_many_steps_is_refused() {
     let december = |rule: &str| {
@@ -522,7 +557,15 @@ fn a_rule_with_too_many_steps_is_refused() {
         ]);
         on(&text, "2026-12-01", "2027-01-01")
     };
+    // calcard-next puts the numbers of a part that is there twice together.
+    let twice = [("BYHOUR", 24), ("BYMINUTE", 60), ("BYSECOND", 60)]
+        .map(|(name, end)| format!("{};{name}=0", every(name, end)))
+        .join(";");
     for rule in [
+        &format!("FREQ=DAILY;{twice}"),
+        &format!("FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;{twice}"),
+        "FREQ=DAILY;FREQ=DAILY",
+        "FREQ=DAILY;UNTIL=20270101;until=20270102",
         "FREQ=SECONDLY",
         "FREQ=MINUTELY;INTERVAL=5",
         "FREQ=YEARLY;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYHOUR=1,2,3;BYMINUTE=1,2,3;BYSECOND=1,2,3",
@@ -558,6 +601,11 @@ fn a_rule_with_too_many_steps_is_refused() {
 #[test]
 fn a_text_of_many_series_ends() {
     let series = "DTSTART:20260101T090000Z\nRRULE:FREQ=MONTHLY;BYMONTH=2;BYMONTHDAY=30";
+    let found = on(&calendar(&[series; 100]), "2026-01-01", "2027-01-01");
+    assert!(found.list.is_empty() && !found.refused.is_empty());
+
+    // Times that never come.
+    let series = "DTSTART:20280101T090000Z\nRRULE:FREQ=SECONDLY;INTERVAL=2;BYSECOND=1";
     let found = on(&calendar(&[series; 100]), "2026-01-01", "2027-01-01");
     assert!(found.list.is_empty() && !found.refused.is_empty());
 
@@ -671,7 +719,9 @@ fn rule() -> impl Strategy<Value = String> {
             "SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY",
         ][..],
     );
-    let parts = prop::collection::vec(prop::sample::select(PARTS), 0..4);
+    let full = [every("BYHOUR", 24), every("BYMINUTE", 60), every("BYSECOND", 60)];
+    let parts: Vec<_> = PARTS.iter().map(|&part| part.to_owned()).chain(full).collect();
+    let parts = prop::collection::vec(prop::sample::select(parts), 0..4);
     (freq, parts).prop_map(|(freq, parts)| format!("RRULE:FREQ={freq};{}", parts.join(";")))
 }
 

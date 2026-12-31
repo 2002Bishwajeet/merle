@@ -291,13 +291,13 @@ impl<'c> Planned<'c> {
         let clock = start.clock(zones);
         let at = start.written(&clock)?;
         let starts = clock.moment(at)?;
-        let length = match (written.ends, written.lasts) {
-            (Some(ends), _) => Length::between(&starts, &ends.moment(zones)?, window)?,
-            (None, Some(lasts)) => lasts,
-            (None, None) if own.is_none() => series.map_or(Length::NONE, |series| series.length),
-            (None, None) => Length::NONE,
-        };
-        let length = length.on(&clock);
+        let length = written
+            .ends
+            .and_then(|ends| Length::between(&starts, &ends.moment(zones)?, window))
+            .or(written.lasts)
+            .or_else(|| series.filter(|_| own.is_none()).map(|series| series.length))
+            .unwrap_or(Length::NONE)
+            .on(&clock);
         let occurrence = match written.occurrence {
             // The day alone is what counts for a series of whole days.
             Some(occurrence) if series.is_some_and(|series| matches!(series.clock, Clock::Days)) => {
@@ -366,7 +366,7 @@ impl<'c> Planned<'c> {
         };
         let mut rule = Rule::read(rule)?;
         let until = match rule.until {
-            Some(until) => Some(self.until(until)?),
+            Some(until) => Some(self.until(until, window)?),
             None => None,
         };
         if until.is_some_and(|until| until < self.at) {
@@ -416,7 +416,7 @@ impl<'c> Planned<'c> {
     }
 
     /// The last time a rule's `until` allows, on the clock of the series. A day allows all of it.
-    fn until(&self, until: &str) -> Option<DateTime> {
+    fn until(&self, until: &str, window: &Window<'_>) -> Option<DateTime> {
         if until.len() == 8 {
             return Some(Date::strptime("%Y%m%d", until).ok()?.to_datetime(Time::MAX));
         }
@@ -424,8 +424,12 @@ impl<'c> Planned<'c> {
             return civil(until);
         };
         let utc = civil(utc)?;
-        let there = self.clock.shows(Offset::UTC.to_timestamp(utc).ok()?);
-        Some(there.unwrap_or(utc))
+        let at = Offset::UTC.to_timestamp(utc).ok()?;
+        Some(match self.clock {
+            // Its times are taken as the reader's.
+            Clock::Local(Some(_)) => at.to_zoned_datetime(window.zone.clone()).datetime(),
+            _ => self.clock.shows(at).unwrap_or(utc),
+        })
     }
 
     /// The times it has beside its rule.
@@ -636,7 +640,7 @@ const HOUR: i64 = 60 * MINUTE;
 const WEEK: i64 = 7 * DAY.as_secs();
 
 impl<'t> Rule<'t> {
-    /// `None` for a rule with a part that isn't known or has a value it can't have.
+    /// `None` for a rule with a part that isn't known, is there twice or has a value it can't have.
     fn read(text: &'t str) -> Option<Rule<'t>> {
         let mut rule = Rule {
             parts: Vec::new(),
@@ -650,9 +654,13 @@ impl<'t> Rule<'t> {
             sparse: false,
         };
         let (mut hours, mut minutes, mut seconds) = (0, 0, 0);
+        let mut names = HashSet::new();
         for part in text.split(';').filter(|part| !part.is_empty()) {
             let (name, value) = part.split_once('=')?;
             let name = name.to_ascii_uppercase();
+            if !names.insert(name.clone()) {
+                return None;
+            }
             let filters = match name.as_str() {
                 "FREQ" => {
                     (rule.period, rule.days) = match value.to_ascii_uppercase().as_str() {
@@ -743,7 +751,12 @@ impl<'t> Rule<'t> {
             _ if self.period < HOUR => return None,
             _ => SEARCH,
         };
-        Some(self.steps(span).saturating_add(search))
+        // Without a time that comes, it looks at each period of a day.
+        let times = match self.sparse {
+            true => u64::try_from(DAY.as_secs() / self.period).ok()?,
+            false => 0,
+        };
+        Some(self.steps(span).saturating_add(search).saturating_add(times))
     }
 }
 
