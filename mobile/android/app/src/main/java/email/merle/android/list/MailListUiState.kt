@@ -1,10 +1,12 @@
 package email.merle.android.list
 
 import androidx.compose.runtime.Immutable
+import email.merle.android.data.Notice
 import email.merle.core.Folder
 import email.merle.core.InboxTab
 import email.merle.core.Listed
 import email.merle.core.MailAccount
+import email.merle.core.ScheduledGroup
 import email.merle.core.ThreadSummary
 import java.time.Instant
 import java.time.LocalDate
@@ -31,9 +33,14 @@ data class MailListUiState(
     val rows: Map<ULong, ThreadSummary> = emptyMap(),
     /** In Drafts, those the server has no copy of. */
     val draftsHere: List<ThreadSummary> = emptyList(),
+    val scheduled: List<ScheduledGroup> = emptyList(),
+    /** Whether Scheduled is shown in place of [folder]. */
+    val isScheduledOpen: Boolean = false,
     val notice: Notice? = null,
     val isChecking: Boolean = false,
 ) {
+    val scheduledCount get() = scheduled.sumOf { it.messages.size }
+
     /** The conversations of the page around the line at [position]. */
     fun pageAt(position: Int): List<ULong> = threads(position / PAGE * PAGE, position / PAGE * PAGE + PAGE)
 

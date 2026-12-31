@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The times a conversation can come back at, and the way to any other.
+/// The usual times, and the way to any other.
 struct SnoozeTimes: View {
     let times: [SnoozeTime]
     let choose: (Date) -> Void

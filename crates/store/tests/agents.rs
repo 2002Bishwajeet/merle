@@ -399,6 +399,20 @@ fn an_undone_send_is_given_back() {
 }
 
 #[test]
+fn a_send_that_cannot_be_given_back_is_not_undone() {
+    let mut fixture = open();
+    let id = ask(&mut fixture.store, SystemTime::now()).unwrap();
+    fixture.store.decide_agent_send(id, true).unwrap();
+    let draft = fixture.store.agent_send(id).unwrap().unwrap().draft;
+    let tomorrow = SystemTime::now() + Duration::from_secs(24 * 3600);
+    fixture.store.schedule(draft, tomorrow).unwrap();
+    let full = "CREATE TRIGGER full BEFORE UPDATE ON agent_sends BEGIN SELECT RAISE(ABORT, 'full'); END";
+    database(&fixture).execute_batch(full).unwrap();
+    fixture.store.unsend(draft).unwrap_err();
+    assert_eq!(fixture.store.scheduled_drafts().unwrap().len(), 1);
+}
+
+#[test]
 fn a_failed_send_is_given_back() {
     let mut fixture = open();
     let now = SystemTime::now();

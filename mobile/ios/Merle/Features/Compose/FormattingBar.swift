@@ -23,6 +23,7 @@ struct FormattingBar: View {
             Spacer(minLength: 0)
             BarButton(title: "Close formatting", icon: .close, action: close)
         }
+        .disabled(composer.isSending)
         .alert("Link", isPresented: $asksAddress) {
             TextField("Address", text: $address)
                 .keyboardType(.URL)

@@ -16,7 +16,7 @@ struct ProtectionView: View {
         if let protection = message.protection {
             switch (page, protection.key) {
             case (.key, let key?):
-                BottomSheet(title: "Review key") { review(key) }
+                BottomSheet(title: "Review key") { KeyReview(key: key) { decide($0, key) } }
             default:
                 BottomSheet(title: "How this email is protected") { facts(protection) }
             }
@@ -43,20 +43,6 @@ struct ProtectionView: View {
 
     private func icon(of fact: Fact) -> Icon {
         fact.kind == .encryption && fact.tone == .good ? Icon(.lock) : fact.tone.icon
-    }
-
-    @ViewBuilder private func review(_ key: SenderKey) -> some View {
-        FactView(
-            icon: Icon(.triangleAlert),
-            color: .mute,
-            title: String(localized: "Is this \(key.name)'s key?"),
-            detail: String(localized: "Compare it with \(key.name) on the phone or in person. Never by mail.")
-        )
-        KeyCard(key: key, hasWaves: false).padding(.top, 24)
-        MainButton("It matches, mark as checked") { decide(.checked, key) }.padding(.top, 16)
-        Button("Don't use this key", role: .destructive) { decide(.rejected, key) }
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .padding(.top, 4)
     }
 
     private func decide(_ decision: KeyDecision, _ key: SenderKey) {

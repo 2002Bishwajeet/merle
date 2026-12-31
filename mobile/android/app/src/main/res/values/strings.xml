@@ -4,6 +4,8 @@
     <string name="undo">Undo</string>
     <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
+    <string name="tomorrow">Tomorrow</string>
+    <string name="ok">OK</string>
 
     <string name="cannot_open">Merle can\'t open your mail</string>
     <string name="back">Back</string>
@@ -76,6 +78,18 @@
     <string name="not_sent">A message wasn\'t sent. %1$s</string>
     <string name="open_unsent">Open message</string>
 
+    <!-- What waits to be sent -->
+    <string name="scheduled">Scheduled</string>
+    <string name="waiting_count">%1$s waiting</string>
+    <string name="when_online">When online</string>
+    <string name="when_online_line">Goes out once the server is reachable</string>
+    <string name="send_now">Send now</string>
+    <string name="change_time">Change time</string>
+    <string name="delete_scheduled_title">Delete this message?</string>
+    <string name="delete_scheduled_line">It won\'t be sent, and it is deleted here and from the server\'s Drafts.</string>
+    <string name="delete_message">Delete message</string>
+    <string name="message_deleted">Message deleted</string>
+
     <!-- Searching -->
     <string name="search">Search</string>
     <string name="recent">Recent</string>
@@ -108,6 +122,10 @@
     <string name="close">Close</string>
     <string name="saved_at">Saved %1$s</string>
     <string name="send">Send</string>
+    <string name="send_later">Send later</string>
+    <string name="send_later_note">Merle has to be open on this phone to send it. If it isn\'t, it goes out when Merle is next opened.</string>
+    <string name="taken_back">It won\'t be sent until you send or schedule it again.</string>
+    <string name="wont_be_sent">“%1$s” won\'t be sent. It\'s in Drafts.</string>
     <string name="to">To</string>
     <string name="cc">Cc</string>
     <string name="bcc">Bcc</string>
@@ -117,6 +135,12 @@
     <string name="show_recipients">Show everyone it goes to, and the subject</string>
     <string name="remove">Remove %1$s</string>
     <string name="has_key">Has a key</string>
+    <string name="no_key">No key</string>
+    <string name="key_not_in_use">Key not in use</string>
+    <string name="the_key">The key %1$s</string>
+    <string name="look_for_key">Look for %1$s\'s key</string>
+    <string name="looking_for_key">Looking for %1$s\'s key</string>
+    <string name="asks_servers">Merle asks %1$s, then keys.openpgp.org. Both see the address.</string>
     <string name="attach">Attach</string>
     <string name="photos">Photos</string>
     <string name="files">Files</string>
@@ -148,7 +172,9 @@
     <string name="open">Open</string>
     <string name="folded">Folded</string>
     <string name="sending">Sending</string>
-    <string name="sends_when_online">You\'re offline. Merle sends it when it\'s open and online</string>
+    <string name="sending_in">Sending in %1$s s</string>
+    <string name="message_queued">Queued, will send when online</string>
+    <string name="scheduled_for">Scheduled for %1$s</string>
     <string name="message_sent">Sent</string>
     <string name="saved_in_drafts">Saved in Drafts</string>
 
@@ -166,6 +192,8 @@
     <string name="quiet_trash">Nothing thrown out.</string>
     <string name="quiet_trash_line">Deleted mail lands here. You can still move it back.</string>
     <string name="quiet_other">Nothing in %1$s.</string>
+    <string name="quiet_scheduled">Nothing due to leave.</string>
+    <string name="quiet_scheduled_line">Mail sent later or while offline waits here. Merle has to be open to send it.</string>
 
     <!-- The reader -->
     <string name="back_to">Back to %1$s</string>
@@ -236,6 +264,7 @@
     <string name="whose_key">Is this %1$s\'s key?</string>
     <string name="compare_key">Compare it with %1$s on the phone or in person. Never by mail.</string>
     <string name="key_matches">It matches, mark as checked</string>
+    <string name="use_unchecked">Use without checking</string>
     <string name="key_refused">Don\'t use this key</string>
     <string name="key_checked">Key checked</string>
     <string name="key_not_checked">Not checked</string>

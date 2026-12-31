@@ -220,6 +220,30 @@ actor Mail {
         return told
     }
 
+    // MARK: What was handed over to be sent
+
+    func scheduled() throws -> [ScheduledGroup] { try store.scheduled() }
+
+    /// Sends the message `draft` at another time, or now without one.
+    func send(_ draft: UInt64, at time: Date?) throws {
+        defer { running?.wake() }
+        try store.sendAt(draft: draft, at: time)
+    }
+
+    func deleteScheduled(_ draft: UInt64) throws {
+        defer { running?.wake() }
+        try store.deleteScheduled(draft: draft)
+    }
+
+    /// Whether a message is on its way, or due while the server `isReachable`.
+    func isSending(isReachable: Bool) throws -> Bool { try store.isSending(online: isReachable) }
+
+    /// Ends the time to undo of what was sent.
+    func sendUndoableNow() throws {
+        defer { running?.wake() }
+        _ = try store.sendUndoableNow()
+    }
+
     // MARK: Writing
 
     func write(from account: UInt64) throws -> Writing { try store.write(account: account) }
@@ -239,6 +263,11 @@ actor Mail {
 
     /// The drafts of `account` that only this phone has.
     func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }
+
+    /// Asks online for a key of `email`, which can take half a minute; what to say when nothing new came of it.
+    nonisolated func findKey(_ email: String) async throws -> String? {
+        try await blocking { [store] in try store.findKey(email: email) }
+    }
 
     /// Does `work` to a message being written. After one that ends the writing, `wake` has the sync send or save it.
     func with<Result: Sendable>(_ writing: Writing, _ work: @Sendable (Writing) throws -> Result) throws -> Result {

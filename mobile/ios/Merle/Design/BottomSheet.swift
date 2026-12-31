@@ -5,6 +5,8 @@ import SwiftUI
 struct BottomSheet<Content: View>: View {
     let title: LocalizedStringKey
     var detents: Set<PresentationDetent> = [.medium, .large]
+    /// What was chosen in it is under way: it stays until that is known to have worked.
+    var isBusy = false
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
 
@@ -19,10 +21,11 @@ struct BottomSheet<Content: View>: View {
             .navigationTitle(title)
             .toolbarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.disabled(isBusy) }
             }
         }
         .foregroundStyle(Color.ink)
         .presentationDetents(detents)
+        .interactiveDismissDisabled(isBusy)
     }
 }

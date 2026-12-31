@@ -21,19 +21,18 @@ import email.merle.android.R
 import email.merle.android.design.Mark
 import email.merle.android.design.counted
 import email.merle.android.session.Link
-import email.merle.core.Folder
 
 /** The mailbox's name, which opens the other mailboxes, and how far along it is. */
 @Composable
-fun MailboxHeading(folder: Folder, link: Link, choose: () -> Unit) = Column(
+fun MailboxHeading(title: String, status: String, link: Link, choose: () -> Unit) = Column(
     Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 4.dp).clip(MaterialTheme.shapes.large)
         .clickable(onClickLabel = stringResource(R.string.choose_mailbox), role = Role.Button, onClick = choose)
         .padding(horizontal = 12.dp, vertical = 4.dp),
 ) {
     Row(Modifier.heightIn(min = 48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Text(folder.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
         Mark(R.drawable.ic_chevron_down, MaterialTheme.colorScheme.onSurfaceVariant, size = 24.dp)
     }
-    val status = if (link is Link.GettingMail) stringResource(R.string.getting_count, link.stored.counted, link.total.counted) else folder.status
-    Text(status, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val shown = if (link is Link.GettingMail) stringResource(R.string.getting_count, link.stored.counted, link.total.counted) else status
+    Text(shown, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

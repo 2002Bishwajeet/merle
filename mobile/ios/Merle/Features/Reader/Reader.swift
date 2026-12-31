@@ -150,10 +150,6 @@ final class Reader {
         await attempt { opened[message.id] = try await mail.open(message.id, loadingImages: message.images == .loaded) }
     }
 
-    func snoozeTimes() async -> [SnoozeTime] {
-        await (try? blocking { Merle.snoozeTimes(zone: TimeZone.current.identifier) }) ?? []
-    }
-
     private func attempt(_ work: () async throws -> Void) async {
         failure = nil
         do { try await work() } catch { failure = error.words }

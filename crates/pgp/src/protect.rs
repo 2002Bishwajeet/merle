@@ -2,7 +2,6 @@ use std::time::SystemTime;
 
 use mail_mime::{Draft, build_body, build_encrypted, build_signed};
 use pgp::composed::{ArmorOptions, DetachedSignature, MessageBuilder};
-use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{KeyDetails, Password};
 
@@ -43,15 +42,17 @@ pub fn protect(
     let entity = build_body(draft);
     let mut rng = rand::rng();
     if protection == Protection::Sign {
+        let signer = signer()?;
+        let hash = signer.hash_alg();
         let signature = DetachedSignature::sign_binary_data(
             &mut rng,
-            &Box::new(signer()?),
+            &Box::new(signer),
             &Password::empty(),
-            HashAlgorithm::Sha256,
+            hash,
             entity.as_slice(),
         )?;
         let armored = signature.to_armored_string(ArmorOptions::default())?;
-        return Ok(build_signed(draft, &entity, &armored));
+        return Ok(build_signed(draft, &entity, &armored, &hash.to_string()));
     }
 
     let sender = own_encryption_key(&own, from, now)
@@ -75,7 +76,8 @@ pub fn protect(
         builder.encrypt_to_key(&mut rng, subkey)?;
     }
     if protection == Protection::SignAndEncrypt {
-        builder.sign(signer()?, Password::empty(), HashAlgorithm::Sha256);
+        let signer = signer()?;
+        builder.sign(signer, Password::empty(), signer.hash_alg());
     }
     let armored = builder.to_armored_string(&mut rng, ArmorOptions::default())?;
     Ok(build_encrypted(draft, &armored))

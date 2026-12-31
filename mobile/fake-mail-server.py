@@ -5,8 +5,8 @@ and only from this computer. Any account signs in with the password "right-passw
 Searching for a word finds 39 more that a sync doesn't get; for an account whose name starts with "later", the first of
 them is in the inbox from then on. An answer to a search for "slowly" takes three seconds. For an account whose name
 starts with "files", the first email is an invitation with files, of which the film comes slowly. It takes any message to
-send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't know. How sync copes
-with a real server is tested in crates/mobile-core/tests/fixture_sync.rs.
+send, but none to refused@example.org, and three seconds over one to slowly@example.org. It prints what it hears, and
+refuses a command it doesn't know. How sync copes with a real server is tested in crates/mobile-core/tests/fixture_sync.rs.
 """
 
 from __future__ import annotations
@@ -210,6 +210,7 @@ class Smtp(Mail):
 
     def handle(self) -> None:
         self.say("220 ready\r\n")
+        is_slow = False
         while line := self.rfile.readline().decode().strip():
             print("SMTP", line, flush=True)
             name = line.split()[0].upper()
@@ -217,6 +218,9 @@ class Smtp(Mail):
                 self.say("354 go on\r\n")
                 while (text := self.rfile.readline().decode()) not in ("", ".\r\n"):
                     print("SMTP text", text.rstrip("\r\n"), flush=True)
+                if is_slow:
+                    time.sleep(3)
+            is_slow = is_slow or "SLOWLY@EXAMPLE.ORG" in line.upper()
             if "REFUSED@EXAMPLE.ORG" in line.upper():
                 self.say("550 5.1.1 nobody here has that address\r\n")
                 continue

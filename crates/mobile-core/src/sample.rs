@@ -11,7 +11,9 @@ use engine::{
 };
 use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::testing::TestKey;
-use mail_pgp::{Fingerprint, Protection, PublicKey, SecretKeyStore, generate_key, protect};
+use mail_pgp::{
+    Fingerprint, HttpsKeys, KeyClient, Protection, PublicKey, SecretKeyStore, generate_key, protect,
+};
 use mail_service::openpgp::Keys;
 use mail_store::Store;
 
@@ -22,6 +24,7 @@ const INES: (&str, &str) = ("Inès Laurent", "ines@example.org");
 const CAROL: (&str, &str) = ("Carol Jones", "carol@example.net");
 const HUGO: (&str, &str) = ("Hugo Brandt", "hugo@example.org");
 const NORA: (&str, &str) = ("Nora Lindqvist", "nora@example.org");
+const PAOLA: (&str, &str) = ("Paola Conti", "paola@example.net");
 
 const HOUR: u64 = 60;
 const DAY: u64 = 24 * HOUR;
@@ -251,6 +254,37 @@ impl SecretKeyStore for Theirs {
     }
 }
 
+/// The keys that can be found online, but for the made-up domains, which are never asked: of the people there only
+/// Paola has published one, and offline@example.net can't be asked about.
+#[derive(Default)]
+pub(crate) struct SampleKeys(HttpsKeys);
+
+impl KeyClient for SampleKeys {
+    fn get(&self, url: &str) -> mail_pgp::Result<Option<Vec<u8>>> {
+        if ![
+            "example.org",
+            "example.net",
+            "%40example.",
+            ".example/",
+            ".invalid",
+        ]
+        .iter()
+        .any(|made_up| url.contains(made_up))
+        {
+            return self.0.get(url);
+        }
+        if url.contains("offline") {
+            return Err(mail_pgp::Error::Lookup("offline".to_owned()));
+        }
+        match url.to_lowercase().ends_with("/by-email/paola%40example.net") {
+            true => generate_key(&address(PAOLA), &mut Theirs(Vec::new()))?
+                .to_bytes()
+                .map(Some),
+            false => Ok(None),
+        }
+    }
+}
+
 /// Makes a key for `who` and keeps its public half in `store`, as far as Bea accepted it.
 fn meet(
     who: (&str, &str),
@@ -320,7 +354,7 @@ fn sample_conversations(store: &mut Store) -> Result<Vec<Letters>, MailError> {
             data: page("Invoice 218"),
         }],
         ..draft(
-            ("Paola Conti", "paola@example.net"),
+            PAOLA,
             BEA,
             "Invoice 218",
             "Attached, with the travel split out as you asked.",

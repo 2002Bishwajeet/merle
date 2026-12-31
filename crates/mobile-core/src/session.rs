@@ -26,6 +26,8 @@ pub enum SyncNews {
     Problem { words: String },
     /// A message that was handed over is on its way to who it is for.
     Sent { draft: u64 },
+    /// A message that is due waits for the server, and goes as soon as it can be reached.
+    Queued { draft: u64 },
     /// A message wasn't sent, or may not have been. It is being written again, and `words` say why.
     NotSent { draft: u64, words: String },
     /// The server can't be reached or trusted. The sync tries again by itself.
@@ -61,7 +63,11 @@ impl MailStore {
     ) -> Result<Arc<Syncing>, MailError> {
         let (account, login) = self.login(AccountId(account), password)?;
         self.wake_snoozed()?;
-        save_owed(&mut self.lock(), &account)?;
+        {
+            let mut store = self.lock();
+            let owed = store.drafts_owed()?;
+            save_owed(&mut store, &account, &owed);
+        }
         let runtime = runtime();
         let (sender, mut reports) = unbounded_channel();
         let worker = Worker::start(
@@ -71,12 +77,12 @@ impl MailStore {
             self.place.clone(),
             sender,
         );
-        let (wake, place) = (worker.waker(), self.place.clone());
+        let (wake, place, queued) = (worker.waker(), self.place.clone(), self.queued.clone());
         runtime.spawn(async move {
             let mut failed = HashSet::new();
             while let Some(report) = reports.recv().await {
                 if let Report::Sending(_, drafts) = report {
-                    let news: Vec<SyncNews> = drafts.into_iter().filter_map(of_sending).collect();
+                    let news = of_sending(drafts, &mut queued.lock().unwrap_or_else(PoisonError::into_inner));
                     // What can't be tidied now is by the next sync.
                     if let Ok(mut store) = Store::open(&place.0, &place.1) {
                         tidy(&mut store, &account, &news).ok();
@@ -90,6 +96,13 @@ impl MailStore {
                     && !failed.insert(mailbox.clone())
                 {
                     continue;
+                }
+                // An undo may have come after the server had moved the draft: it can be saved once its copy is back.
+                if let Report::Sync(_, SyncEvent::Watching) = &report
+                    && let Ok(mut store) = Store::open(&place.0, &place.1)
+                    && let Ok(true) = save_back_from_trash(&mut store)
+                {
+                    wake();
                 }
                 if let Some(news) = news(report, &account.host, account.port) {
                     watcher.heard(news);
@@ -147,18 +160,29 @@ impl Syncing {
     }
 }
 
-/// Queues saving to the server what was written since it was last saved there, as when the app was ended.
-pub(crate) fn save_owed(store: &mut Store, account: &Account) -> Result<(), MailError> {
-    for draft in store.drafts_owed()? {
-        let Some(draft) = store.draft(draft)? else {
-            continue;
-        };
-        // One whose file can't be read stays owed, and doesn't keep the others or the sync.
-        if draft.account == account.id {
-            save_to_server(store, &account.identities, &draft).ok();
+/// Queues saving to the server those of the drafts `owed`, written since they were last saved there, that are
+/// `account`'s. Whether any was.
+pub(crate) fn save_owed(store: &mut Store, account: &Account, owed: &[u64]) -> bool {
+    let mut saved = false;
+    for draft in owed {
+        // One that can't be read, or whose file can't be, stays owed, and doesn't keep the others or the sync.
+        if let Ok(Some(draft)) = store.draft(*draft)
+            && draft.account == account.id
+        {
+            saved |= save_to_server(store, &account.identities, &draft).is_ok();
         }
     }
-    Ok(())
+    saved
+}
+
+/// Queues saving to the server the drafts back from Trash, as going there dropped what was queued. Whether any was.
+pub(crate) fn save_back_from_trash(store: &mut Store) -> Result<bool, MailError> {
+    let owed = store.drafts_owed_since_trash()?;
+    let mut saved = false;
+    for account in store.accounts()? {
+        saved |= save_owed(store, &account, &owed);
+    }
+    Ok(saved)
 }
 
 /// Deletes the server's copy of what was sent, and saves there what wasn't.
@@ -168,13 +192,22 @@ fn tidy(store: &mut Store, account: &Account, news: &[SyncNews]) -> Result<(), M
             store.delete_draft_saves(account.id, *draft)?;
         }
     }
-    save_owed(store, account)
+    let owed = store.drafts_owed()?;
+    save_owed(store, account, &owed);
+    Ok(())
 }
 
-fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
+/// Those in `queued` were said to wait already: every try reports them again.
+fn of_sending(drafts: Vec<(u64, Sending)>, queued: &mut HashSet<u64>) -> Vec<SyncNews> {
+    let news = drafts.into_iter().map(of_draft);
+    news.filter(|news| !matches!(news, SyncNews::Queued { draft } if !queued.insert(*draft)))
+        .collect()
+}
+
+fn of_draft((draft, sending): (u64, Sending)) -> SyncNews {
     let words = match sending {
-        Sending::Sent => return Some(SyncNews::Sent { draft }),
-        Sending::Waiting => return None,
+        Sending::Sent => return SyncNews::Sent { draft },
+        Sending::Waiting => return SyncNews::Queued { draft },
         Sending::Failed { subject, why } => {
             let message = match subject.as_str() {
                 "" => "the message".to_owned(),
@@ -193,7 +226,7 @@ fn of_sending((draft, sending): (u64, Sending)) -> Option<SyncNews> {
             )
         }
     };
-    Some(SyncNews::NotSent { draft, words })
+    SyncNews::NotSent { draft, words }
 }
 
 fn news(report: Report, host: &str, port: u16) -> Option<SyncNews> {
@@ -288,6 +321,16 @@ mod tests {
             total: 1,
         };
         assert_eq!(heard(arrived), Some(SyncNews::Changed));
+    }
+
+    #[test]
+    fn a_message_waiting_for_the_server_is_told_once() {
+        let mut queued = HashSet::from([7]);
+        let mut tell = |drafts: Vec<(u64, Sending)>| of_sending(drafts, &mut queued);
+        let both = vec![(7, Sending::Waiting), (8, Sending::Waiting)];
+        assert_eq!(tell(both.clone()), [SyncNews::Queued { draft: 8 }]);
+        assert_eq!(tell(both), []);
+        assert_eq!(tell(vec![(8, Sending::Sent)]), [SyncNews::Sent { draft: 8 }]);
     }
 
     #[test]

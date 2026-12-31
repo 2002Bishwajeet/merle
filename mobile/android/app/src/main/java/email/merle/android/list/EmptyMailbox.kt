@@ -31,15 +31,23 @@ fun EmptyMailbox(folder: Folder, keepsMail: Boolean) {
         FolderRole.TRASH -> Triple(R.string.quiet_trash, R.string.quiet_trash_line, "smoke")
         FolderRole.OTHER -> Triple(R.string.quiet_other, null, null)
     }
+    Quiet(if (folder.role == FolderRole.OTHER) stringResource(headline, folder.name) else stringResource(headline), line?.let { stringResource(it) }, etching)
+}
+
+@Composable
+fun EmptyScheduled() = Quiet(stringResource(R.string.quiet_scheduled), stringResource(R.string.quiet_scheduled_line), "clock")
+
+@Composable
+private fun Quiet(headline: String, line: String?, etching: String?) {
     Column(Modifier.padding(top = 24.dp)) {
         Text(
-            if (folder.role == FolderRole.OTHER) stringResource(headline, folder.name) else stringResource(headline),
+            headline,
             Modifier.padding(horizontal = 24.dp).semantics { heading() },
             style = MaterialTheme.typography.titleLarge,
         )
         line?.let {
             Text(
-                stringResource(it),
+                it,
                 Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

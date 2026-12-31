@@ -1,6 +1,5 @@
 package email.merle.android.data
 
-import email.merle.android.R
 import email.merle.core.AnswerKind
 import email.merle.core.AttachedFile
 import email.merle.core.FileDownload
@@ -70,25 +69,27 @@ open class MailRepository(
     private var store: MailStore? = null
     private val syncing = Mutex()
     @Volatile private var running: Syncing? = null
-
-    /** Whether the running sync waits to reach the server. */
-    @Volatile private var isOffline = false
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Says that mail changed, by the user or by a sync; once for changes that come faster than they are heard. */
     val changed: SharedFlow<Unit> = changes.asSharedFlow()
 
-    private val problems = Channel<Words>(8, BufferOverflow.DROP_OLDEST)
+    private val notices = Channel<Notice>(8, BufferOverflow.DROP_OLDEST)
 
-    /** What went wrong while nobody was asking, as a change the server didn't take. It waits for a screen to tell it. */
-    val told: Flow<Words> = problems.receiveAsFlow()
+    /** What happened while nobody was asking, as a change the server didn't take. It waits for a screen to tell it. */
+    val told: Flow<Notice> = notices.receiveAsFlow()
 
     private val snoozes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    private val handedOver = MutableStateFlow(emptySet<ULong>())
+    private val handedOver = MutableStateFlow(emptyMap<ULong, Instant>())
 
-    /** The messages handed over to be sent, until they went out or came back. */
-    val sending: StateFlow<Set<ULong>> = handedOver.asStateFlow()
+    /** The messages handed over to be sent, until they went out or came back, and until when each can be undone. */
+    val sending: StateFlow<Map<ULong, Instant>> = handedOver.asStateFlow()
+
+    private val beingHandedOver = MutableStateFlow(0)
+
+    /** How many messages are being handed over, which can take a while: their files are copied first. */
+    val handingOver: StateFlow<Int> = beingHandedOver.asStateFlow()
 
     private val cameBack = MutableStateFlow(emptyList<Unsent>())
 
@@ -135,9 +136,10 @@ open class MailRepository(
         try {
             read { running = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
-                if (one is SyncNews.Waiting) isOffline = true
-                if (one is SyncNews.Inbox || one is SyncNews.InStep) isOffline = false
-                if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep || one is SyncNews.Sent || one is SyncNews.NotSent) changes.tryEmit(Unit)
+                when (one) {
+                    is SyncNews.Inbox, is SyncNews.Changed, is SyncNews.InStep, is SyncNews.Sent, is SyncNews.Queued, is SyncNews.NotSent -> changes.tryEmit(Unit)
+                    else -> Unit
+                }
                 if (one is SyncNews.Sent) forget(one.draft)
                 if (one is SyncNews.NotSent) {
                     forget(one.draft)
@@ -149,7 +151,6 @@ open class MailRepository(
             withContext(NonCancellable + Dispatchers.IO) {
                 running?.stop()
                 running = null
-                isOffline = false
             }
         }
     }
@@ -157,16 +158,31 @@ open class MailRepository(
     /** Checks every folder for new mail now. */
     suspend fun checkNow() = withContext(Dispatchers.IO) { running?.refresh() }
 
-    /** Counts [draft] among what is being sent, and says so before the sync hears of it: its "Sent" comes after this. */
-    private fun handOver(draft: ULong) {
-        handedOver.update { it + draft }
-        tell(Words.Own(if (isOffline) R.string.sends_when_online else R.string.sending))
+    /**
+     * Counts [draft] among what is being sent, and says so before the sync hears of it: its "Sent" comes after this. It can
+     * be undone before it [leaves].
+     */
+    private fun handedOver(draft: ULong, leaves: Instant? = null) {
+        handedOver.update { it + (draft to (leaves ?: Instant.now())) }
+        tell(sending(draft, leaves))
+    }
+
+    /** Does [work], which hands a message over to be sent. Until it has, the app isn't done off the screen. */
+    suspend fun <T> handOver(work: suspend () -> T): T {
+        beingHandedOver.update { it + 1 }
+        try {
+            return work()
+        } finally {
+            beingHandedOver.update { it - 1 }
+        }
     }
 
     /** Shows what the user should be told once, over whichever screen is there. */
-    fun tell(words: Words) {
-        problems.trySend(words)
+    fun tell(notice: Notice) {
+        notices.trySend(notice)
     }
+
+    fun tell(words: Words) = tell(Notice(words))
 
     open suspend fun openMessage(id: ULong, loadImages: Boolean): OpenedMessage = read { it.openMessage(id, loadImages) }
 
@@ -195,8 +211,8 @@ open class MailRepository(
     suspend fun takeBackCopies() = withContext(Dispatchers.IO) { copies.takeBack() }
 
     /** Hands the answer to the invitation in [message] over to be sent. */
-    open suspend fun answerInvitation(message: ULong, answer: InvitationAnswer) = change { store ->
-        handOver(store.answerInvitation(message, answer))
+    open suspend fun answerInvitation(message: ULong, answer: InvitationAnswer) = handOver {
+        change { store -> handedOver(store.answerInvitation(message, answer)) }
     }
 
     /** Leaves the list [message] came from, which can take a server's time, and gives what to say then. */
@@ -243,12 +259,47 @@ open class MailRepository(
         }
     }
 
-    /** Hands the message being written over to be sent. */
-    suspend fun send(writing: Writing) = change {
-        val id = writing.draft().id
-        writing.send()
-        handOver(id)
+    /** Hands the message being written over to be sent, now or [at] a time, and gives when it goes. */
+    suspend fun send(writing: Writing, at: Instant? = null): Instant =
+        change { writing.send(at).also { leaves -> if (at == null) handedOver(writing.draft().id, leaves) } }
+
+    /** Sends the message [draft], which waited for its time. */
+    suspend fun sendNow(draft: ULong) = handOver {
+        change { store ->
+            store.sendAt(draft, null)
+            handedOver(draft)
+        }
     }
+
+    /** Sends the message [draft], which was handed over before, [at] another time. */
+    suspend fun reschedule(draft: ULong, at: Instant) = change { store ->
+        store.sendAt(draft, at)
+        forget(draft)
+    }
+
+    suspend fun deleteScheduled(draft: ULong) = change { store ->
+        store.deleteScheduled(draft)
+        forget(draft)
+    }
+
+    /** Whether [draft] waits to be sent, once the app was left: from then on nothing sent can be undone. */
+    suspend fun isLeaving(draft: ULong): Boolean = change { store ->
+        store.sendUndoableNow()
+        store.scheduled().any { group -> group.messages.any { it.id == draft } }
+    }
+
+    /** Whether a message is on its way, or due while the server [isReachable]: one of an earlier run of the app too. */
+    suspend fun isSending(isReachable: Boolean): Boolean = read { it.isSending(isReachable) }
+
+    /** Ends the time to undo of what was sent, also by an earlier run of the app. */
+    suspend fun sendUndoableNow() {
+        val now = Instant.now()
+        handedOver.update { all -> all.mapValues { (_, leaves) -> minOf(leaves, now) } }
+        change(MailStore::sendUndoableNow)
+    }
+
+    /** Asks online for a key of [email], which can take half a minute, and gives what to say when nothing new came of it. */
+    open suspend fun findKey(email: String): String? = read { it.findKey(email) }
 
     /**
      * Searches for [text] in [folder], or else in every folder, and hands the search to [use] with the scope for every

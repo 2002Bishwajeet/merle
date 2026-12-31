@@ -3,7 +3,8 @@ import Foundation
 /// What was chosen in the reader's More sheet.
 enum MoreChoice: Equatable {
     case answer(AnswerKind)
-    case snooze(Date)
+    /// It was, which leaves the reader.
+    case snoozed
     case move(Folder)
     case markUnread
     case unsubscribe

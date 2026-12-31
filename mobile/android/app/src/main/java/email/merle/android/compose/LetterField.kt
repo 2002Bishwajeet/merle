@@ -28,12 +28,13 @@ import email.merle.android.design.reading
 
 /** The text of the message, as long as it gets: the sheet scrolls, not the field. */
 @Composable
-fun LetterField(letter: Letter, focus: FocusRequester) {
+fun LetterField(letter: Letter, focus: FocusRequester, isEditable: Boolean) {
     val name = stringResource(R.string.message)
     val link = linkStyle
     BasicTextField(
         letter.text,
         Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 48.dp).focusRequester(focus).semantics { hintText = name },
+        readOnly = !isEditable,
         inputTransformation = letter.input,
         textStyle = reading.copy(MaterialTheme.colorScheme.onSurface),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -43,12 +44,13 @@ fun LetterField(letter: Letter, focus: FocusRequester) {
 }
 
 @Composable
-fun SubjectField(subject: TextFieldState, focus: FocusRequester, goOn: () -> Unit) {
+fun SubjectField(subject: TextFieldState, focus: FocusRequester, isEditable: Boolean, goOn: () -> Unit) {
     val name = stringResource(R.string.subject)
     Named(name) {
         BasicTextField(
             subject,
             Modifier.fillMaxWidth().heightIn(min = 48.dp).focusRequester(focus).semantics { hintText = name },
+            readOnly = !isEditable,
             textStyle = MaterialTheme.typography.bodyLarge.copy(MaterialTheme.colorScheme.onSurface),
             keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
             onKeyboardAction = { goOn() },

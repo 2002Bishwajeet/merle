@@ -6,13 +6,7 @@ import Testing
 
 @MainActor
 struct MailListTests {
-    private func list() async throws -> MailList {
-        let mail = try Mail.forTests()
-        try await mail.addSamples(10_000)
-        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
-        await list.refresh()
-        return list
-    }
+    private func list() async throws -> MailList { try await samples(10_000) }
 
     private func thread(_ list: MailList, from name: String) async throws -> ThreadSummary {
         await list.show(0)
@@ -34,8 +28,8 @@ struct MailListTests {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
         let noon = Date(timeIntervalSince1970: 1_800_014_400 - 1_800_014_400.truncatingRemainder(dividingBy: 86_400) + 43_200)
-        let listed = [(1, 0.0), (2, 3_600), (3, 86_400)].map { Listed(id: $0.0, date: noon.addingTimeInterval(-$0.1)) }
-        let lines = MailList.Line.lines(of: listed + [Listed(id: 4, date: nil)], in: calendar)
+        let listed = [(1, 0.0), (2, 3_600), (3, 86_400)].map { Listed(id: $0.0, folder: 1, date: noon.addingTimeInterval(-$0.1)) }
+        let lines = MailList.Line.lines(of: listed + [Listed(id: 4, folder: 1, date: nil)], in: calendar)
         let day = noon.addingTimeInterval(-43_200)
         #expect(lines.map(\.id) == [.day(day), .thread(1), .thread(2), .day(day.addingTimeInterval(-86_400)), .thread(3), .thread(4)])
         #expect(lines.map(\.position) == Array(0..<6))

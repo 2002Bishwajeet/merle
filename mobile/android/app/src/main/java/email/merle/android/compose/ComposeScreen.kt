@@ -21,12 +21,12 @@ fun ComposeScreen(viewModel: ComposeViewModel, ended: (ComposeUiState.Ending) ->
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.keepNow() }
     BackHandler { viewModel.on(ComposeAction.Close) }
     ComposeContent(state, viewModel.typed, viewModel.subject, viewModel.letter, viewModel::on)
-    if (state.asks) {
+    state.question?.let { question ->
         AlertDialog(
             onDismissRequest = { viewModel.on(ComposeAction.DontSend) },
             title = { Text(stringResource(R.string.send_anyway_title)) },
-            text = { Text(state.state?.question.orEmpty()) },
-            confirmButton = { TextButton({ viewModel.on(ComposeAction.Send(asItIs = true)) }) { Text(stringResource(R.string.send_anyway)) } },
+            text = { Text(question) },
+            confirmButton = { TextButton({ viewModel.on(ComposeAction.SendAnyway) }) { Text(stringResource(R.string.send_anyway)) } },
             dismissButton = { TextButton({ viewModel.on(ComposeAction.DontSend) }) { Text(stringResource(R.string.cancel)) } },
         )
     }

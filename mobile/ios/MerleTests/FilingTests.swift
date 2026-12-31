@@ -58,12 +58,12 @@ struct FilingTests {
     @Test func aSnoozedConversationComesBackWithUndoAsItWas() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
-        let times = await reader.snoozeTimes()
+        let times = await SnoozeTime.toCome()
         #expect(times.map(\.label).suffix(2) == ["Tomorrow", "Next week"])
         #expect(times.allSatisfy { $0.at > .now })
         let tomorrow = try #require(times.first { $0.label == "Tomorrow" }).at
         #expect(Calendar.current.dateComponents([.hour, .minute], from: tomorrow) == DateComponents(hour: 8, minute: 0))
-        await list.snooze(reader.thread, in: reader.folder, until: tomorrow)
+        try await list.snooze(reader.thread, in: reader.folder, until: tomorrow)
         try await leavesAndComesBack(reader, in: list, saying: "Snoozed until \(tomorrow.inSentence)")
         await list.show(0)
         #expect(list.rows[reader.thread]?.unread == false)
@@ -72,7 +72,7 @@ struct FilingTests {
     @Test func aSnoozedConversationComesBackByItselfUnread() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
-        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(2))
+        try await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(2))
         #expect(!isListed(reader, in: list))
         try await until { isListed(reader, in: list) }
         await list.show(0)
@@ -82,8 +82,8 @@ struct FilingTests {
     @Test func undoOfALaterTimeBringsItBackAtTheEarlierOne() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
-        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(4))
-        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(3600))
+        try await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(4))
+        try await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(3600))
         // By now it waits for the later time.
         try await Task.sleep(for: .milliseconds(500))
         await list.undo(try #require(list.toast))
@@ -94,8 +94,10 @@ struct FilingTests {
     @Test func aTimeThatPassedIsRefusedAndTheConversationStays() async throws {
         let list = try await samples()
         let reader = try await open("Invoice 218", in: list)
-        await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(-60))
-        #expect(list.toast?.text == "Pick a time that hasn't passed yet." && list.toast?.change == nil)
+        let refused = await #expect(throws: MailError.self) {
+            try await list.snooze(reader.thread, in: reader.folder, until: .now.addingTimeInterval(-60))
+        }
+        #expect(refused?.words == "Pick a time that hasn't passed yet." && list.toast == nil)
         #expect(isListed(reader, in: list))
     }
 

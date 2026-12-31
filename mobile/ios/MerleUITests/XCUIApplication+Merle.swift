@@ -41,6 +41,12 @@ extension XCUIApplication {
         buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
     }
 
+    /// Taps the row with `name` once it is there.
+    func choose(_ name: String) {
+        XCTAssert(row(from: name).waitForExistence(timeout: 5), "no \(name)")
+        row(from: name).tap()
+    }
+
     func openMailbox(_ name: String) {
         XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
         buttons["Mailboxes"].tap()

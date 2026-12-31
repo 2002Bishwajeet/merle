@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.data.shown
+import email.merle.android.design.QuietButton
 import email.merle.android.design.scaled
 
 /** That the servers are being searched, or why they couldn't be; nothing once they were. */

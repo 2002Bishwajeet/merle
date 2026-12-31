@@ -1,9 +1,11 @@
 package email.merle.android.list
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -17,25 +19,40 @@ import email.merle.android.R
 import email.merle.android.design.BottomSheet
 import email.merle.android.design.Mark
 import email.merle.core.Folder
+import email.merle.core.FolderRole
 
+/** The mailboxes, with Scheduled among them while something waits in it or it is open. */
 @Composable
-fun MailboxesSheet(folders: List<Folder>, selected: Folder?, close: () -> Unit, choose: (Folder) -> Unit) = BottomSheet(stringResource(R.string.mailboxes), close) {
+fun MailboxesSheet(state: MailListUiState, close: () -> Unit, onAction: (MailListAction) -> Unit) = BottomSheet(stringResource(R.string.mailboxes), close) {
+    val hasScheduled = state.scheduled.isNotEmpty() || state.isScheduledOpen
+    val rows: List<Folder?> = state.folders.flatMap { if (it.role == FolderRole.INBOX && hasScheduled) listOf(it, null) else listOf(it) }
+    val choose = { action: MailListAction ->
+        onAction(action)
+        close()
+    }
     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-        folders.forEachIndexed { position, folder ->
-            val unread = stringResource(R.string.unread_count, folder.unread.toString())
-            SegmentedListItem(
-                selected = folder.id == selected?.id,
-                onClick = {
-                    choose(folder)
-                    close()
-                },
-                shapes = ListItemDefaults.segmentedShapes(position, folders.size),
-                modifier = Modifier.fillMaxWidth(),
-                leadingContent = { Mark(folder.icon, LocalContentColor.current) },
-                trailingContent = if (folder.unread == 0uL) null else ({
-                    Text(folder.unread.toString(), Modifier.semantics { contentDescription = unread }, style = MaterialTheme.typography.labelLarge)
-                }),
-            ) { Text(folder.title) }
+        rows.forEachIndexed { position, folder ->
+            val shapes = ListItemDefaults.segmentedShapes(position, rows.size)
+            if (folder == null) {
+                val count = state.scheduledCount.toString()
+                MailboxRow(stringResource(R.string.scheduled), R.drawable.ic_calendar_clock, count, stringResource(R.string.waiting_count, count), state.isScheduledOpen, shapes) { choose(MailListAction.OpenScheduled) }
+            } else {
+                val count = folder.unread.toString()
+                val isSelected = !state.isScheduledOpen && folder.id == state.folder?.id
+                MailboxRow(folder.title, folder.icon, count, stringResource(R.string.unread_count, count), isSelected, shapes) { choose(MailListAction.ChooseFolder(folder)) }
+            }
         }
     }
 }
+
+@Composable
+private fun MailboxRow(title: String, @DrawableRes icon: Int, count: String, spokenCount: String, isSelected: Boolean, shapes: ListItemShapes, choose: () -> Unit) = SegmentedListItem(
+    selected = isSelected,
+    onClick = choose,
+    shapes = shapes,
+    modifier = Modifier.fillMaxWidth(),
+    leadingContent = { Mark(icon, LocalContentColor.current) },
+    trailingContent = if (count == "0") null else ({
+        Text(count, Modifier.semantics { contentDescription = spokenCount }, style = MaterialTheme.typography.labelLarge)
+    }),
+) { Text(title) }
