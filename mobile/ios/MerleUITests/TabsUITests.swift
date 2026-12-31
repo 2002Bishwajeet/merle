@@ -71,13 +71,28 @@ final class TabsUITests: XCTestCase {
         XCTAssert(tab("Chorus", in: app).waitForExistence(timeout: 5))
     }
 
+    func testARuleStillBeingTypedIsKeptByGoingBack() {
+        let app = XCUIApplication.merle(samples: 50)
+        app.openTabs()
+        app.buttons["Add a tab"].tap()
+        app.name("Choir", then: "Add")
+        app.fill(app.textFields["Add to Subject has"], with: "rehearsal")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(app.staticTexts["Inbox tabs"].waitForExistence(timeout: 5))
+        tab("Choir", in: app).tap()
+        XCTAssert(app.buttons["Remove rehearsal"].waitForExistence(timeout: 5))
+    }
+
     func testATabLeadsToItsMail() {
         let app = XCUIApplication.merle(samples: 50)
         app.openTabs()
         tab("Updates", in: app).tap()
         XCTAssert(app.staticTexts["Receipts, bookings, codes and notices"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Delete tab…"].exists || app.textFields["Add to From"].exists, "it has no rules")
-        app.switches.firstMatch.switches.firstMatch.tap()
+        let learns = app.switches.firstMatch
+        XCTAssertEqual(learns.value as? String, "1")
+        learns.switches.firstMatch.tap()
+        wait(for: [expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: learns)], timeout: 5)
         app.text(containing: "in your Inbox belong").tap()
         XCTAssert(app.buttons["Updates"].wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssert(app.row(from: "Invoice 218").waitForExistence(timeout: 5))

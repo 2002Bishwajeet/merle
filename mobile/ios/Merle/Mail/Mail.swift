@@ -223,10 +223,11 @@ actor Mail {
         try store.setStarred(folder: folder.id, thread: thread, starred: starred)
     }
 
-    /// Does `action` with all of `chosen` at once.
-    func act(_ action: ListAction, on chosen: [Chosen]) throws -> Undoable {
+    /// Does `action` with all of `chosen` at once, and says with which it could.
+    func act(_ action: ListAction, on chosen: [Chosen]) throws -> (change: Undoable, changed: [Chosen]) {
         defer { wake() }
-        return try store.actOn(chosen: chosen, action: action)
+        let change = try store.actOn(chosen: chosen, action: action)
+        return (change, change.changed())
     }
 
     /// Brings what is snoozed back to its folder's list now.

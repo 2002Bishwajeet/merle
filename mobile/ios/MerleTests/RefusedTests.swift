@@ -39,6 +39,14 @@ struct RefusedTests {
         #expect(said.words.count == 2, "another time it is news again")
     }
 
+    /// Its account is gone, and the next one can get its number.
+    @Test func aRefusalGoesWithTheLastAccount() async throws {
+        let kept = UserDefaults.ofNobody()
+        kept.set(["1": Date.now], forKey: "refused")
+        let (session, _) = await session(kept, Said()) { try Mail.forTests() }
+        #expect(session.refusals.isEmpty && (kept.dictionary(forKey: "refused") ?? [:]).isEmpty)
+    }
+
     @Test func withSeveralAccountsItNamesTheOne() async throws {
         let mail = try await twoAccounts().mail
         let (session, bea) = await session(.ofNobody(), Said()) { mail }

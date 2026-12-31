@@ -46,7 +46,7 @@ struct MailboxesView: View {
 
     /// What isn't in its place until a time, while there is any.
     @ViewBuilder private var waiting: some View {
-        let (snoozed, scheduled) = (UInt64(list.snoozed.count), UInt64(list.scheduledCount))
+        let (snoozed, scheduled) = (UInt64(list.snoozedCount), UInt64(list.scheduledCount))
         if snoozed > 0 || list.place == .snoozed {
             row(String(localized: "Snoozed"), .alarmClock, snoozed, "\(snoozed) waiting", isSelected: list.place == .snoozed) { await list.open(.snoozed) }
         }

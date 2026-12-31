@@ -9,7 +9,7 @@ struct MoveView: View {
     @State private var here: String?
 
     var body: some View {
-        let places = list.movable(chosen)
+        let places = list.movable(from: list.folders(of: chosen))
         BottomSheet(title: "Move to") {
             if !places.tabs.isEmpty {
                 heading("Tabs")

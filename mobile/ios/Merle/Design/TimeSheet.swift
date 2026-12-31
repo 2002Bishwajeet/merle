@@ -6,6 +6,8 @@ struct TimeSheet: View {
     let title: LocalizedStringKey
     let action: LocalizedStringKey
     var note: LocalizedStringKey?
+    /// What is being done with the time picked, once that takes longer than a moment.
+    var working: String?
     let choose: (Date) async throws -> Void
     @State private var times: [SnoozeTime] = []
     @State private var picksDate = false
@@ -17,6 +19,14 @@ struct TimeSheet: View {
     var body: some View {
         BottomSheet(title: title, detents: picksDate ? [.large] : [.medium, .large], isBusy: isChoosing) {
             if let refusal { FailureLine(words: refusal).padding(.vertical, 8) }
+            if let working, isChoosing {
+                HStack(spacing: 12) {
+                    ProgressView()
+                    Text(working)
+                }
+                .accessibilityElement(children: .combine)
+                .padding(.vertical, 8)
+            }
             if picksDate {
                 SnoozeDate(action: action, choose: finish)
             } else {

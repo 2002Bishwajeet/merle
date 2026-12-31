@@ -28,7 +28,7 @@ final class ListUITests: XCTestCase {
         XCTAssert(app.navigationBars["Inbox"].waitForExistence(timeout: 5))
         app.select([minutes])
         app.buttons["Select all"].tap()
-        XCTAssertFalse(app.navigationBars["1 selected"].waitForExistence(timeout: 1))
+        XCTAssert(app.navigationBars["1 selected"].waitForNonExistence(timeout: 5))
         XCTAssert(app.row(from: "Inès").isSelected)
         app.buttons["Stop selecting"].tap()
         XCTAssert(app.navigationBars["Inbox"].waitForExistence(timeout: 5))

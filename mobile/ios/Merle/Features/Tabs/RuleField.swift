@@ -37,6 +37,8 @@ struct RuleField: View {
             if let refusal = editor.refusals[field] { FailureLine(words: refusal) }
         }
         .onChange(of: isFocused) { if !isFocused { keep() } }
+        // Going back takes the field away with the focus still in it.
+        .onDisappear(perform: keep)
     }
 
     private var words: Binding<String> { Binding { editor.typed[field] ?? "" } set: { editor.typed[field] = $0 } }

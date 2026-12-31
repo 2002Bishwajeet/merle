@@ -8,15 +8,17 @@ struct SelectionBar: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        let places = list.folders(of: list.selected)
         HStack(spacing: 0) {
-            ForEach(Self.actions, id: \.self, content: button)
+            ForEach(Self.actions, id: \.self) { button($0, isOffered: list.can($0, in: places)) }
         }
+        .disabled(list.isActing)
         .padding(.horizontal, 8)
         .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 16)
     }
 
-    private func button(_ action: RowAction) -> some View {
+    private func button(_ action: RowAction, isOffered: Bool) -> some View {
         Button { list.perform(action, on: Array(list.selected)) } label: {
             VStack(spacing: 4) {
                 Image(icon(of: action))
@@ -27,7 +29,7 @@ struct SelectionBar: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .disabled(!list.can(action, list.selected))
+        .disabled(!isOffered)
         .accessibilityLabel(list.title(of: action, for: list.selected))
         .accessibilityShowsLargeContentViewer { Label(label(of: action), image: icon(of: action)) }
     }

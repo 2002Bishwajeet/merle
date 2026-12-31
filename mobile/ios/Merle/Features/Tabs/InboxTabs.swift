@@ -38,7 +38,8 @@ final class InboxTabs {
         return all.indices.dropFirst().contains(from + steps)
     }
 
-    /// Moves `tab` to `place`, counted from Primary's 0, and gives where it now stands: "Choir, 2 of 6".
+    /// Moves `tab` to `place`, counted from Primary's 0, and gives where it now stands: "Choir, 2 of 6". Nil when it
+    /// didn't move.
     @discardableResult
     func move(_ tab: String, to place: Int) async -> String? {
         guard let from = self.place(of: tab), from > 0 else { return nil }
@@ -47,8 +48,7 @@ final class InboxTabs {
         let moved = all.remove(at: from)
         all.insert(moved, at: place)
         let words = String(localized: "\(moved.name), \(place + 1) of \(all.count)")
-        await change { try await $0.moveTab(tab, to: place) }
-        return words
+        return await change { try await $0.moveTab(tab, to: place) } ? words : nil
     }
 
     func move(_ tab: String, by steps: Int) async -> String? {
@@ -58,11 +58,20 @@ final class InboxTabs {
 
     private func place(of tab: String) -> Int? { all.firstIndex { $0.id == tab } }
 
-    private func change(_ work: (Mail) async throws -> Void) async {
+    /// Whether `work` was done.
+    @discardableResult
+    private func change(_ work: (Mail) async throws -> Void) async -> Bool {
         changing += 1
-        do { try await work(list.mail) } catch { list.toast = Toast(text: error.words) }
+        var isDone = true
+        do {
+            try await work(list.mail)
+        } catch {
+            list.toast = Toast(text: error.words)
+            isDone = false
+        }
         changing -= 1
         await list.refresh()
         await load()
+        return isDone
     }
 }

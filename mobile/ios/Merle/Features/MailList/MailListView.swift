@@ -77,12 +77,11 @@ struct MailListView: View {
         }
         .sheet(item: $list.asked) { asked in
             if asked.action == .snooze {
-                TimeSheet(title: "Snooze until…", action: "Snooze") { try await list.snooze(asked.chosen, until: $0) }
-            } else {
-                MoveView(list: list, chosen: asked.chosen) { action in
-                    list.asked = nil
-                    Task { await list.act(action, on: asked.chosen) }
+                TimeSheet(title: "Snooze until…", action: "Snooze", working: list.toast.flatMap { $0.isWorking ? $0.text : nil }) {
+                    try await list.snooze(asked.chosen, until: $0)
                 }
+            } else {
+                MoveView(list: list, chosen: asked.chosen) { action in Task { await list.answer(asked, with: action) } }
             }
         }
         .sheet(item: $signsInAgain) { SignInAgainView(session: session, account: $0) }

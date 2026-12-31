@@ -120,5 +120,8 @@ extension MailList {
     /// The conversation `thread` as the folder shown lists it.
     func chosen(_ thread: UInt64) -> Chosen { Chosen(folder: folder?.id ?? 0, thread: thread) }
 
+    func can(_ action: RowAction, _ chosen: [Chosen]) -> Bool { can(action, in: folders(of: chosen)) }
+    func movable(_ chosen: [Chosen]) -> Destinations { movable(from: folders(of: chosen)) }
+
     func lists(_ chosen: Chosen) -> Bool { lines.contains { $0.id == .thread(chosen) } }
 }

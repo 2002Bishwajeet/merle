@@ -59,9 +59,9 @@ struct AccountsTests {
         await list.open(.snoozed)
         #expect(list.snoozed.map(\.chosen) == [bea] && list.statusOfWhose == "All accounts, 1 waiting")
         await list.openInbox(of: list.accounts[1].id)
-        #expect(list.snoozed.isEmpty)
+        #expect(list.snoozedCount == 0)
         await list.openInbox(of: list.accounts[0].id)
-        #expect(list.snoozed.count == 1)
+        #expect(list.snoozedCount == 1)
     }
 
     @Test func anotherAccountIsAddedOverTheMailAndThenShown() async throws {

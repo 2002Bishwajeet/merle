@@ -41,6 +41,15 @@ struct TabsTests {
         #expect(tabs.canMove(tabs.all[1].id, by: 1) && tabs.canMove(updates, by: -1))
     }
 
+    @Test func aMoveThatFailsIsNotSaidToBeDone() async throws {
+        let (tabs, list) = try await tabs()
+        let id = try await tabs.add("Choir")
+        await tabs.load()
+        _ = try await list.mail.deleteTab(id)
+        #expect(await tabs.move(id, by: 1) == nil)
+        #expect(list.toast?.text == "That tab was deleted.")
+    }
+
     @Test func aHiddenTabLeavesTheStripAndComesBack() async throws {
         let (tabs, list) = try await tabs()
         let updates = tabs.all[1]
@@ -94,19 +103,22 @@ struct TabsTests {
         try await until { editor.belonging == 0 }
     }
 
-    /// The store is busy while more is typed.
     @Test func anOlderCountNeverShowsAfterMoreIsTyped() async throws {
         let list = try await samples()
         let editor = try await choir(list)
         try await until { editor.belonging == 0 }
+        let ask = editor.ask
+        var older: CheckedContinuation<Void, Never>?
+        editor.ask = { rules in
+            let count = try await ask(rules)
+            if rules == [.from(address: "example.org", name: nil)] { await withCheckedContinuation { older = $0 } } else { older?.resume() }
+            return count
+        }
         editor.typed[.from] = "example.org"
-        let held = await hold(list.mail, for: 1)
-        // By now it was asked for.
-        try await Task.sleep(for: TabEditor.pause + .milliseconds(200))
+        try await until { older != nil }
         editor.typed[.from] = "nora@example.org"
         let changes = Changes(of: editor)
         try await until { editor.belonging == 1 }
-        await held.value
         #expect(changes.count == 1)
     }
 
@@ -165,8 +177,11 @@ struct TabsTests {
         await editor.add(to: .list)
         await editor.delete()
         #expect(list.toast?.text == "“Choir” deleted" && !list.tabs.contains { $0.id == editor.id })
-        await list.undo(try #require(list.toast))
-        #expect(list.tabs.contains { $0.id == editor.id })
+        let toast = try #require(list.toast)
+        async let first: Void = list.undo(toast)
+        async let second: Void = list.undo(toast)
+        _ = await (first, second)
+        #expect(list.toast == nil && list.tabs.count { $0.id == editor.id } == 1)
         #expect(try await list.mail.tabSettings().first { $0.id == editor.id }?.rules == [.list(list: "choeur.example.org")])
     }
 }

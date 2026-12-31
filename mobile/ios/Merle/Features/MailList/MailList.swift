@@ -31,11 +31,16 @@ final class MailList {
     private(set) var rows: [Chosen: ThreadSummary] = [:]
     /// The rows chosen to do something with, near the screen or not.
     var selected: Set<Chosen> = []
+    /// The conversations something is being done with, until the list shows it.
+    var acting: Set<Chosen> = []
+    var isActing: Bool { !acting.isEmpty }
     /// What a time or a place is being chosen for.
     var asked: Asked?
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
+    /// While they are shown.
     private(set) var snoozed: [SnoozedThread] = []
+    var snoozedCount: Int { folders.reduce(0) { scope == nil || $1.account == scope ? $0 + Int(clamping: $1.snoozed) : $0 } }
     private(set) var scheduled: [ScheduledGroup] = []
     var scheduledCount: Int { scheduled.reduce(0) { $0 + $1.messages.count } }
     var toast: Toast?
@@ -117,9 +122,10 @@ final class MailList {
     private struct Showing: Equatable {
         let scope, folder: UInt64?
         let tab: String?
+        let place: Place
     }
 
-    private var showing: Showing { Showing(scope: scope, folder: folder?.id, tab: tab?.id) }
+    private var showing: Showing { Showing(scope: scope, folder: folder?.id, tab: tab?.id, place: place) }
 
     /// Reads everything shown again: the mailboxes, the list, the rows held and those of a search. Opens on the Inbox.
     func refresh() async {
@@ -132,7 +138,7 @@ final class MailList {
         let (showing, held) = (showing, Array(rows.keys))
         do {
             let scheduled = try await mail.scheduled()
-            let snoozed = try await mail.snoozed()
+            let snoozed = showing.place == .snoozed ? try await mail.snoozed() : []
             let folders = try await mail.folders()
             let tabs = try await mail.tabs()
             let own = folders.filter { $0.account == showing.scope }
@@ -190,8 +196,9 @@ final class MailList {
     }
 
     /// Does `work`, then says that it is `done`, with Undo where it can be taken back.
-    func change(_ done: String, _ work: () async throws -> Undoable?) async throws {
-        let change = try await work()
+    func change(_ done: String, _ work: () async throws -> Undoable?) async throws { await say(done, try await work()) }
+
+    func say(_ done: String, _ change: Undoable?) async {
         toast = Toast(text: done, change: change?.canUndo() == true ? change : nil)
         await refresh()
     }
@@ -206,11 +213,25 @@ final class MailList {
         }
     }
 
+    /// Does `work`, and says `words` while it takes longer than a moment.
+    func saying<T: Sendable>(_ words: String, _ work: () async throws -> T) async rethrows -> T {
+        let slow = Task {
+            try await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled, toast?.isWorking != true { toast = Toast(text: words, isWorking: true) }
+        }
+        defer {
+            slow.cancel()
+            if toast?.isWorking == true { toast = nil }
+        }
+        return try await work()
+    }
+
+    /// Only while `toast` is on screen: a second tap can come after it is undone.
     func undo(_ toast: Toast) async {
-        guard let change = toast.change else { return }
+        guard let change = toast.change, toast.id == self.toast?.id else { return }
         self.toast = nil
         do {
-            try await mail.undo(change)
+            try await saying(String(localized: "Undoing…")) { try await mail.undo(change) }
         } catch {
             self.toast = Toast(text: error.words)
         }

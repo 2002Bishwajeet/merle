@@ -6,13 +6,41 @@ struct SnoozedLines: View {
     let open: (Chosen) -> Void
 
     var body: some View {
-        if list.snoozed.isEmpty { QuietView.snoozed.plainRow() }
-        // The soonest due come first.
-        ForEach(list.snoozed.enumerated(), id: \.element.chosen) { place, snoozed in
-            if place == 0 || list.snoozed[place - 1].until.timeHeading != snoozed.until.timeHeading {
-                DayHeading(title: snoozed.until.timeHeading).plainRow()
+        if list.snoozedCount == 0 { QuietView.snoozed.plainRow() }
+        ForEach(lines) { line in
+            // One container a line: a bare `switch` has List build every line to count its rows.
+            VStack(spacing: 0) {
+                switch line {
+                case .time(let until): DayHeading(title: until.timeHeading)
+                case .thread(let snoozed): SnoozedRow(snoozed: snoozed, list: list) { open(snoozed.chosen) }
+                }
             }
-            SnoozedRow(snoozed: snoozed, list: list) { open(snoozed.chosen) }.plainRow()
+            .plainRow()
+        }
+    }
+
+    /// The soonest due come first.
+    private var lines: [Line] {
+        var lines: [Line] = []
+        var heading: String?
+        for snoozed in list.snoozed {
+            let time = snoozed.until.timeHeading
+            if time != heading { lines.append(.time(snoozed.until)) }
+            heading = time
+            lines.append(.thread(snoozed))
+        }
+        return lines
+    }
+
+    private enum Line: Identifiable {
+        case time(Date)
+        case thread(SnoozedThread)
+
+        var id: AnyHashable {
+            switch self {
+            case .time(let until): until
+            case .thread(let snoozed): snoozed.chosen
+            }
         }
     }
 }

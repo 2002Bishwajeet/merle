@@ -25,12 +25,15 @@ final class TabEditor {
     private(set) var belonging: UInt64?
     private let list: MailList
     private var mail: Mail { list.mail }
+    /// Asks how many conversations rules take.
+    @ObservationIgnored var ask: ([MailRule]) async throws -> UInt64
     @ObservationIgnored private var counting: Task<Void, Never>?
     @ObservationIgnored private var last: Task<Void, Never>?
 
     init(_ id: String, list: MailList) {
         self.id = id
         self.list = list
+        ask = { try await list.mail.count(in: id, with: $0) }
     }
 
     func load() async {
@@ -109,7 +112,7 @@ final class TabEditor {
         counting = Task {
             do {
                 if belonging != nil { try await Task.sleep(for: Self.pause) }
-                let count = try await mail.count(in: id, with: rules)
+                let count = try await ask(rules)
                 if !Task.isCancelled { belonging = count }
             } catch {}
         }

@@ -1,12 +1,6 @@
 import SwiftUI
 
 extension Folder {
-    /// Whether its mail can go to another folder or be called junk: what is unfinished can't.
-    var canMove: Bool { role != .drafts }
-
-    /// Whether its mail can be put off: what is unfinished, thrown out or junk can't.
-    var canSnooze: Bool { ![.drafts, .trash, .junk].contains(role) }
-
     var title: String {
         switch role {
         case .inbox: String(localized: "Inbox")

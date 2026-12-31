@@ -40,7 +40,7 @@ extension MailList {
     var status: String {
         switch place {
         case .mail: folder?.status ?? (isRead ? Folder.status(unread: unread(of: nil), updated: inboxes(of: nil).compactMap(\.updated).min()) : "")
-        case .snoozed: waiting(snoozed.count)
+        case .snoozed: waiting(snoozedCount)
         case .scheduled: waiting(scheduledCount)
         }
     }

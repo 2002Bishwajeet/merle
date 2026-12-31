@@ -50,7 +50,7 @@ final class AccountsUITests: XCTestCase {
         XCTAssert(words.waitForExistence(timeout: 20))
         app.buttons["Update password"].tap()
         app.fill(app.secureTextFields["App password"], with: "right-password\n")
-        XCTAssert(app.text(containing: "password").waitForExistence(timeout: 10))
+        XCTAssert(app.text(containing: "127.0.0.1 refused this password.").waitForExistence(timeout: 10))
         XCTAssert(app.secureTextFields["App password"].exists, "it is refused, and stays to be corrected")
         app.fill(app.secureTextFields["App password"], with: "new-password\n")
         XCTAssert(app.row(from: "Ada Lovelace").waitForExistence(timeout: 20))

@@ -78,6 +78,7 @@ final class Session {
             if try await begin(mail) {
                 openInbox()
             } else {
+                refusals = [:]
                 phase = .signedOut(SignIn(mail: mail) { [weak self] _ in _ = try await self?.begin(mail) })
             }
         } catch {

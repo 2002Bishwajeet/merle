@@ -3,21 +3,37 @@ import Foundation
 /// What is done with conversations, one or many: one change, said in one toast with one Undo.
 extension MailList {
     func act(_ action: ListAction, on chosen: [Chosen]) async {
-        await attempt(words(for: action, with: chosen)) { try await take(action, chosen) }
+        do {
+            try await take(action, chosen)
+        } catch {
+            toast = Toast(text: error.words)
+            await refresh()
+        }
     }
 
     /// Puts `chosen` off. The sheet the time was picked in stays open and says why when it is refused.
     func snooze(_ chosen: [Chosen], until: Date) async throws {
-        let action = ListAction.snooze(until: until)
-        try await change(words(for: action, with: chosen)) { try await take(action, chosen) }
+        try await take(.snooze(until: until), chosen)
         wakeSnoozed()
     }
 
-    /// Selecting ends with what the rows were selected for, once it is done.
-    private func take(_ action: ListAction, _ chosen: [Chosen]) async throws -> Undoable {
-        let change = try await mail.act(action, on: chosen)
-        selected.subtract(chosen)
-        return change
+    /// Moves or files what `asked` is for, once: its sheet can be tapped again while it closes.
+    func answer(_ asked: Asked, with action: ListAction) async {
+        guard asked.id == self.asked?.id else { return }
+        self.asked = nil
+        await act(action, on: asked.chosen)
+    }
+
+    /// Selecting ends with what the rows were selected for, once it is done; those that still wait for the server stay.
+    /// Those that something is being done with already are left to that.
+    private func take(_ action: ListAction, _ chosen: [Chosen]) async throws {
+        let chosen = chosen.filter { !acting.contains($0) }
+        guard !chosen.isEmpty else { return }
+        acting.formUnion(chosen)
+        defer { acting.subtract(chosen) }
+        let (change, changed) = try await saying(working(on: chosen.count, with: action)) { try await mail.act(action, on: chosen) }
+        selected.subtract(changed)
+        await say(words(for: action, with: changed), change)
     }
 
     func unsnooze(_ chosen: Chosen) async {
@@ -37,24 +53,42 @@ extension MailList {
         }
     }
 
+    /// What More has for the selected rows. Only loaded rows tell what is unread or starred: with others among them it
+    /// has both ways to mark them.
+    var more: [MoreAction] {
+        let places = folders(of: selected)
+        guard !places.isEmpty else { return [] }
+        let star = MoreAction(title: String(localized: "Star"), icon: .star, action: .star(starred: true))
+        let unstar = MoreAction(title: String(localized: "Remove star"), icon: .starFill, action: .star(starred: false))
+        var more = [areStarred(selected) ? unstar : star]
+        if selected.contains(where: { rows[$0] == nil }) {
+            more = [
+                MoreAction(title: String(localized: "Mark read"), icon: .mailOpen, action: .read(read: true)),
+                MoreAction(title: String(localized: "Mark unread"), icon: .mail, action: .read(read: false)),
+                star, unstar,
+            ]
+        }
+        if places.allSatisfy(\.canJunk) { more.append(MoreAction(title: String(localized: "Junk"), icon: .octagonAlert, action: .junk)) }
+        if places.allSatisfy(\.canUnjunk) { more.append(MoreAction(title: String(localized: "Not junk"), icon: .inbox, action: .notJunk)) }
+        return more
+    }
+
     /// Whether any is unread, as far as the rows near the screen tell.
     func hasUnread(_ chosen: some Collection<Chosen>) -> Bool { chosen.contains { rows[$0]?.unread ?? true } }
     func areStarred(_ chosen: some Collection<Chosen>) -> Bool { chosen.allSatisfy { rows[$0]?.starred == true } }
 
-    func can(_ action: RowAction, _ chosen: some Collection<Chosen>) -> Bool {
-        let places = folders(of: chosen)
+    /// Whether `action` can be done with mail of each of `places`.
+    func can(_ action: RowAction, in places: [Folder]) -> Bool {
+        guard !places.isEmpty else { return false }
         return switch action {
         case .archive: places.allSatisfy(\.canArchive)
         case .delete: places.allSatisfy(\.canTrash)
         case .snooze: places.allSatisfy(\.canSnooze)
-        case .move: !movable(chosen).isEmpty
+        case .move: !movable(from: places).isEmpty
         case .read, .star: true
         case .nothing: false
         }
     }
-
-    func canJunk(_ chosen: some Collection<Chosen>) -> Bool { folders(of: chosen).allSatisfy { $0.canMove && $0.role != .junk } }
-    func canUnjunk(_ chosen: some Collection<Chosen>) -> Bool { folders(of: chosen).allSatisfy { $0.role == .junk } }
 
     /// What `action` is called for `chosen`.
     func title(of action: RowAction, for chosen: some Collection<Chosen>) -> String {
@@ -74,9 +108,8 @@ extension MailList {
         return folders.filter { ids.contains($0.id) }
     }
 
-    /// Where all of `chosen` can go: to the Inbox's tabs from an Inbox, and to the other folders of their account.
-    func movable(_ chosen: some Collection<Chosen>) -> Destinations {
-        let from = folders(of: chosen)
+    /// Where mail of each of `from` can go: to the Inbox's tabs from an Inbox, and to the other folders of its account.
+    func movable(from: [Folder]) -> Destinations {
         guard from.allSatisfy(\.canMove) else { return Destinations(tabs: [], folders: []) }
         let accounts = Set(from.map(\.account))
         return Destinations(
@@ -86,6 +119,20 @@ extension MailList {
     }
 
     func title(of folder: UInt64) -> String { folders.first { $0.id == folder }?.title ?? String(localized: "Inbox") }
+
+    /// "Archiving 9,998…"
+    private func working(on count: Int, with action: ListAction) -> String {
+        func moving(to place: String) -> String { String(localized: "Moving \(count) to \(place)…") }
+        return switch action {
+        case .archive: String(localized: "Archiving \(count)…")
+        case .trash: moving(to: String(localized: "Trash"))
+        case .junk: moving(to: String(localized: "Junk"))
+        case .move(let folder): moving(to: title(of: folder))
+        case .file(let tab): moving(to: tabs.first { $0.id == tab }?.name ?? "")
+        case .snooze: String(localized: "Snoozing \(count)…")
+        case .notJunk, .read, .star: String(localized: "Marking \(count)…")
+        }
+    }
 
     /// "Archived" for one conversation, "200 archived" for more.
     private func words(for action: ListAction, with chosen: [Chosen]) -> String {
@@ -97,7 +144,7 @@ extension MailList {
         case .trash: moved(to: String(localized: "Trash"))
         case .junk: moved(to: String(localized: "Junk"))
         case .notJunk:
-            if folders(of: chosen).allSatisfy({ $0.role == .junk }) {
+            if folders(of: chosen).allSatisfy(\.canUnjunk) {
                 moved(to: String(localized: "Inbox"))
             } else {
                 isOne ? String(localized: "Marked as not junk") : String(localized: "\(count) marked as not junk")

@@ -45,16 +45,16 @@ struct MailListToolbar: ToolbarContent {
 
     @ToolbarContentBuilder private var selecting: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button("Stop selecting", image: .close, action: list.stopSelecting)
+            Button("Stop selecting", image: .close, action: list.stopSelecting).disabled(list.isActing)
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("All", action: list.selectAll).accessibilityLabel("Select all")
+            Button("All", action: list.selectAll).accessibilityLabel("Select all").disabled(list.isActing)
             Menu("More", image: .ellipsis) {
-                let chosen = list.selected
-                Button(list.title(of: .star, for: chosen), image: list.areStarred(chosen) ? .starFill : .star) { list.perform(.star, on: Array(chosen)) }
-                if list.canJunk(chosen) { Button("Junk", image: .octagonAlert) { Task { await list.act(.junk, on: Array(chosen)) } } }
-                if list.canUnjunk(chosen) { Button("Not junk", image: .inbox) { Task { await list.act(.notJunk, on: Array(chosen)) } } }
+                ForEach(list.more, id: \.title) { more in
+                    Button(more.title, image: more.icon) { Task { await list.act(more.action, on: Array(list.selected)) } }
+                }
             }
+            .disabled(list.isActing)
         }
     }
 }

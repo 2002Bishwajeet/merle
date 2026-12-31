@@ -23,6 +23,7 @@ struct SnoozedTests {
         #expect(list.snoozed.map(\.until.timeHeading) == [times[1], times[0]].map(\.timeHeading))
         await list.openInbox(of: list.scope)
         #expect(list.place == .mail && !list.lists(rows[0]))
+        #expect(list.snoozed.isEmpty && list.snoozedCount == 2, "they are only read while they show")
     }
 
     @Test func oneComesBackNowAndUndoSnoozesItAgain() async throws {

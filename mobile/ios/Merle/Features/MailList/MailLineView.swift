@@ -31,12 +31,14 @@ struct MailLineView: View {
         }
         .buttonStyle(RowButtonStyle(background: isSelected ? .selected : .clear))
         .highPriorityGesture(LongPressGesture().onEnded { _ in list.select(chosen) })
+        .disabled(list.isSelecting && list.isActing)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityActions {
             if !list.isSelecting {
                 Button("Select") { list.select(chosen) }
                 // VoiceOver has those of the swipes already.
-                ForEach(RowAction.allCases.filter { $0 != swipes.leading && $0 != swipes.trailing && list.can($0, [chosen]) }, id: \.self) { action in
+                let places = list.folders(of: [chosen])
+                ForEach(RowAction.allCases.filter { $0 != swipes.leading && $0 != swipes.trailing && list.can($0, in: places) }, id: \.self) { action in
                     Button(list.title(of: action, for: [chosen])) { list.perform(action, on: [chosen]) }
                 }
             }
@@ -46,7 +48,7 @@ struct MailLineView: View {
     }
 
     @ViewBuilder private func swipe(_ action: RowAction) -> some View {
-        if let chosen = line.id.thread, !list.isSelecting, list.can(action, [chosen]) {
+        if let chosen = line.id.thread, !list.isSelecting, list.can(action, in: list.folders(of: [chosen])) {
             Button(list.title(of: action, for: [chosen]), image: action.icon) { list.perform(action, on: [chosen]) }
                 .tint(action == .delete ? .red : .swipe)
         }
