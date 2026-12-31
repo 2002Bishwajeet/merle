@@ -333,6 +333,30 @@ fn older_history_counts_only_when_it_is_two_way() {
     }
 }
 
+/// An agent's mail and an answer to mail without a Message-ID look like mail the user started.
+#[test]
+fn an_answer_to_mail_sent_from_here_makes_nobody_known() {
+    for sent_first in [true, false] {
+        let mut fixture = open();
+        let mailbox = sent_mailbox(&mut fixture.store);
+        let store = &mut fixture.store;
+        store
+            .record_sent("<1@example.com>", &[address(BOB)], day(1))
+            .unwrap();
+        if sent_first {
+            store.add_messages(mailbox, &[to_bob(1, None)]).unwrap();
+        }
+        let id = stored(store, fixture.inbox, answer(2, 1));
+        store
+            .save_authentication(id, &passed("example.com"), day(2))
+            .unwrap();
+        if !sent_first {
+            store.add_messages(mailbox, &[to_bob(1, None)]).unwrap();
+        }
+        assert_eq!(known(store), [], "{sent_first}");
+    }
+}
+
 #[test]
 fn mail_in_the_inbox_that_says_it_is_from_the_user_makes_nobody_known() {
     let mut fixture = open();

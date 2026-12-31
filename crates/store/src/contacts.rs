@@ -9,6 +9,8 @@ use crate::messages::{FIRST_COPY, PURPOSE, decode_addresses, parse_role, unix_se
 use crate::{Result, Store, address_book, trust};
 
 const COUNTED_KEY_LEN: usize = 16;
+/// What the keys of messages sent from here begin with, beside `S` and `R` for those counted as sent and received.
+const SENT_HERE: char = 'H';
 /// How fast a sighting of a contact fades from its rank: it counts half as much after this long,
 /// so the people written to lately come before those written to often long ago.
 const HALF_LIFE_SECS: f64 = 30.0 * 24.0 * 3600.0;
@@ -50,6 +52,10 @@ impl Store {
                 record(&tx, recipient, Direction::Sent, at, false)?;
             }
         }
+        count_once(
+            &tx,
+            &counted_key(SENT_HERE, Some(message_id), &Envelope::default()),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -296,6 +302,25 @@ fn first_count(
         Direction::Sent => 'S',
         Direction::Received => 'R',
     };
+    count_once(tx, &counted_key(prefix, message_id, envelope))
+}
+
+/// Whether [`Store::record_sent`] recorded `message_id`: it was sent from here, not from another app.
+pub(crate) fn is_sent_here(tx: &Transaction, message_id: &str) -> Result<bool> {
+    let key = counted_key(SENT_HERE, Some(message_id), &Envelope::default());
+    Ok(tx
+        .prepare_cached("SELECT 1 FROM counted_messages WHERE key = ?1")?
+        .exists([key])?)
+}
+
+fn count_once(tx: &Transaction, key: &[u8]) -> Result<bool> {
+    let added = tx
+        .prepare_cached("INSERT OR IGNORE INTO counted_messages (key) VALUES (?1)")?
+        .execute([key])?;
+    Ok(added > 0)
+}
+
+fn counted_key(prefix: char, message_id: Option<&str>, envelope: &Envelope) -> Vec<u8> {
     let mut hash = Sha256::new();
     hash.update([prefix as u8]);
     match message_id {
@@ -322,11 +347,7 @@ fn first_count(
             }
         }
     }
-    let key = hash.finalize()[..COUNTED_KEY_LEN].to_vec();
-    let added = tx
-        .prepare_cached("INSERT OR IGNORE INTO counted_messages (key) VALUES (?1)")?
-        .execute([key])?;
-    Ok(added > 0)
+    hash.finalize()[..COUNTED_KEY_LEN].to_vec()
 }
 
 fn distinct<'a>(addresses: impl IntoIterator<Item = &'a Address>) -> Vec<&'a Address> {

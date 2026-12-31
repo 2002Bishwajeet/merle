@@ -11,7 +11,7 @@ use engine::{AccountId, Envelope, MessageId};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::categories::{header_to_keep, keep_header};
-use crate::contacts::{is_forgotten, is_own_address};
+use crate::contacts::{is_forgotten, is_own_address, is_sent_here};
 use crate::messages::{PURPOSE, decode_addresses, in_junk, marks_from, unix_seconds};
 use crate::{IMPORTED, Result, Store};
 
@@ -407,11 +407,15 @@ pub(crate) fn body_stored(tx: &Transaction, id: MessageId, envelope: &Envelope) 
 }
 
 /// Makes those known who answered `sent`, a message of the user's just stored, before it was: mail from the
-/// Sent folder may come after the answers to it.
+/// Sent folder may come after the answers to it. What was sent from here made known whom it should when it left:
+/// not whom an agent wrote to, or whom the user only answered, which the header doesn't always say.
 pub(crate) fn answered_before(tx: &Transaction, sent: &Envelope) -> Result<()> {
     let (Some(id), None, true) = (&sent.message_id, &sent.in_reply_to, sent.references.is_empty()) else {
         return Ok(());
     };
+    if is_sent_here(tx, id)? {
+        return Ok(());
+    }
     let answers: Vec<(u64, String, u64)> = tx
         .prepare_cached(
             "SELECT a.message_id, a.sender, a.checked_at FROM message_refs r
@@ -513,24 +517,25 @@ fn answers(tx: &Transaction, message: MessageId, sender: &str, at: SystemTime) -
     if !one_persons(tx, message.0)? {
         return Ok(false);
     }
-    let written_to: Vec<[String; 2]> = tx
+    let written_to: Vec<(String, [String; 2])> = tx
         .prepare_cached(&format!(
-            "SELECT p.recipients, p.cc FROM message_refs r JOIN messages m ON m.id = r.message_id
+            "SELECT r.ref, p.recipients, p.cc FROM message_refs r JOIN messages m ON m.id = r.message_id
              JOIN messages p ON p.account_id = m.account_id AND p.message_id = r.ref
              WHERE r.message_id = ?1 AND p.in_reply_to IS NULL AND p.refs = '' AND EXISTS (
                  SELECT 1 FROM mailbox_messages c JOIN mailboxes b ON b.id = c.mailbox_id
                  WHERE c.message_id = p.id AND {PURPOSE} = 'sent')"
         ))?
-        .query_map([message.0], |row| Ok([row.get(0)?, row.get(1)?]))?
+        .query_map([message.0], |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?])))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut written_to = written_to
-        .iter()
-        .flatten()
-        .flat_map(|addresses| decode_addresses(addresses));
-    Ok(
-        written_to.any(|address| address.email.trim().eq_ignore_ascii_case(sender))
-            && know(tx, sender, KnownBy::Replied, at)?,
-    )
+    for (id, addresses) in written_to {
+        let mut addresses = addresses.iter().flat_map(|addresses| decode_addresses(addresses));
+        if addresses.any(|address| address.email.trim().eq_ignore_ascii_case(sender))
+            && !is_sent_here(tx, &id)?
+        {
+            return know(tx, sender, KnownBy::Replied, at);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `message` is one person's own, not a mailing list's, a machine's or junk.

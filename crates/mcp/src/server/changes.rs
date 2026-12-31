@@ -65,7 +65,7 @@ struct MoveArgs {
     /// Message ids, as search returns them: at most 50.
     ids: Vec<u64>,
     /// The mailbox to move them to, by name as list_mailboxes shows it, in each message's own
-    /// account; "archive" is each account's Archive mailbox. Never Junk or Trash.
+    /// account; "archive" is each account's Archive mailbox. Never Junk, Sent or Trash.
     to: String,
 }
 
