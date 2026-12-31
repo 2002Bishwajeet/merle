@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use super::{handed_over, person};
 use crate::keyring::{
     Certified, ContactKey, Error, ImportedKey, KeyState, KeyStep, OwnKeys, armored_contact_key, back_up,
-    contact_keys, decide_pending_key, import_public_key, set_acceptance,
+    contact_keys, decide_pending_key, generate, import_public_key, set_acceptance, set_expiry,
 };
 use crate::openpgp::{Keys, key_status, own_keys, recipient_key};
 
@@ -67,6 +67,34 @@ fn a_backup_holds_the_key_as_it_was_and_is_dated_once_recorded() {
         (before, restored, PublicKey::from_bytes(&recorded.held).unwrap()),
         (None, key.clone(), key)
     );
+}
+
+#[test]
+fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended() {
+    for generated in [true, false] {
+        let (_dir, mut store) = store();
+        let old = TestKey::new(&[ANN])
+            .bind(Subkey::Encryption, 1, Some(10))
+            .save(&mut Keys(&mut store))
+            .fingerprint();
+        let new = match generated {
+            true => generate(&mut store, &person(ANN)).unwrap(),
+            false => TestKey::new(&[ANN]).save(&mut Keys(&mut store)),
+        };
+        set_expiry(&mut store, &old, None).unwrap();
+        let keys = own_keys(&store).unwrap();
+        let now = SystemTime::now();
+        let used =
+            [mail_pgp::own_signing_key, mail_pgp::own_encryption_key].map(|used| used(&keys, ANN, now));
+        let usable = keys
+            .iter()
+            .any(|key| key.fingerprint() == old && key.encrypts_for(ANN, now));
+        assert_eq!(
+            (used, usable),
+            ([Some(&new), Some(&new)], true),
+            "generated: {generated}"
+        );
+    }
 }
 
 #[test]
