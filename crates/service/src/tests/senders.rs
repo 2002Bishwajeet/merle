@@ -641,6 +641,37 @@ async fn mail_that_claims_to_be_the_users_own_is_checked_once_opened() {
     assert_eq!(seen(&mut checked.store), (true, AuthStatus::Forged));
 }
 
+#[test]
+fn a_key_that_ended_no_longer_vouches_for_the_sender_of_mail_opened_before() {
+    use mail_pgp::testing::{RevocationCode, TestKey};
+    let mut checked = Checked::trusting(&[], false);
+    checked
+        .store
+        .know_sender(BOB, KnownBy::Added, SystemTime::now())
+        .unwrap();
+    let key = TestKey::new(&[BOB]);
+    let mail = [5, 20].map(|on| String::from_utf8(key.sign_mail(BOB, on)).unwrap());
+    let ids = [&mail[0], &mail[1]].map(|raw| checked.fetched(raw));
+    let mut tiers = |now: &TestKey| {
+        let store = &mut checked.store;
+        store
+            .import_public_key(BOB, &now.public_key().to_bytes().unwrap())
+            .unwrap();
+        [0, 1].map(|mail_index| {
+            let raw = mail[mail_index].clone().into_bytes();
+            let signer = openpgp::read(raw, Some(&person(BOB)), None, store).signer;
+            openpgp::sender(store, ids[mail_index], &person(BOB), signer.as_ref())
+                .unwrap()
+                .tier
+        })
+    };
+    let (vouched, plain) = (Tier::VerifiedKey, Tier::NewUnauthenticated);
+    assert_eq!(tiers(&key), [vouched, vouched]);
+    let retired = key.clone().revoke_for(RevocationCode::KeyRetired, 10);
+    assert_eq!(tiers(&retired), [vouched, plain]);
+    assert_eq!(tiers(&key.clone().revoke(10)), [plain, plain]);
+}
+
 #[tokio::test]
 async fn a_result_names_the_signature_it_comes_from() {
     let key = domain_key();

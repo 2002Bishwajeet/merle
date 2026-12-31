@@ -466,7 +466,7 @@
   "compose.key.lapsed_sign": "Denne besked kan ikke krypteres eller signeres. Opret eller importer en nøgle i Indstillinger, eller slå “Signer” fra.",
   "compose.key.missing": "Ingen nøgle til %{addresses}.",
   "compose.key.missing_certificate": "Intet certifikat til %{addresses}.",
-  "compose.key.new_offered": "E-mails fra %{addresses} har tilbudt en ny nøgle. Intet ændres, før du gennemgår den i Indstillinger.",
+  "compose.key.new_offered": "E-mails fra %{addresses} har tilbudt en ny nøgle. Gennemgå den i Indstillinger.",
   "compose.key.no_encryption": "Nøglen til %{address} kan ikke kryptere.",
   "compose.key.none_for": "Du har ingen nøgle til %{address}. Opret eller importer en i Indstillinger, eller slå “Krypter” fra.",
   "compose.key.none_signs": "Ingen af dine nøgler kan signere for %{address}. Opret eller importer en i Indstillinger, eller slå “Signer” fra.",

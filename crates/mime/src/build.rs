@@ -641,11 +641,14 @@ fn headers(draft: &Draft) -> MessageBuilder<'_> {
     if let Some(reply_to) = &draft.reply_to {
         builder = builder.reply_to(builder_address(reply_to));
     }
-    if let Some(id) = &draft.in_reply_to {
-        builder = builder.in_reply_to(id.as_str());
+    // They come from received mail and go out as they are, and a line break ends a header.
+    let fits = |id: &&str| !id.contains(char::is_control);
+    if let Some(id) = draft.in_reply_to.as_deref().filter(fits) {
+        builder = builder.in_reply_to(id);
     }
-    if !draft.references.is_empty() {
-        builder = builder.references(MessageId::new_list(draft.references.iter().map(String::as_str)));
+    let references: Vec<&str> = draft.references.iter().map(String::as_str).filter(fits).collect();
+    if !references.is_empty() {
+        builder = builder.references(MessageId::new_list(references.into_iter()));
     }
     builder
 }
@@ -1122,6 +1125,26 @@ mod tests {
             draft.references,
             vec!["m1@example.com".to_owned(), "m2@example.com".to_owned()]
         );
+    }
+
+    #[test]
+    fn a_message_id_with_a_control_character_is_left_out_of_a_reply() {
+        for control in ['\r', '\0', '\u{7f}'] {
+            let original = parse(
+                format!(
+                    "From: ann@example.com\r\nMessage-ID: <m2{control}2@example.com>\r\n\
+                     References: <m0@example.com> <m1{control}1@example.com>\r\n\r\nLunch?\r\n"
+                )
+                .as_bytes(),
+            );
+            let received = original.envelope.message_id.as_deref();
+            assert_eq!(received, Some(format!("m2{control}2@example.com").as_str()));
+            let reply = parse(&build_message(&Draft::reply(&original, &mine(), false)));
+            assert_eq!(
+                (reply.envelope.in_reply_to, reply.envelope.references),
+                (None, vec!["m0@example.com".to_owned()])
+            );
+        }
     }
 
     #[test]

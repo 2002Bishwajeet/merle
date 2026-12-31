@@ -2,10 +2,11 @@ use std::io::Read;
 
 use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, html_to_text, parse, pgp_payload};
 use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Esk, Message};
+use pgp::crypto::hash::HashAlgorithm;
 use pgp::packet::{PublicKeyEncryptedSessionKey, Signature};
 use pgp::types::{KeyDetails, Password};
 
-use crate::keys::{names_issuer, secret_keys};
+use crate::keys::{ended, names_issuer, secret_keys};
 use crate::{Error, Fingerprint, PublicKey, Result, SecretKeyStore};
 
 /// A received message with its OpenPGP protection removed and checked.
@@ -55,6 +56,12 @@ pub enum SignatureStatus {
     Invalid,
     /// None of the given public keys made the signature.
     UnknownKey,
+    /// It matches, but its key or signing subkey is revoked: for good, or from a day before it was made.
+    Revoked,
+    /// It matches, but was made once its key or signing subkey had expired.
+    Expired,
+    /// It matches, but doesn't say when it was made, or its hash function no longer shows who made it.
+    Uncheckable,
 }
 
 /// A signature block that does not parse, which anyone can send, so it never fails the message.
@@ -282,24 +289,24 @@ fn read_message(data: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) 
 /// Checks `signature` over `data` against the key in `keyring` that its issuer names.
 fn verify(signature: &Signature, data: &[u8], keyring: &[PublicKey]) -> SignatureCheck {
     for PublicKey(key) in keyring {
-        let valid = if names_issuer(signature, &key.primary_key) {
-            Some(signature.verify(&key.primary_key, data).is_ok())
+        let (subkey, matches) = if names_issuer(signature, &key.primary_key) {
+            (None, signature.verify(&key.primary_key, data).is_ok())
         } else {
-            key.public_subkeys
-                .iter()
-                .find(|subkey| names_issuer(signature, &subkey.key))
-                .map(|subkey| signature.verify(&subkey.key, data).is_ok())
-        };
-        if let Some(valid) = valid {
-            return SignatureCheck {
-                status: if valid {
-                    SignatureStatus::Valid
-                } else {
-                    SignatureStatus::Invalid
-                },
-                signer: Some(key.fingerprint().into()),
+            let mut subkeys = key.public_subkeys.iter();
+            let Some(subkey) = subkeys.find(|subkey| names_issuer(signature, &subkey.key)) else {
+                continue;
             };
-        }
+            (Some(subkey), signature.verify(&subkey.key, data).is_ok())
+        };
+        let status = match signature.created() {
+            _ if !matches => SignatureStatus::Invalid,
+            Some(made) if !is_weak(signature) => ended(key, subkey, made).unwrap_or(SignatureStatus::Valid),
+            _ => SignatureStatus::Uncheckable,
+        };
+        return SignatureCheck {
+            status,
+            signer: Some(key.fingerprint().into()),
+        };
     }
     SignatureCheck {
         status: SignatureStatus::UnknownKey,
@@ -308,4 +315,12 @@ fn verify(signature: &Signature, data: &[u8], keyring: &[PublicKey]) -> Signatur
             .first()
             .map(|fingerprint| (*fingerprint).clone().into()),
     }
+}
+
+/// Whether `signature` uses a hash function that RFC 9580 §9.5 no longer lets vouch for anything.
+fn is_weak(signature: &Signature) -> bool {
+    matches!(
+        signature.hash_alg(),
+        Some(HashAlgorithm::Md5 | HashAlgorithm::Sha1 | HashAlgorithm::Ripemd160)
+    )
 }

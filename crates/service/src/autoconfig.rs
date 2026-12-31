@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use engine::autoconfig::Net;
+use engine::autoconfig::{Net, Unanswered};
 use ureq::config::ConfigBuilder;
 use ureq::typestate::AgentScope;
 
@@ -51,22 +51,23 @@ pub(crate) fn system_resolver() -> Option<hickory_resolver::TokioResolver> {
 }
 
 impl Net for HttpNet {
-    fn get(&self, url: &str) -> Option<String> {
+    fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
         let agent = if url.starts_with("https://") {
             &self.secure
         } else {
             &self.plain
         };
-        let mut response = agent.get(url).call().ok()?;
-        if !response.status().is_success() {
-            return None;
-        }
-        response
+        let mut response = match agent.get(url).call() {
+            Ok(response) if response.status().is_success() => response,
+            Err(ureq::Error::StatusCode(404 | 410)) => return Ok(None),
+            _ => return Err(Unanswered),
+        };
+        let document = response
             .body_mut()
             .with_config()
             .limit(MAX_DOCUMENT)
-            .read_to_string()
-            .ok()
+            .read_to_string();
+        document.map(Some).map_err(|_| Unanswered)
     }
 
     /// ponytail: no mail exchangers on phones, so a company's own domain hosted elsewhere is typed in by hand
@@ -181,7 +182,39 @@ mod tests {
                 "HTTP/1.1 302 Found\r\nLocation: {elsewhere_url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             ),
         );
-        assert_eq!(HttpNet::new().get(&url), None);
+        assert_eq!(HttpNet::new().get(&url), Err(Unanswered));
+    }
+
+    #[test]
+    fn a_document_that_is_not_there_is_told_apart_from_a_server_that_does_not_say() {
+        let answered = |status: &str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1.1/example.org", listener.local_addr().unwrap());
+            answer_once(
+                listener,
+                format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nHi"),
+            );
+            HttpNet::new().get(&url)
+        };
+        assert_eq!(
+            [
+                "200 OK",
+                "404 Not Found",
+                "410 Gone",
+                "403 Forbidden",
+                "500 Error"
+            ]
+            .map(answered),
+            [
+                Ok(Some("Hi".into())),
+                Ok(None),
+                Ok(None),
+                Err(Unanswered),
+                Err(Unanswered)
+            ]
+        );
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert_eq!(HttpNet::new().get(&format!("http://{closed}/")), Err(Unanswered));
     }
 
     #[test]
@@ -190,6 +223,6 @@ mod tests {
         let url = format!("http://{}/mail/config-v1.1.xml", private.local_addr().unwrap());
         private.set_nonblocking(true).unwrap();
         let found = HttpNet::public_only().get(&url);
-        assert_eq!((found, private.accept().is_err()), (None, true));
+        assert_eq!((found, private.accept().is_err()), (Err(Unanswered), true));
     }
 }

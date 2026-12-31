@@ -72,7 +72,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use engine::autoconfig::{self, Net};
+use engine::autoconfig::{self, Net, Unanswered};
 use engine::oauth::Client;
 use engine::{
     Acceptance, AccountId, Address, Appearance, Envelope, Flags, Identity, JunkStore as _, LocalDraft,
@@ -915,14 +915,14 @@ const DEMO_CONFIG: &str = r#"<clientConfig version="1.1"><emailProvider id="exam
 </emailProvider></clientConfig>"#;
 
 impl Net for DemoNet {
-    fn get(&self, url: &str) -> Option<String> {
-        match url.strip_prefix(autoconfig::ISPDB)? {
-            "example.com" => Some(DEMO_CONFIG.to_owned()),
-            "shire.example" => Some(fixture_config()),
-            "gmail.com" => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
-            "outlook.com" => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
+    fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+        Ok(match url.strip_prefix(autoconfig::ISPDB) {
+            Some("example.com") => Some(DEMO_CONFIG.to_owned()),
+            Some("shire.example") => Some(fixture_config()),
+            Some("gmail.com") => Some(DEMO_CONFIG.replace("example.com", "gmail.com")),
+            Some("outlook.com") => Some(DEMO_CONFIG.replace("imap.example.com", "outlook.office365.com")),
             _ => None,
-        }
+        })
     }
 
     fn mx(&self, domain: &str) -> Option<String> {

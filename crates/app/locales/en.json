@@ -466,7 +466,7 @@
   "compose.key.lapsed_sign": "This message can't be encrypted or signed. Make or import a key in Settings, or turn off Sign.",
   "compose.key.missing": "No key for %{addresses}.",
   "compose.key.missing_certificate": "No certificate for %{addresses}.",
-  "compose.key.new_offered": "Mail from %{addresses} offered a new key. Nothing changes until you review it in Settings.",
+  "compose.key.new_offered": "Mail from %{addresses} offered a new key. Review it in Settings.",
   "compose.key.no_encryption": "The key for %{address} can't encrypt.",
   "compose.key.none_for": "No key of yours for %{address}. Generate or import one in Settings, or turn off Encrypt.",
   "compose.key.none_signs": "No key of yours can sign for %{address}. Generate or import one in Settings, or turn off Sign.",

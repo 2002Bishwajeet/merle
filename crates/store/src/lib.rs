@@ -92,7 +92,7 @@ pub use settings::{KeptKey, KeyBackup};
 pub use tab_preview::{TabPreview, TakenBy};
 pub use tabs::DeletedTab;
 pub use templates::Template;
-pub use trust::{KnownSender, MessageTrust};
+pub use trust::{FORMER_KEY, KnownSender, MessageTrust};
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).

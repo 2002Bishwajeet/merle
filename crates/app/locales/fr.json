@@ -490,7 +490,7 @@
   "compose.key.lapsed_sign": "Ce message ne peut être ni chiffré ni signé. Créez ou importez une clé dans les paramètres, ou désactivez « Signer ».",
   "compose.key.missing": "Aucune clé pour %{addresses}.",
   "compose.key.missing_certificate": "Aucun certificat pour %{addresses}.",
-  "compose.key.new_offered": "Un e-mail de %{addresses} a proposé une nouvelle clé. Rien ne change tant que vous ne l’avez pas examinée dans les paramètres.",
+  "compose.key.new_offered": "Un e-mail de %{addresses} a proposé une nouvelle clé. Examinez-la dans les paramètres.",
   "compose.key.no_encryption": "La clé de %{address} ne peut pas chiffrer.",
   "compose.key.none_for": "Vous n’avez pas de clé pour %{address}. Créez-en ou importez-en une dans les paramètres, ou désactivez « Chiffrer ».",
   "compose.key.none_signs": "Aucune de vos clés ne peut signer pour %{address}. Créez-en ou importez-en une dans les paramètres, ou désactivez « Signer ».",

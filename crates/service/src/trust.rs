@@ -29,12 +29,12 @@ pub enum Signature {
     OtherSigner(String),
     /// The signature does not match the message.
     Bad,
-    /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
-    /// reason given.
+    /// Signed by the sender, named here, but it doesn't count, for the reason given: with an S/MIME
+    /// certificate that isn't trusted, or an OpenPGP key that was revoked or had expired.
     Unverified(String, Doubt),
 }
 
-/// Why an S/MIME signature isn't trusted.
+/// Why a signature that matches isn't trusted. An OpenPGP key is a certificate too (RFC 9580 §10.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Doubt {
     Expired,
