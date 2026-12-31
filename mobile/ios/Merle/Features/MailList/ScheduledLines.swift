@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// What waits to be sent, under the time it goes out at.
+/// What waits to be sent, under the time it goes out at, or what it waits for.
 struct ScheduledLines: View {
     let list: MailList
     let session: Session
@@ -20,7 +20,7 @@ struct ScheduledLines: View {
         VStack(alignment: .leading, spacing: 0) {
             DayHeading(title: leaving.heading)
             if leaving == .whenOnline {
-                Text("Goes out once the server is reachable").font(.footnote).foregroundStyle(Color.mute).padding(.horizontal, 24)
+                Text(session.link.stopped ?? String(localized: "Goes out once the server is reachable")).font(.footnote).foregroundStyle(Color.mute).padding(.horizontal, 24)
             }
         }
     }

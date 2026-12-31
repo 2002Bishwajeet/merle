@@ -115,7 +115,7 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                 }
                 if (state.isScheduledOpen) {
                     if (state.isRead && state.scheduled.isEmpty()) item("empty") { EmptyScheduled() }
-                    scheduledLines(state.scheduled, onAction)
+                    scheduledLines(state.scheduled, link, onAction)
                     return@LazyColumn
                 }
                 if (folder.role == FolderRole.INBOX && state.tabs.size > 1) {

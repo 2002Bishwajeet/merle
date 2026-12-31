@@ -21,6 +21,14 @@ final class Session {
         /// The server refused the password.
         case refused(String)
         case ended(String)
+
+        /// Why no sync runs, so that nothing goes out either; nil while one does.
+        var stopped: String? {
+            switch self {
+            case .refused(let reason), .ended(let reason): reason
+            case .connecting, .gettingMail, .inStep, .waiting: nil
+            }
+        }
     }
 
     struct Unsent: Identifiable, Equatable {
@@ -30,7 +38,7 @@ final class Session {
     }
 
     private(set) var phase = Phase.opening
-    private(set) var link = Link.connecting
+    private(set) var link = Link.connecting { didSet { if link != oldValue { explain() } } }
     /// Messages that came back, until they are opened.
     private(set) var unsent: [Unsent] = []
     private(set) var list: MailList?
@@ -38,7 +46,7 @@ final class Session {
     var composer: Composer?
     private var isOnScreen = false
     /// Messages handed over that no server has taken or refused yet, and until when each can be undone.
-    private var handed: [UInt64: Date] = [:]
+    private var handed: [UInt64: Date] = [:] { didSet { explain() } }
     /// How many are being handed over, which can take a while: their files are copied first.
     private var sending = 0
     /// The time the system gives the sync to send them after the app left the screen.
@@ -46,6 +54,8 @@ final class Session {
     private var syncing: Task<Void, Never>?
     private var reading: Task<Void, Never>?
     private var undoing: Task<Void, Never>?
+    private var explaining: Task<Void, Never>?
+    private var asking: Task<Void, Never>?
     private var isStale = false
     private let open: @Sendable () async throws -> Mail
     private let copies: FileCopies
@@ -102,10 +112,10 @@ final class Session {
             // The sync goes on, unless it ended meanwhile.
             guard case .ended = link else { return }
         }
-        if !isOnScreen, !handed.isEmpty { sendUndoable() }
-        if !isOnScreen, isSending {
+        if !isOnScreen, list != nil {
+            sendUndoable()
             finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
-            if isFinishing { return }
+            if isFinishing { return finishOnceSent() }
         }
         restart()
     }
@@ -131,7 +141,7 @@ final class Session {
         sending += 1
         defer {
             sending -= 1
-            if !isSending { finish() }
+            finishOnceSent()
         }
         try await work()
     }
@@ -148,6 +158,16 @@ final class Session {
     private func tell(_ words: String, of draft: UInt64) {
         if let toast, toast.draft != draft, toast.canUndo(at: .now) { return }
         toast = Toast(text: words)
+    }
+
+    /// Without a sync there is no news of what was sent. Once it can't be undone, why it stays here is said instead.
+    private func explain() {
+        explaining?.cancel()
+        guard let reason = link.stopped, let (draft, leaves) = handed.max(by: { $0.value < $1.value }) else { return }
+        explaining = Task {
+            try? await Task.sleep(for: .seconds(max(leaves.timeIntervalSinceNow, 0)))
+            if !Task.isCancelled { tell(reason, of: draft) }
+        }
     }
 
     /// Nobody can undo what was sent once the app is gone, and the system gives it little time.
@@ -207,11 +227,25 @@ final class Session {
 
     var isFinishing: Bool { finishing != .invalid }
 
+    /// Whether the store knows of a message on its way, or of one that is due while the server can be reached. An earlier
+    /// run of the app may have handed it over.
     private var isSending: Bool {
-        if sending > 0 { return true }
-        return switch link {
-        case .waiting, .refused, .ended: false
-        case .connecting, .gettingMail, .inStep: !handed.isEmpty
+        get async {
+            if sending > 0 { return true }
+            guard link.stopped == nil else { return false }
+            let isReachable = if case .waiting = link { false } else { true }
+            return (try? await list?.mail.isSending(isReachable: isReachable)) == true
+        }
+    }
+
+    /// Ends the time in the background if nothing is being sent.
+    private func finishOnceSent() {
+        guard isFinishing else { return }
+        asking?.cancel()
+        asking = Task {
+            // What could be undone until now is due.
+            await undoing?.value
+            if await !isSending, !Task.isCancelled { finish() }
         }
     }
 
@@ -252,7 +286,7 @@ final class Session {
             } catch {
                 link = .ended(error.words)
             }
-            if !isSending { finish() }
+            finishOnceSent()
         }
     }
 
@@ -260,8 +294,8 @@ final class Session {
         switch news {
         case .inbox(let stored, let total):
             link = .gettingMail(stored: stored, total: total)
-            readAgain()
-        case .changed: readAgain()
+            return readAgain()
+        case .changed: return readAgain()
         case .inStep:
             link = .inStep
             readAgain()
@@ -281,14 +315,14 @@ final class Session {
         case .refused(let reason): link = .refused(reason)
         case .ended(let reason): link = .ended(reason)
         }
-        if !isSending { finish() }
+        finishOnceSent()
     }
 
     /// The message `draft` no longer waits to be sent: why it came back, if it did.
     @discardableResult
     func forget(_ draft: UInt64) -> String? {
         handed[draft] = nil
-        if !isSending { finish() }
+        finishOnceSent()
         guard let place = unsent.firstIndex(where: { $0.id == draft }) else { return nil }
         return unsent.remove(at: place).reason
     }

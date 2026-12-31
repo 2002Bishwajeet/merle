@@ -27,3 +27,7 @@ val Link.trouble: Words?
         is Link.Ended -> reason
         Link.Connecting, is Link.GettingMail, Link.InStep -> null
     }
+
+/** Why no sync runs, so that nothing goes out either; null while one does. */
+val Link.stopped: Words?
+    get() = if (this is Link.Waiting) null else trouble

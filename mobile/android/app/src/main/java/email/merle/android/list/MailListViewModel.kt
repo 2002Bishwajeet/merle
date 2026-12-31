@@ -209,11 +209,11 @@ class MailListViewModel(private val mail: MailRepository, private val account: M
         return if (leaves > Instant.now()) sending(draft, leaves) else null
     }
 
-    /** What was said ends where a message is written, and what can be undone says so again after it. */
+    /** What was said ends where a message is written, unless it has to be answered, and what can be undone says so again after it. */
     fun isWriting(isWriting: Boolean) {
         if (isWriting == this.isWriting) return
         this.isWriting = isWriting
-        _uiState.update { it.copy(notice = if (isWriting) null else it.notice ?: undoable()) }
+        _uiState.update { it.copy(notice = if (isWriting) it.notice?.takeIf(Notice::interrupts) else it.notice ?: undoable()) }
     }
 
     private fun attempt(work: suspend () -> Unit) = attempt({ say(Notice(it.words)) }, work)

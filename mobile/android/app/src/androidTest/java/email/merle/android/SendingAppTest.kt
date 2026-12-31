@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,6 +12,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -24,6 +27,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -66,6 +70,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -160,7 +165,7 @@ class SendingAppTest {
         val notice = hasText("It won't be sent until you send or schedule it again.")
         app.onNode(notice).assertDoesNotExist()
         tap("Send later")
-        app.waitFor(hasText("Merle has to be open on this phone to send it."))
+        app.waitFor(hasText("Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."))
         choose("Next week")
 
         openMailbox("Scheduled", from = "Inbox")
@@ -198,7 +203,7 @@ class SendingAppTest {
             choose("Undo")
             app.waitFor(field("Message"))
             app.onNode(field("Message")).assertTextEquals("I will be there.")
-            assertTrue(server.sent.isEmpty())
+            assertEquals("nothing waits to go out any more", 0uL, runBlocking { mail.read { it.sendUndoableNow() } })
             tap("Send later")
             choose("Tomorrow")
 
@@ -229,14 +234,18 @@ class SendingAppTest {
     }
 
     @Test
-    fun aMessageOnItsWayIsNotSentAgain() {
-        val state = runBlocking { place.open(samples = 20u).writing().uiState.value }
+    fun aMessageOnItsWayIsNotSentAgainOrChanged() {
+        val state = runBlocking { place.open(samples = 20u).writing().uiState.value }.copy(people = mapOf(Recipients.To to listOf(Person("Nora", "nora@example.org", "N", 0u))))
         var isSending by mutableStateOf(false)
         app.setContent { MerleTheme { ComposeContent(state.copy(isSending = isSending), Recipients.entries.associateWith { TextFieldState() }, TextFieldState(), Letter(RichText("", emptyList()))) {} } }
-        app.onNodeWithText("Send").assertIsEnabled()
+        val fields = listOf("To", "Subject", "Message").map(::field)
+        fun isEditable(isEditable: Boolean) = SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, isEditable)
+        val buttons = listOf(hasText("Send"), hasText("Not encrypted")) + listOf("Send later", "Remove Nora", "Attach", "Formatting").map(::hasContentDescription)
+        fields.forEach { app.onNode(it).assert(isEditable(true)) }
+        buttons.forEach { app.onNode(it).assertIsEnabled() }
         app.runOnIdle { isSending = true }
-        app.onNodeWithText("Send").assertIsNotEnabled()
-        app.onNodeWithContentDescription("Send later").assertIsNotEnabled()
+        fields.forEach { app.onNode(it).assert(isEditable(false)) }
+        buttons.forEach { app.onNode(it).assertIsNotEnabled() }
     }
 
     /** What else there is to say about another message, over the one being written. */
@@ -313,6 +322,17 @@ class SendingAppTest {
         assertEquals(listOf<MailListAction>(MailListAction.OpenDraft(2uL)), app.runOnIdle { actions })
     }
 
+    /** The notice above says it too, with the way to sign in again. */
+    @Test
+    fun whatWaitsWithoutAPasswordSaysThatItDoes() {
+        val inbox = runBlocking { place.open(samples = 20u).read { it.folders() } }
+        val state = MailListUiState(folders = inbox, folder = inbox.first(), isRead = true, isScheduledOpen = true, scheduled = listOf(ScheduledGroup(Leaving.WhenOnline, listOf(message(2uL, "Porto")))))
+        val reason = "This phone no longer has the password of bea@example.org."
+        app.setContent { MerleTheme { MailListContent(state, Link.Refused(Words.Said(reason))) {} } }
+        app.onAllNodesWithText(reason).assertCountEquals(2)
+        app.onNodeWithText("Goes out once the server is reachable").assertDoesNotExist()
+    }
+
     @Test
     fun aTimeToComeIsHeadedByItsDay() {
         val zone = ZoneId.systemDefault()
@@ -327,9 +347,47 @@ class SendingAppTest {
         app.onNodeWithText("done").assertExists()
     }
 
+    @After
+    fun textIsAsItWas() = app.textSize(1f)
+
+    @Test
+    fun theLargestTextShowsWhenAMessageGoesInFull() {
+        val inbox = runBlocking { place.open(samples = 20u).read { it.folders() } }
+        val time = LocalDate.now().plusDays(1).atTime(8, 0).atZone(ZoneId.systemDefault()).toInstant()
+        val groups = listOf(ScheduledGroup(Leaving.WhenOnline, listOf(message(1uL, "Porto"))), ScheduledGroup(Leaving.At(time), listOf(message(2uL, "Lisbon"))))
+        val list = MailListUiState(folders = inbox, folder = inbox.first(), isRead = true, isScheduledOpen = true, scheduled = groups)
+        var shown by mutableIntStateOf(0)
+        var heading = ""
+        app.textSize(2f)
+        app.setContent {
+            LargestText {
+                heading = timeHeading(time)
+                when (shown) {
+                    0 -> Countdown(Notice(Words.Own(R.string.sending), draft = 7uL, leaves = time), time) {}
+                    1 -> MailListContent(list, Link.InStep) {}
+                    else -> SendLaterSheet({}) {}
+                }
+            }
+        }
+        app.assertIsNotCutOff("Undo")
+        // It speaks for the seconds, so its text can't be read: it ends before Undo, and Undo on the screen.
+        val sending = app.onNodeWithContentDescription("Sending").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val undo = app.onNodeWithText("Undo").fetchSemanticsNode().boundsInRoot
+        assertTrue("$sending $undo", sending.left >= 0 && (sending.right <= undo.left || sending.bottom <= undo.top))
+
+        app.runOnIdle { shown = 1 }
+        for (text in listOf("When online", "Goes out once the server is reachable", heading, "Porto", "Lisbon")) app.assertIsNotCutOff(text)
+        app.runOnIdle { shown = 2 }
+        app.waitFor(hasText("Tomorrow"))
+        val note = "Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."
+        assertEquals(2f, app.onNodeWithText(note).fetchSemanticsNode().layoutInfo.density.fontScale)
+        app.assertIsNotCutOff(note)
+        app.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+    }
+
     @Test
     fun theLargestTextShowsWhoHasAKeyInFull() {
-        val draft = DraftState(encrypted = false, canEncrypt = false, encryption = "Theodora has none that Merle knows.", notes = emptyList(), problem = null, question = null, files = emptyList(), blank = true, saved = null)
+        val draft = DraftState(encrypted = false, canEncrypt = false, encryption = "Theodora has none that Merle knows.", notes = emptyList(), problem = null, files = emptyList(), blank = true, saved = null)
         val key = SenderKey("Paola Conti", "paola@example.net", "00", listOf("0000"), KeyState.NOT_CHECKED, null)
         fun recipient(name: String, key: RecipientKey) = Recipient(Person(name, "$name@example.org", "N", 0u), name, key)
         val recipients = listOf(
@@ -339,6 +397,7 @@ class SendingAppTest {
         )
         var state by mutableStateOf(ComposeUiState(state = draft, recipients = recipients))
         val actions = mutableListOf<ComposeAction>()
+        app.textSize(2f)
         app.setContent { LargestText { EncryptionSheet(state, draft, {}, actions::add) } }
         for (text in listOf("Theodora has none that Merle knows.", "No key", "Look for Theodora's key", "Merle asks example.org, then keys.openpgp.org. Both see the address.", "Key not in use", "The key expired on 3 December")) {
             app.assertIsNotCutOff(text)

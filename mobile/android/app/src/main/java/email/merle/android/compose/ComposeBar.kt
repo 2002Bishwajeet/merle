@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,7 +45,7 @@ fun ComposeBar(state: ComposeUiState, letter: Letter, toLetter: () -> Unit, onAc
     Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
         AnimatedContent(isFormatting, Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 8.dp, vertical = 4.dp)) {
             if (it) {
-                FormattingBar(letter, { problem -> onAction(ComposeAction.Tell(problem)) }) { isFormatting = false }
+                FormattingBar(letter, !state.isSending, { problem -> onAction(ComposeAction.Tell(problem)) }) { isFormatting = false }
             } else {
                 ToolsBar(state, letter, {
                     isFormatting = true
@@ -59,8 +60,8 @@ fun ComposeBar(state: ComposeUiState, letter: Letter, toLetter: () -> Unit, onAc
 @Composable
 private fun ToolsBar(state: ComposeUiState, letter: Letter, format: () -> Unit, onAction: (ComposeAction) -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
     var asksToDiscard by rememberSaveable { mutableStateOf(false) }
-    AttachButton { onAction(ComposeAction.Attach(it)) }
-    if (state.draft?.plain == false) BarButton(R.drawable.ic_type, R.string.formatting, format)
+    AttachButton(!state.isSending) { onAction(ComposeAction.Attach(it)) }
+    if (state.draft?.plain == false) BarButton(R.drawable.ic_type, R.string.formatting, !state.isSending, format)
     Box(Modifier.weight(1f)) { Encryption(state, onAction) }
     BarButton(R.drawable.ic_trash, R.string.delete_draft) {
         // What was typed last isn't in the state yet.
@@ -83,12 +84,12 @@ private fun ToolsBar(state: ComposeUiState, letter: Letter, format: () -> Unit, 
 }
 
 @Composable
-private fun AttachButton(attach: (List<PickedFile>) -> Unit) = Box {
+private fun AttachButton(isEnabled: Boolean, attach: (List<PickedFile>) -> Unit) = Box {
     val resolver = LocalContext.current.contentResolver
     val photos = rememberLauncherForActivityResult(PickMultipleVisualMedia()) { picked -> attach(picked.map { PickedFile(resolver, it) }) }
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments()) { picked -> attach(picked.map { PickedFile(resolver, it) }) }
     var isOpen by remember { mutableStateOf(false) }
-    BarButton(R.drawable.ic_paperclip, R.string.attach) { isOpen = true }
+    BarButton(R.drawable.ic_paperclip, R.string.attach, isEnabled) { isOpen = true }
     DropdownMenu(isOpen, { isOpen = false }, shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         DropdownMenuItem({ Text(stringResource(R.string.photos)) }, {
             isOpen = false
@@ -107,11 +108,11 @@ private fun Encryption(state: ComposeUiState, onAction: (ComposeAction) -> Unit)
     val draft = state.state ?: return
     val color = if (draft.encrypted) MaterialTheme.extendedColors.ok else MaterialTheme.colorScheme.onSurfaceVariant
     var isOpen by rememberSaveable { mutableStateOf(false) }
-    TextButton({ isOpen = true }, ButtonDefaults.shapes(), colors = ButtonDefaults.textButtonColors(contentColor = color)) {
+    TextButton({ isOpen = true }, ButtonDefaults.shapes(), enabled = !state.isSending, colors = ButtonDefaults.textButtonColors(contentColor = color)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Mark(R.drawable.ic_lock, color, size = 18.dp)
+            Mark(R.drawable.ic_lock, LocalContentColor.current, size = 18.dp)
             Text(draft.encryptedOrNot, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium)
-            Mark(R.drawable.ic_chevron_down, color, size = 14.dp)
+            Mark(R.drawable.ic_chevron_down, LocalContentColor.current, size = 14.dp)
         }
     }
     if (isOpen) EncryptionSheet(state, draft, { isOpen = false }, onAction)

@@ -133,7 +133,7 @@ struct SendingTests {
         let composer = try await written("", in: list)
         let time = try await tomorrow()
         await composer.send(at: time)
-        #expect(composer.asks && composer.ending == nil && composer.time == time)
+        #expect(composer.question != nil && composer.ending == nil && composer.time == time)
         await composer.send(at: composer.time, asItIs: true)
         #expect(composer.ending == .scheduled(time))
     }
@@ -144,7 +144,7 @@ struct SendingTests {
         let composer = try await written("", in: list)
         let soon = Date.now.addingTimeInterval(1)
         await composer.send(at: soon)
-        #expect(composer.asks)
+        #expect(composer.question != nil)
         try await until { soon < .now }
         await composer.send(at: composer.time, asItIs: true)
         #expect(composer.ending == nil && composer.problem == "Pick a time that hasn't passed yet.")
@@ -188,15 +188,17 @@ struct SendingTests {
         session.isOnScreen(true)
         let ids = [try await scheduled("Lisbon", in: list), try await scheduled("Porto", in: list)]
         for id in ids { await session.sendNow(id) }
+        try await until { session.link.stopped != nil }
         session.hear(.inStep)
         session.isOnScreen(false)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(session.isFinishing)
         session.isOnScreen(true)
         try await session.reschedule(ids[0], at: tomorrow())
         await session.deleteScheduled(ids[1])
         session.hear(.inStep)
         session.isOnScreen(false)
-        #expect(!session.isFinishing)
+        try await until { !session.isFinishing }
     }
 
     @Test func whatIsSentWithoutAServerIsQueued() async throws {
@@ -225,7 +227,7 @@ struct SendingTests {
         await writing.discard()
         session.isOnScreen(true)
         session.isOnScreen(false)
-        #expect(!session.isFinishing)
+        try await until { !session.isFinishing }
     }
 
     /// Send was tapped, and the phone locked before all of it was copied.
@@ -270,6 +272,75 @@ struct SendingTests {
         await sending.value
         try await until { !session.isFinishing }
         try await untilLeaving([id: .whenOnline], in: list)
+    }
+
+    /// Through mobile/fake-mail-server.py, which takes three seconds over it. An earlier run of the app handed it over,
+    /// which this one knows only from the store.
+    @Test func aMessageGoesOutAtItsTimeAndIsNotCutOffWhenTheAppIsLeft() async throws {
+        let mail = try await signedIn(as: "sending").mail
+        let composer = try await mail.newMessage()
+        composer.typed[.to] = "slowly@example.org"
+        composer.subject = "Lisbon"
+        let soon = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 + 4).rounded())
+        await composer.send(at: soon)
+        #expect(composer.ending == .scheduled(soon))
+
+        let session = Session { mail }
+        await session.load()
+        let list = try #require(session.shownList)
+        session.isOnScreen(true)
+        for _ in 0..<500 where try await leaving(list)[composer.draft.id] != .onItsWay { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await leaving(list) == [composer.draft.id: .onItsWay])
+        #expect(Date.now >= soon.addingTimeInterval(-1), "it went before its time")
+        session.isOnScreen(false)
+        try await Task.sleep(for: .milliseconds(300))
+        // Not even when the sync itself can't get through just then.
+        session.hear(.waiting(reason: "no network"))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(session.isFinishing, "it is still being sent")
+        try await until { !session.isFinishing }
+        #expect(try await leaving(list).isEmpty)
+
+        // The next sync would bring back what was cut off.
+        session.isOnScreen(true)
+        try await until { session.link == .inStep }
+        #expect(session.unsent.isEmpty)
+        #expect(try await list.mail.draftsHere(list.account.id).isEmpty)
+        session.isOnScreen(false)
+    }
+
+    /// Whoever is typed last is only looked at once Send was tapped.
+    @Test(arguments: [
+        ("nora@example.org", "Everyone needs a key before Merle can encrypt. nora@example.org has none that Merle knows."),
+        ("carol@example.net", "Bcc recipients can't read encrypted mail."),
+    ])
+    func aMessageThatWasToBeEncryptedIsNotSentInTheClearUnasked(address: String, why: String) async throws {
+        let list = try await samples()
+        for time in [nil, try await tomorrow()] {
+            let composer = try await list.mail.newMessage()
+            composer.typed[.to] = "ines@example.org"
+            composer.subject = "Lisbon"
+            await composer.keep()
+            #expect(composer.state.encrypted)
+            composer.typed[.bcc] = address
+            await composer.send(at: time)
+            #expect(composer.question == "It won't be encrypted. \(why)")
+            #expect(composer.ending == nil && !composer.state.encrypted)
+            // Said to be fine, and shown as it is, it goes.
+            await composer.send(at: composer.time, asItIs: true)
+            #expect(composer.ending != nil)
+        }
+    }
+
+    @Test func withoutAPasswordItIsSaidWhyNothingGoesOut() async throws {
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        try await until { session.link.stopped != nil }
+        let leaves = Date.now.addingTimeInterval(1)
+        session.handedOver(7, leaves: leaves)
+        #expect(list.toast?.draft == 7)
+        try await until { list.toast?.text == "This phone no longer has the password of bea@example.org." }
+        #expect(.now >= leaves)
     }
 
     /// Its row in Drafts, in place of Undo.

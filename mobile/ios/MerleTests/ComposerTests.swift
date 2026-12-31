@@ -145,8 +145,7 @@ struct ComposerTests {
         composer.typed[.to] = "nora@example.org"
         await composer.send()
         #expect(composer.problem == nil)
-        #expect(composer.asks)
-        #expect(composer.state.question?.contains("no subject") == true)
+        #expect(composer.question?.contains("no subject") == true)
         #expect(composer.ending == nil)
         await composer.send(asItIs: true)
         #expect(composer.isSent)
@@ -205,11 +204,52 @@ struct ComposerTests {
         let later = Task.immediate { await composer.send(at: .now.addingTimeInterval(86_400)) }
         await now.value
         await later.value
-        #expect(composer.asks)
+        #expect(composer.question != nil)
         #expect(composer.time == nil)
         #expect(!composer.isSending)
         await composer.send(at: composer.time, asItIs: true)
         #expect(composer.isSent)
+    }
+
+    /// What is typed after Send would be on the screen, but not in the message.
+    @Test func aMessageBeingSentCannotBeChanged() async throws {
+        let (session, list) = try await samplesInASession()
+        let composer = try await list.mail.newMessage()
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let root = try #require(scene.windows.first?.rootViewController)
+        let screen = UIHostingController(rootView: ComposeView(composer: composer, session: session))
+        root.present(screen, animated: false)
+        defer { screen.dismiss(animated: false) }
+        /// Whether To, Subject and Message can be typed in: the message's own view doesn't know, the one around it does.
+        func canType(in view: UIView, isOpen: Bool = true) -> [Bool] {
+            let isOpen = isOpen && view.isUserInteractionEnabled
+            return switch view {
+            case let field as UITextField: [isOpen && field.isEnabled]
+            case let text as UITextView: [isOpen && text.isEditable]
+            default: view.subviews.flatMap { canType(in: $0, isOpen: isOpen) }
+            }
+        }
+        func textView(in view: UIView) -> UITextView? { view as? UITextView ?? view.subviews.lazy.compactMap(textView).first }
+        func becomes(_ expected: [Bool]) async throws {
+            for _ in 0..<250 where canType(in: screen.view) != expected { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(canType(in: screen.view) == expected)
+        }
+        try await becomes([true, true, true])
+        let message = try #require(textView(in: screen.view))
+        #expect(message.becomeFirstResponder())
+
+        // A file that comes only once it is written.
+        let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).pdf")
+        try #require(mkfifo(file.path(percentEncoded: false), 0o600) == 0)
+        defer { try? FileManager.default.removeItem(at: file) }
+        composer.attach(file)
+        let sending = Task.immediate { await composer.send() }
+        try await becomes([false, false, false])
+        try await until { !message.isFirstResponder }
+        try await blocking { try FileHandle(forWritingTo: file).close() }
+        await sending.value
+        #expect(composer.problem != nil, "nobody was written to")
+        try await becomes([true, true, true])
     }
 
     @Test func aFileThatCannotBeAttachedStopsTheSending() async throws {

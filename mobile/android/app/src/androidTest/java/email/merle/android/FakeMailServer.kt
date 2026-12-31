@@ -157,6 +157,9 @@ class FakeMailServer(private val password: String) : AutoCloseable {
         return server
     }
 
+    /** From now on nobody can connect to send. */
+    fun takesNoMail() = smtp.close()
+
     override fun close() {
         imap.close()
         smtp.close()
