@@ -48,3 +48,8 @@ time	run	lane	peak	command
 2026-12-30T02:57:45+05:30	2026-12-30T08:00:00+05:30	695	2971M	bash -c scripts/harness/rerun-test.sh 'texts::tests::each_catalogue_holds_only_english_keys_and_keeps_their_placeholders'	20261229T220535-734850	162037705
 2026-12-30T04:26:14+05:30	2026-12-30T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_senders_picture_is_decoded_within_4_mb'	20261229T220535-734850	162037705
 2026-12-30T17:40:14+05:30	2026-12-30T22:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'photo::tests::a_senders_picture_is_decoded_within_4_mb'	20261230T153205-1717425	162037705
+2026-12-30T23:53:29+05:30	2026-12-31T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'compose_panel::tests::large_and_back_keep_the_text_the_caret_the_scroll_position_and_undo'	20261230T232442-456430	162037705
+2026-12-31T03:25:04+05:30	2026-12-31T08:00:00+05:30	base	3072M	bash -c scripts/harness/rerun-test.sh 'compose_panel::tests::what_is_opened_while_the_neighbour_is_read_stays_in_front'	20261230T232442-456430	162037705
+2026-12-31T03:27:20+05:30	2026-12-31T08:00:00+05:30	947	3072M	bash -c scripts/harness/rerun-test.sh 'compose_panel::tests::what_is_opened_while_the_neighbour_is_read_stays_in_front'	20261230T232442-456430	162037705
+2026-12-31T06:40:19+05:30	2026-12-31T08:00:00+05:30	base	2194M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261230T232442-456430	162037705
+2026-12-31T06:41:15+05:30	2026-12-31T08:00:00+05:30	685	2150M	bash -c scripts/harness/rerun-test.sh 'theme::literals::app_code_outside_the_theme_has_no_colour_or_pixel_literals'	20261230T232442-456430	162037705
