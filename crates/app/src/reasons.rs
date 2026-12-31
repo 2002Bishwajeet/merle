@@ -8,11 +8,13 @@ use mail_mime::Uneditable;
 use mail_pgp::Unusable;
 use mail_service::account::NotKept;
 use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
+use mail_service::keyring::ImportedKey;
 use mail_service::meeting::NotAnswered;
 use mail_service::openpgp::{Found, Lookup, LookupFailed};
+use mail_service::smime::ImportedCertificates;
 use mail_service::trust::{Doubt, Undecryptable};
 use mail_service::unsubscribe::NotUnsubscribed;
-use mail_service::{NotSent, Stopped, Unprotected, homebase};
+use mail_service::{NotSent, Stopped, Unprotected, homebase, keyring, smime};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
 use crate::format;
@@ -416,6 +418,61 @@ impl Said for mail_smime::Error {
     }
 }
 
+impl Said for smime::NotImported {
+    fn said(&self) -> String {
+        match self {
+            Self::WrongPassword => text!("smime.wrong_password"),
+            Self::Unusable(why) => text!("smime.not_imported", why = why.said()),
+            Self::Certificate(error) => return error.said(),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
+    }
+}
+
+impl Said for ImportedCertificates {
+    fn said(&self) -> String {
+        plural!(
+            "smime.imported",
+            self.count,
+            addresses = self.addresses.join(", ")
+        )
+        .into()
+    }
+}
+
+impl Said for keyring::Error {
+    fn said(&self) -> String {
+        match self {
+            Self::ChangedSince => text!("contacts.changed_since"),
+            Self::NoneKept(email) => text!("keys.none_kept", email = email),
+            Self::NotAPublicKey => text!("keys.not_a_public_key"),
+            Self::NamesNobody => text!("keys.names_nobody"),
+            Self::NothingImported(others) => {
+                text!("keys.nothing_imported", addresses = others.join(", "))
+            }
+            Self::Key(error) => return error.said(),
+            Self::Store(error) => return error.said(),
+        }
+        .into()
+    }
+}
+
+impl Said for ImportedKey {
+    fn said(&self) -> String {
+        let imported = self.addresses.join(", ");
+        match self.others.is_empty() {
+            true => text!("keys.imported", addresses = imported),
+            false => text!(
+                "keys.imported_some",
+                addresses = imported,
+                others = self.others.join(", ")
+            ),
+        }
+        .into()
+    }
+}
+
 impl Said for Unprotected {
     fn said(&self) -> String {
         match self {
@@ -697,6 +754,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_an_import_of_keys_brought_is_told_in_the_language_in_use() {
+        let addresses = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| format!("{name}@example.org")).collect()
+        };
+        let key = |others: &[&str]| ImportedKey {
+            addresses: addresses(&["ann", "bob"]),
+            others: addresses(others),
+        };
+        let certificates = |count| ImportedCertificates {
+            count,
+            addresses: addresses(&["ann"]),
+        };
+        let told = || {
+            [
+                said(key(&[])),
+                said(key(&["boss", "eve"])),
+                said(certificates(1)),
+                said(certificates(2)),
+            ]
+        };
+        assert_eq!(
+            told(),
+            [
+                "Imported the key for ann@example.org, bob@example.org.",
+                "Imported the key for ann@example.org, bob@example.org. Kept the other keys of \
+                 boss@example.org, eve@example.org.",
+                "Imported the certificate for ann@example.org.",
+                "Imported the certificates for ann@example.org.",
+            ]
+        );
+        in_the_test_language();
+        for told in told() {
+            assert!(told.starts_with('['), "{told}");
+        }
+    }
+
+    #[test]
     fn mail_that_did_not_leave_is_told_in_the_language_in_use() {
         let refused = NotSent::Server(Error::Rejected("550 no such user".into()));
         let told = || {
@@ -824,7 +918,11 @@ pub(crate) mod tests {
         };
         let other_key = mail_pgp::Error::OtherKey("B0B2".into(), "B0B1".into());
         let key_too_large = mail_pgp::Error::KeyTooLarge("B0B1".into());
-        let errors: [(String, &dyn Said); 26] = [
+        let none_kept = keyring::Error::NoneKept("bob@example.org".into());
+        let nothing_imported =
+            keyring::Error::NothingImported(vec!["ann@example.org".into(), "bob@example.org".into()]);
+        let unusable = smime::NotImported::Unusable(mail_smime::Error::NoPrivateKey);
+        let errors: [(String, &dyn Said); 33] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -862,6 +960,25 @@ pub(crate) mod tests {
                 mail_smime::Error::NoPrivateKey.to_string(),
                 &mail_smime::Error::NoPrivateKey,
             ),
+            (
+                smime::NotImported::WrongPassword.to_string(),
+                &smime::NotImported::WrongPassword,
+            ),
+            (unusable.to_string(), &unusable),
+            (
+                keyring::Error::ChangedSince.to_string(),
+                &keyring::Error::ChangedSince,
+            ),
+            (none_kept.to_string(), &none_kept),
+            (
+                keyring::Error::NotAPublicKey.to_string(),
+                &keyring::Error::NotAPublicKey,
+            ),
+            (
+                keyring::Error::NamesNobody.to_string(),
+                &keyring::Error::NamesNobody,
+            ),
+            (nothing_imported.to_string(), &nothing_imported),
             (
                 Unprotected::NoEncryptionSubkey.to_string(),
                 &Unprotected::NoEncryptionSubkey,

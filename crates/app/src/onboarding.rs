@@ -24,6 +24,7 @@ use gpui_kit::{
     Toggled, Window, div, ease_out_quint, img, point, prelude::FluentBuilder as _, px, relative,
 };
 use mail_pgp::{PublicKey, own_encryption_key};
+use mail_service::keyring::holds_secret_key;
 
 use crate::assets::Print;
 use crate::components::{
@@ -31,7 +32,7 @@ use crate::components::{
 };
 use crate::mail::homebase::HomebaseAccount;
 use crate::mail::{Mail, SyncProgress};
-use crate::openpgp::{holds_secret_key, usable};
+use crate::openpgp::usable;
 use crate::photo_dialog;
 use crate::settings::{fingerprint, segment};
 use crate::setup::homebase::summary;
