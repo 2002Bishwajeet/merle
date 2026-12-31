@@ -98,6 +98,8 @@ pub struct Trust {
     /// `None` when From names nobody.
     pub sender: Option<Sender>,
     pub encrypted: bool,
+    /// No copy of the encrypted message opens for a quantum computer, as far as is known.
+    pub quantum_safe: bool,
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
     pub undecryptable: Option<Undecryptable>,
