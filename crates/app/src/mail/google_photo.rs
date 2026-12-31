@@ -6,8 +6,9 @@ use std::time::SystemTime;
 use engine::oauth::Grant;
 use engine::{AccountId, Credential, Error, Provider};
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
+use mail_service::account::NotKept;
 
-use super::{Mail, NotKept, login_hint};
+use super::{Mail, login_hint};
 use crate::google::{Google, Missing, PERSONAL_INFO, Person};
 use crate::photo::{Photo, Picture, encode};
 use crate::reasons::said;

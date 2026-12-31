@@ -89,6 +89,7 @@ use gpui_kit::{
 };
 use mail_mime::Draft;
 use mail_pgp::testing::{Subkey, TestKey, day};
+use mail_service::smime;
 use mail_smime::testing::Ca;
 use mail_store::Store;
 use tempfile::TempDir;
@@ -101,7 +102,7 @@ use crate::openpgp::{Keys, outgoing};
 use crate::photo::sender_png;
 use crate::profile::{HOME_VARIABLE, Profile};
 use crate::texts::{LANGUAGES, english_among};
-use crate::{Body, Inbox, Mail, demo, smime, theme};
+use crate::{Body, Inbox, Mail, demo, theme};
 
 /// Set to `stdin` to run the driver instead of the app, or to [`WINDOW_MODE`].
 const MODE_VARIABLE: &str = "GPUI_KIT_DRIVER";

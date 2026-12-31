@@ -16,6 +16,7 @@ use gpui_kit::{
     Window, actions, div, img, prelude::FluentBuilder as _,
 };
 use mail_pgp::own_encryption_key;
+use mail_service::account::NotKept;
 
 use crate::assets::Etching;
 use crate::components::{
@@ -23,7 +24,7 @@ use crate::components::{
     small_button,
 };
 use crate::mail::homebase::HomebaseAccount;
-use crate::mail::{Mail, NotKept, SyncProgress};
+use crate::mail::{Mail, SyncProgress};
 use crate::photo_dialog;
 use crate::quiet::{Print, printed};
 use crate::reasons::said;
