@@ -22,6 +22,7 @@ const SIZES: [u64; 4] = [10 * MIB, DEFAULT_MAX_BODY, 200 * MIB, u64::MAX];
 impl SettingsScreen {
     pub(super) fn inbox(&self, cx: &Context<Self>) -> Vec<Group> {
         let mut groups = vec![self.tabs(cx), self.photos(cx), self.pictures(cx)];
+        groups.push(self.known_senders(cx));
         groups.extend(self.junk(cx));
         groups.push(Group::default().child(self.downloads(cx)));
         groups

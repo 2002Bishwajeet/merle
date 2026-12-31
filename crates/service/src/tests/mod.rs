@@ -28,6 +28,7 @@ mod keyring;
 mod meeting;
 mod notice;
 mod outbox;
+mod senders;
 mod worker;
 
 /// The store a worker opens and the certificates it trusts.

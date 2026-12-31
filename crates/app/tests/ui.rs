@@ -397,6 +397,14 @@ async fn recipients_are_suggested_while_typing(cx: &mut TestAppContext) {
     type_text(cx, window, "ada");
     settle(cx, window);
     assert!(is_shown(cx, window, "compose-to-suggestions"));
+
+    let suggested =
+        |cx: &mut TestAppContext| cx.update(|cx| opened.inbox.read(cx).mail().read(cx).suggest("ada"));
+    let before = suggested(cx);
+    press(cx, window, "shift-delete");
+    settle(cx, window);
+    assert_eq!(suggested(cx), before[1..], "the first is forgotten");
+    assert_eq!(is_shown(cx, window, "compose-to-suggestions"), before.len() > 1);
 }
 
 #[gpui_kit::test]

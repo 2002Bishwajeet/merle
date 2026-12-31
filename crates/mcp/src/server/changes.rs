@@ -65,7 +65,7 @@ struct MoveArgs {
     /// Message ids, as search returns them: at most 50.
     ids: Vec<u64>,
     /// The mailbox to move them to, by name as list_mailboxes shows it, in each message's own
-    /// account; "archive" is each account's Archive mailbox. Never Junk or Trash.
+    /// account; "archive" is each account's Archive mailbox. Never Junk, Sent or Trash.
     to: String,
 }
 
@@ -186,7 +186,7 @@ fn check_keyword(keyword: &str) -> Result<(), String> {
 }
 
 /// The mailbox `target` names in `account`, and its name, while agents may move mail there with
-/// `tool`: a move only to a mailbox agents see, never into Junk or Trash; a trash only into Trash.
+/// `tool`: a move only to a mailbox agents see, never into Junk, Sent or Trash; a trash only into Trash.
 fn target<'a>(
     agents: &Agents,
     places: &'a Places,
@@ -230,6 +230,12 @@ fn target<'a>(
     }
     if holds_junk(name, purpose) {
         return Err(refused("junk", "Agents may not move mail into Junk."));
+    }
+    if purpose == Some(MailboxRole::Sent) {
+        return Err(refused(
+            "sent",
+            "Agents may not move mail into Sent: what is there counts as written by the user.",
+        ));
     }
     if purpose == Some(MailboxRole::Trash) {
         return Err(refused(
@@ -569,7 +575,7 @@ impl<C: Connect> MailServer<C> {
 
     #[tool(
         name = "move",
-        description = "Moves messages, at most 50 by id, to another mailbox of their own account that agents may see: give its name as list_mailboxes shows it, or \"archive\" for the account's Archive mailbox. Never into Junk or Trash. Only where the user switched move on for the account. Returns the change, which undo_action takes back.",
+        description = "Moves messages, at most 50 by id, to another mailbox of their own account that agents may see: give its name as list_mailboxes shows it, or \"archive\" for the account's Archive mailbox. Never into Junk, Sent or Trash. Only where the user switched move on for the account. Returns the change, which undo_action takes back.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
