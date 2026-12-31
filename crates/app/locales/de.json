@@ -466,7 +466,7 @@
   "compose.key.lapsed_sign": "Diese Nachricht kann weder verschlüsselt noch signiert werden. Erstelle oder importiere in den Einstellungen einen Schlüssel, oder schalte „Signieren“ aus.",
   "compose.key.missing": "Kein Schlüssel für %{addresses}.",
   "compose.key.missing_certificate": "Kein Zertifikat für %{addresses}.",
-  "compose.key.new_offered": "E-Mails von %{addresses} haben einen neuen Schlüssel angeboten. Es ändert sich nichts, bis du ihn in den Einstellungen prüfst.",
+  "compose.key.new_offered": "E-Mails von %{addresses} haben einen neuen Schlüssel angeboten. Prüfe ihn in den Einstellungen.",
   "compose.key.no_encryption": "Der Schlüssel für %{address} kann nicht verschlüsseln.",
   "compose.key.none_for": "Du hast keinen Schlüssel für %{address}. Erstelle oder importiere einen in den Einstellungen, oder schalte „Verschlüsseln“ aus.",
   "compose.key.none_signs": "Keiner deiner Schlüssel kann für %{address} signieren. Erstelle oder importiere einen in den Einstellungen, oder schalte „Signieren“ aus.",
