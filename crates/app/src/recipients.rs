@@ -215,17 +215,26 @@ impl RecipientInput {
     }
 
     fn forget_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(address) = self.suggestions.get(self.selected).cloned() else {
+        if self.selected >= self.suggestions.len() {
             return;
-        };
-        cx.stop_propagation();
-        if let Err(error) = self
-            .mail
-            .update(cx, |mail, _| mail.forget_contact(&address.email))
-        {
-            log::warn!("a forgotten contact is still suggested: {error}");
         }
-        self.refresh_suggestions(cx);
+        cx.stop_propagation();
+        let forgotten = self.suggestions.remove(self.selected);
+        self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
+        cx.notify();
+        let forgetting = self.mail.read(cx).forget_contact(forgotten.email, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = forgetting.await {
+                log::warn!("a forgotten contact is still suggested: {error}");
+            }
+            this.update(cx, |this, cx| {
+                if !this.suggestions.is_empty() {
+                    this.refresh_suggestions(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_chip(

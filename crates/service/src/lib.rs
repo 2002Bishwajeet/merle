@@ -22,6 +22,8 @@ pub mod meeting;
 pub mod notice;
 pub mod openpgp;
 mod outbox;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod senders;
 pub mod smime;
 #[cfg(test)]
 mod tests;

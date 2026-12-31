@@ -243,7 +243,7 @@ pub enum AgentTool {
     MarkUnread,
     Flag,
     Unflag,
-    /// Moves to another mailbox agents see, or to the Archive mailbox; never into Junk or Trash.
+    /// Moves to another mailbox agents see, or to the Archive mailbox; never into Junk, Sent or Trash.
     Move,
     AddKeyword,
     RemoveKeyword,

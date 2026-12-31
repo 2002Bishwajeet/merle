@@ -8,6 +8,7 @@ use engine::{Settings, is_valid_email};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{self, SelectableText};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
@@ -15,7 +16,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, ThemeStyled as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, FocusHandle, FontWeight,
+    Anchor, AnyElement, App, Axis, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
     canvas, div, point, prelude::FluentBuilder as _,
@@ -862,6 +863,89 @@ pub(super) fn labelled(label: impl Into<SharedString>, control: impl IntoElement
         .gap(cx.theme().spacing_tokens().sm)
         .child(div().text_role(TextRole::Label).child(label.into()))
         .child(control)
+}
+
+/// The button that shows and hides what is under it, shown while `open`.
+pub(super) fn fold_button(
+    id: impl Into<SharedString>,
+    label: SharedString,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    let icon = match open {
+        true => IconName::ChevronDown,
+        false => IconName::ChevronRight,
+    };
+    h_flex().child(
+        Button::new(id.into())
+            .ghost()
+            .ml(-space.sm)
+            .px(space.sm)
+            .icon(Icon::new(icon))
+            .label(label)
+            .text_color(theme.muted_foreground)
+            .aria_expanded(open)
+            .on_click(on_click),
+    )
+}
+
+/// A field, `{id}-address`, and `{id}-add`, which adds what is typed in it.
+pub(super) fn add_field(
+    id: &str,
+    field: &Entity<InputState>,
+    on_add: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    h_flex()
+        .w_full()
+        .gap(cx.theme().spacing_tokens().sm)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-address")))
+                .test_support()
+                .flex_1()
+                .child(Input::new(field).min_h(theme::form_control_height())),
+        )
+        .child(
+            Button::new(SharedString::from(format!("{id}-add")))
+                .outline()
+                .label(text!("agents.add"))
+                .on_click(on_add),
+        )
+}
+
+/// `text` with the button `id` that removes it, which a screen reader calls `remove`.
+pub(super) fn removable_chip(
+    id: String,
+    text: &str,
+    remove: SharedString,
+    on_remove: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let space = theme.spacing_tokens();
+    h_flex()
+        .max_w_full()
+        .h(theme::agents_chip_height())
+        .pl(space.md)
+        .pr(space.xs)
+        .gap(space.xs)
+        .rounded_full()
+        .bg(theme.secondary)
+        .text_role(TextRole::Chrome)
+        .child(div().min_w_0().truncate().child(text.to_owned()))
+        .child(
+            Button::new(SharedString::from(id))
+                .ghost()
+                .xsmall()
+                .icon(Icon::new(IconName::Close))
+                .tooltip(text!("dialog.remove"))
+                .accessibility_label(remove)
+                .on_click(on_remove),
+        )
 }
 
 /// The Cancel and confirm buttons that end an inline form.

@@ -14,7 +14,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
@@ -22,6 +22,7 @@ use mail_service::account::NotKept;
 use mail_service::contacts;
 
 use super::controls::{Group, Row, Standing, labelled, reveal, rows};
+use super::senders::Checks;
 use super::{Check, SettingsEvent, SettingsScreen};
 use crate::account_trouble::Trouble;
 use crate::address_book::{reason, server_name};
@@ -38,7 +39,7 @@ use crate::theme::{self, StyledText as _, TextRole};
 
 /// The account whose row is open.
 pub(super) struct OpenAccount {
-    account: AccountId,
+    pub(super) account: AccountId,
     name: Entity<InputState>,
     /// The name as it was last saved, which Esc brings back.
     saved: String,
@@ -46,7 +47,10 @@ pub(super) struct OpenAccount {
     touched: bool,
     /// The focus of `Change photo…`, which the dialog gives back.
     photo: FocusHandle,
+    pub(super) checks: Checks,
     in_view: Rc<Cell<bool>>,
+    /// Whether how the connection test went was scrolled into view, since a test while the row is open.
+    tested_in_view: Rc<Cell<bool>>,
     /// The field for the contacts server, once the usual one has no address book.
     contacts_server: Option<Entity<InputState>>,
     _events: [Subscription; 2],
@@ -200,7 +204,8 @@ impl SettingsScreen {
                         .child(self.on_gravatar(state, cx))
                         .children(self.contacts_sync(open, state, window, cx))
                         .child(self.servers(state, cx))
-                        .children(self.check_line(id, cx))
+                        .children(self.check_line(open, cx))
+                        .child(self.sender_checks(&open.checks, cx))
                         .child(reveal(
                             &self.scroll,
                             &open.in_view,
@@ -250,7 +255,9 @@ impl SettingsScreen {
             saved,
             touched: false,
             photo: cx.focus_handle(),
+            checks: Checks::of(account, &self.mail, window, cx),
             in_view: Rc::default(),
+            tested_in_view: Rc::new(Cell::new(true)),
             contacts_server: None,
             _events: [events, renames],
         });
@@ -688,9 +695,19 @@ impl SettingsScreen {
             )
     }
 
-    /// How the connection test went.
-    fn check_line(&self, account: AccountId, cx: &App) -> Option<impl IntoElement + use<>> {
+    /// Notes how the connection test of `account` stands.
+    pub(super) fn tested(&mut self, account: AccountId, check: Check, cx: &mut Context<Self>) {
+        self.checks.insert(account, check);
+        if let Some(open) = self.account.as_mut().filter(|open| open.account == account) {
+            open.tested_in_view.set(false);
+        }
+        cx.notify();
+    }
+
+    /// How the connection test of the account that is `open` went.
+    fn check_line(&self, open: &OpenAccount, cx: &App) -> Option<impl IntoElement + use<>> {
         let theme = cx.theme();
+        let account = open.account;
         let (line, colour): (SharedString, _) = match self.checks.get(&account)? {
             Check::Running => (text!("accounts.connecting"), theme.muted_foreground),
             Check::Passed => (text!("accounts.connected"), theme.muted_foreground),
@@ -700,9 +717,11 @@ impl SettingsScreen {
             div()
                 .id(SharedString::from(format!("account-check-{}", account.0)))
                 .test_support()
+                .relative()
                 .text_role(TextRole::Chrome)
                 .text_color(colour)
-                .child(div().child(line.clone()).test_text(line)),
+                .child(div().child(line.clone()).test_text(line))
+                .child(reveal(&self.scroll, &open.tested_in_view, Rems::default(), cx)),
         )
     }
 }

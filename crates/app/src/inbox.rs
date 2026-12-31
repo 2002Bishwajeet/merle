@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
+use engine::trust::AuthStatus;
 use engine::{
     AccountId, Action as MailAction, Address, Answer, Attendance, BookContact, Category, DEFAULT_LIST_WIDTH,
     Density, Error, Flags, Identities, LocalDraft, MailKey, MailboxId, MailboxRole, MessageId, Messages,
@@ -1634,6 +1635,8 @@ impl Inbox {
             let wanted = parsed.attachments.to_preview();
             let previewed = wanted.len();
             let inline = parsed.attachments.to_fetch();
+            let sender = parsed.trust.as_ref().and_then(|trust| trust.sender.as_ref());
+            let unchecked = sender.is_some_and(|sender| sender.found.status == AuthStatus::Unchecked);
             let shown = this.update(cx, |this, cx| {
                 if let Some(invitation) = &parsed.invitation {
                     this.mail
@@ -1642,6 +1645,9 @@ impl Inbox {
                 this.reader
                     .update(cx, |reader, cx| reader.set_body(key, message, parsed, cx));
                 this.refresh_card(cx);
+                if unchecked {
+                    this.mail.read(cx).check_sender(key.account, message);
+                }
             });
             if shown.is_ok() && !wanted.is_empty() {
                 let previews = cx
@@ -2151,6 +2157,12 @@ impl Inbox {
                 self.preview_agent_send(cx);
             }
             MailEvent::Body(_) => self.show_selected(cx),
+            MailEvent::Checked(message) => {
+                if let Ok(trust) = self.mail.read(cx).store().trust(*message) {
+                    self.reader
+                        .update(cx, |reader, cx| reader.set_sender_trust(*message, trust, cx));
+                }
+            }
             MailEvent::Contacts => self.reader.update(cx, |_, cx| cx.notify()),
             MailEvent::Problem(problem) => window.push_notification(problem.clone(), cx),
             MailEvent::RulesRan(run, stopped) => {
@@ -4374,6 +4386,7 @@ impl Inbox {
             && let Some(beside) = self.open_drafts.remove(id)
             && to_neighbour
         {
+            self.focus_beside(window, cx);
             self.reopen_draft(beside, large, window, cx);
             return;
         }
@@ -7378,6 +7391,7 @@ fn delete_folder_warning(count: usize, account: AccountId) -> SharedString {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use engine::trust::Authentication;
     use engine::{SyncEvent, SyncState, Wake};
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, FocusHandle, TestAppContext, WindowOptions};
@@ -10176,6 +10190,57 @@ pub(crate) mod tests {
             (Some(key), true),
             "a message, from a search without it"
         );
+    }
+
+    /// Has the check of who the message under `key` is from come to `status`.
+    fn check_comes_to(demo: &Demo, key: MailKey, status: AuthStatus, cx: &mut TestAppContext) {
+        demo.mail.update(cx, |mail, cx| {
+            let store = mail.store_mut();
+            let message = store.message_at(key.mailbox, key.uid).unwrap().unwrap().id;
+            let found = Authentication {
+                status,
+                ..Authentication::default()
+            };
+            store
+                .save_authentication(message, &found, SystemTime::now())
+                .unwrap();
+            cx.emit(MailEvent::Checked(message));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn who_the_open_message_is_from_shows_once_it_was_checked(cx: &mut TestAppContext) {
+        let demo = Demo::open(cx, 3).await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+        check_comes_to(&demo, key, AuthStatus::Unverified, cx);
+        let said = label_of(&demo, cx, "sender-line").unwrap_or_default();
+        assert!(said.starts_with("Domain not confirmed · "), "{said}");
+    }
+
+    #[gpui_kit::test]
+    async fn an_open_message_that_claims_to_be_the_users_own_says_once_it_is_found_forged(
+        cx: &mut TestAppContext,
+    ) {
+        let demo = Demo::open_on(cx, |store| {
+            let id = seed_pop3(store);
+            let listed = engine::Listed {
+                number: 1,
+                uidl: "first".into(),
+                size: 60,
+            };
+            let raw = b"From: demo1@example.org\r\nSubject: Pay me\r\n\r\nNow.\r\n";
+            store.save_download(id, &listed, raw).unwrap();
+        })
+        .await;
+        let key = oldest(&demo, cx);
+        demo.run(cx, &|inbox, window, cx| inbox.open_message(key, window, cx));
+        assert_eq!(label_of(&demo, cx, "sender-line"), None);
+        check_comes_to(&demo, key, AuthStatus::Forged, cx);
+        let said = label_of(&demo, cx, "sender-line").unwrap_or_default();
+        assert!(said.starts_with("Probably forged · demo1@example.org"), "{said}");
     }
 
     /// Saves the demo account over POP3, with an empty store, and answers with its id.

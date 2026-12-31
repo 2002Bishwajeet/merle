@@ -1085,6 +1085,25 @@ async fn second_junk_and_trash_folders_are_hidden_and_take_no_moves() {
 }
 
 #[tokio::test]
+async fn nothing_is_moved_into_sent_where_it_would_count_as_the_users_own() {
+    let setup = setup().await;
+    for name in ["Sent", "Sent Messages"] {
+        setup.imap.add_mailbox(name, Some(MailboxRole::Sent));
+    }
+    setup.sync().await;
+    let client = connect(setup.allowing(&[AgentTool::Move])).await;
+    let ids = setup.ids();
+    for name in ["Sent", "Sent Messages"] {
+        let moved = call(&client, "move", json!({"ids": [ids[0]], "to": name})).await;
+        assert_eq!(
+            (reason(&moved), setup.queued()),
+            ("sent".to_owned(), false),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn system_flags_are_refused_as_keywords() {
     let setup = setup().await;
     let client = connect(setup.allowing(&[AgentTool::AddKeyword, AgentTool::RemoveKeyword])).await;

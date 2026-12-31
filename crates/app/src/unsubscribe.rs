@@ -118,6 +118,8 @@ fn send(
         .message_at(key.mailbox, key.uid)
         .map_err(said)?
         .map_or_default(|message| message.envelope);
+    // The list named the address, so writing to it doesn't mean that the user knows it.
+    mail.keep_unknown(&to).map_err(said)?;
     let from = (key.account, &identities);
     let draft = email(mail.new_draft_id(), from, &envelope, to, subject, body);
     mail.send(draft, cx).map(drop)
@@ -125,6 +127,7 @@ fn send(
 
 #[cfg(test)]
 mod tests {
+    use engine::trust::KnownBy;
     use engine::{Address, Flags, Identity, MailboxRole, MessageSummary, Uid};
     use gpui_kit::TestAppContext;
 
@@ -179,12 +182,18 @@ mod tests {
             send(
                 mail,
                 key,
-                "leave@lists.example".into(),
+                "a41b@mailer.example".into(),
                 "unsubscribe".into(),
                 "please remove me".into(),
                 cx,
             )
         });
+        let known = mail.update(cx, |mail, _| {
+            let now = std::time::SystemTime::now();
+            mail.store_mut()
+                .know_sender("a41b@mailer.example", KnownBy::Sent, now)
+        });
+        assert!(!known.unwrap(), "asking to be left alone makes nobody known");
         let handed_over = cx.update(|cx| mail.read(cx).store().drafts_to_send(account).unwrap());
         let drafts: Vec<_> = handed_over
             .iter()
@@ -204,7 +213,7 @@ mod tests {
                 Ok(()),
                 vec![(
                     "ada.lists@example.org",
-                    vec!["leave@lists.example"],
+                    vec!["a41b@mailer.example"],
                     "unsubscribe",
                     "please remove me"
                 )]

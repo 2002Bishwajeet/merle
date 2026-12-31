@@ -11,7 +11,7 @@ use engine::{Address, KeyOrigin, LocalDraft};
 use gpui_kit::SharedString;
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::openpgp::usable_keys;
-pub use mail_service::openpgp::{KeyStatus, Keys, Readable, key_status, outgoing, own_keys, read};
+pub use mail_service::openpgp::{KeyStatus, Keys, Readable, key_status, outgoing, own_keys, read, sender};
 use mail_service::{keyring, put_in_place, staged};
 use mail_store::Store;
 
@@ -129,7 +129,8 @@ pub(crate) fn protections(store: &Store, draft: &LocalDraft) -> Vec<Protection> 
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use engine::Query;
+    use engine::trust::{KnownBy, Tier};
+    use engine::{Envelope, Flags, MailboxRole, MessageSummary, Query, Uid};
     use mail_mime::Draft;
     use mail_pgp::Unusable;
     use mail_service::keyring::import_public_key;
@@ -220,6 +221,45 @@ pub(crate) mod tests {
             key.save(&mut Keys(&mut store));
         }
         (dir, store)
+    }
+
+    #[test]
+    fn a_verified_key_vouches_for_a_known_sender_and_any_other_key_is_a_mismatch() {
+        let (by_ann, mut store, ann_key, _dirs) = ann_to_bob(false, true);
+        let (by_another, ..) = ann_to_bob(false, true);
+        let account = crate::demo::seed(&mut store, 0).unwrap();
+        let mailboxes = store.mailboxes(account).unwrap();
+        let inbox = mailboxes
+            .iter()
+            .find(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox));
+        let inbox = inbox.unwrap().0;
+        let from_ann = [100, 101].map(|uid| MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                from: vec![ann()],
+                ..Envelope::default()
+            },
+            modseq: None,
+        });
+        let ids = store.add_messages(inbox, &from_ann).unwrap();
+        let now = SystemTime::now();
+        assert!(store.know_sender("ann@example.org", KnownBy::Added, now).unwrap());
+        let tier = |store: &mut Store, id, raw: &[u8]| {
+            let read = read(raw.to_vec(), Some(&ann()), None, store);
+            let sender = sender(store, id, &ann(), read.signer.as_ref()).unwrap();
+            sender.tier
+        };
+        let offered = tier(&mut store, ids[0], &by_ann);
+        import_public_key(&mut store, &ann_key.to_armored().unwrap()).unwrap();
+        assert_eq!(
+            [
+                offered,
+                tier(&mut store, ids[0], &by_ann),
+                tier(&mut store, ids[1], &by_another)
+            ],
+            [Tier::NewUnauthenticated, Tier::VerifiedKey, Tier::KnownMismatch]
+        );
     }
 
     #[test]
