@@ -6,6 +6,8 @@ extension XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-store", UUID().uuidString, "-samples", String(samples), "-toast", "60", "-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+        // Else every element a query looks at is written to the test's log, for minutes on a busy Mac.
+        app.launchEnvironment = ["OS_ACTIVITY_MODE": "disable"]
         app.launch()
         return app
     }
