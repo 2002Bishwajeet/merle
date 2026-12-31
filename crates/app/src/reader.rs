@@ -47,7 +47,7 @@ use crate::components::{
 };
 use crate::mail::{Download, Transfer};
 use crate::meeting::{ANSWERS, Card, answer_label};
-use crate::sender_card::SenderCard;
+use crate::sender_card::{Book, SenderCard};
 use crate::sender_photos::{Listed, SenderPhoto};
 use crate::settings;
 use crate::texts::listed;
@@ -392,6 +392,11 @@ pub enum ReaderEvent {
     ReviewKey,
     /// The user asked Homebase for the key that opens the shown message, or asked anew while it waits.
     GetKey(AccountId),
+    /// The user asked to put the sender in the address book.
+    AddContact {
+        name: SharedString,
+        address: SharedString,
+    },
     /// The user asked for the setting that loads remote content in all mail.
     PicturesSetting,
     /// The user asked to leave the mailing list the shown message came from.
@@ -410,6 +415,9 @@ pub type Downloader = Rc<dyn Fn(Download, &mut App) -> Task<Result<(), String>>>
 
 /// Finds the photo of an address on a message. The window hands the reader one that asks the mail.
 type Photos = Rc<dyn Fn(Listed, &str, &mut App) -> Option<SenderPhoto>>;
+
+/// Whether an address is in the address book. The window hands the reader one that asks the mail.
+type AddressBook = Rc<dyn Fn(&str, &App) -> bool>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Viewport {
@@ -551,6 +559,7 @@ pub struct Reader {
     revealed_link: Option<usize>,
     downloader: Option<Downloader>,
     photos: Option<Photos>,
+    address_book: Option<AddressBook>,
     /// Whether the card about the sender is open.
     about_sender: bool,
     /// The attachments of the shown message being saved or opened, by index.
@@ -607,6 +616,7 @@ impl Reader {
             revealed_link: None,
             downloader: None,
             photos: None,
+            address_book: None,
             about_sender: false,
             downloading: HashMap::new(),
             showing_progress: false,
@@ -645,6 +655,10 @@ impl Reader {
 
     pub(crate) fn set_photos(&mut self, photos: Photos) {
         self.photos = Some(photos);
+    }
+
+    pub(crate) fn set_address_book(&mut self, address_book: AddressBook) {
+        self.address_book = Some(address_book);
     }
 
     /// Shows `message`, with its quoted history folded and its remote content blocked unless it
@@ -1976,9 +1990,27 @@ impl Reader {
         let reader = cx.weak_entity();
         let listed = (message.key.mailbox, message.message);
         let address = message.sender_email.clone().unwrap_or_default();
+        let kept = self
+            .address_book
+            .as_ref()
+            .filter(|_| self.about_sender && !message.junk && !address.is_empty())
+            .map(|address_book| address_book(&address, cx));
         SenderCard {
             name: message.sender.clone(),
             photo: self.photo_of(listed, &address, cx).filter(|_| !message.junk),
+            book: kept.map(|kept| match kept {
+                true => Book::Kept,
+                false => {
+                    let (name, address) = (message.sender.clone(), address.clone());
+                    let reader = reader.clone();
+                    Book::Offered(Rc::new(move |cx| {
+                        let (name, address) = (name.clone(), address.clone());
+                        reader
+                            .update(cx, |_, cx| cx.emit(ReaderEvent::AddContact { name, address }))
+                            .ok();
+                    }))
+                }
+            }),
             address,
         }
         .avatar(

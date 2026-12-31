@@ -1,6 +1,7 @@
 //! The local mail database: SQLCipher-encrypted SQLite with an FTS5 search index (ADR-0003).
 
 mod accounts;
+mod address_book;
 mod agent_changes;
 mod agent_log;
 mod categories;
@@ -46,6 +47,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 pub use accounts::GravatarAnswer;
+pub use address_book::{BookImport, BookRow, KeptContact, ServedCard, WaitingCard, random_name};
 pub use agent_changes::{
     AGENT_CHANGES_PER_DAY, AGENT_CHANGES_PER_MINUTE, AgentChange, ChangeRefused, GRANTS_COUNT_AS,
     LoggedChange, Undone,
@@ -235,7 +237,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0066_photo_offer_declined.sql"),
     include_str!("../migrations/0067_subject_order.sql"),
     include_str!("../migrations/0068_draft_formatting.sql"),
-    include_str!("../migrations/0069_trust.sql"),
+    include_str!("../migrations/0069_address_book.sql"),
+    include_str!("../migrations/0070_trust.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

@@ -10,6 +10,7 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+base64 = "0.22"
 # The digest an approval of an agent's send is bound to (ADR-0009, section 6).
 blake3 = "1"
 engine = { path = "../engine" }
@@ -24,12 +25,17 @@ mail-pop3 = { path = "../pop3" }
 mail-smime = { path = "../smime" }
 mail-smtp = { path = "../smtp" }
 mail-store = { path = "../store" }
+# The href of a card, percent-encoded one way.
+percent-encoding = "2"
+# The XML of a CardDAV server.
+quick-xml = "0.41"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # The file a download is written to before it replaces the chosen one.
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
 zeroize = "1"
 
 # Mail exchanger lookups for account autoconfig, and those for who mail is from. It reads an iPhone's DNS settings with calls Apple keeps to

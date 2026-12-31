@@ -6808,6 +6808,8 @@ dependencies = [
  "mail-smime",
  "mail-smtp",
  "mail-store",
+ "percent-encoding",
+ "quick-xml",
  "rsa 0.10.0",
  "rusqlite",
  "rustls",
@@ -6815,6 +6817,7 @@ dependencies = [
  "thiserror 2.0.24",
  "tokio",
  "ureq",
+ "url",
  "zeroize",
 ]
 
@@ -6893,6 +6896,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "unicode-normalization",
  "zeroize",
 ]
 
