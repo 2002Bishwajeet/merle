@@ -2494,6 +2494,37 @@ fn stored_identities(cx: &mut TestAppContext, inbox: &Entity<Inbox>) -> Vec<[Str
 }
 
 #[gpui_kit::test]
+async fn an_identity_form_comes_into_view_when_it_opens_and_when_it_is_refused(cx: &mut TestAppContext) {
+    let Opened { window, .. } = &open_inbox(cx).await;
+    resize(cx, *window, 1280., 700.);
+    press(cx, *window, "ctrl-,");
+    click_area(cx, *window, "Compose");
+    let in_view = |cx: &mut TestAppContext, parts: &[&'static str]| {
+        settle(cx, *window);
+        let view = bounds_of(cx, *window, "settings-view/Compose");
+        for part in parts {
+            let part_bounds = bounds_of(cx, *window, part);
+            assert!(
+                part_bounds.top() >= view.top() && part_bounds.bottom() <= view.bottom(),
+                "{part}: {part_bounds:?} in {view:?}"
+            );
+        }
+    };
+    to_the_end(cx, *window, "settings-view/Compose");
+    click(cx, *window, "add-identity-1");
+    in_view(cx, &["identity-email", "finish-identity"]);
+
+    type_text(cx, *window, "demo1@example.org");
+    let far = ScrollDelta::Pixels(point(px(0.), px(10_000.)));
+    cx.update_window(*window, |_, window, cx| {
+        window.scroll("settings-view/Compose", far, cx);
+    })
+    .unwrap();
+    press(cx, *window, "enter");
+    in_view(cx, &["identity-email", "identity-error", "finish-identity"]);
+}
+
+#[gpui_kit::test]
 async fn identities_are_added_once_edited_made_default_and_removed_in_settings(cx: &mut TestAppContext) {
     let Opened { window, inbox, .. } = &open_inbox(cx).await;
     press(cx, *window, "ctrl-,");

@@ -16,7 +16,6 @@ screenshot identities-01-one-dark.png
 click add-identity-1
 type demo1@example.org
 key enter
-scroll settings-view/Compose 400
 wait-idle
 expect identity-error
 screenshot identities-02-refused-dark.png

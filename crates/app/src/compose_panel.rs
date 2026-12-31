@@ -2057,7 +2057,9 @@ mod tests {
         assert_eq!((parts(cx), read(cx)), ([true; 13], false), "in the reader");
         let sheet = opened.bounds(cx, "sheet").expect("beside the list");
         let pane = opened.bounds(cx, "compose").expect("open");
-        assert!(sheet.contains(&pane.center()) && pane.size.width > sheet.size.width - px(4.));
+        assert!(
+            sheet.contains(&pane.center()) && pane.size.width > sheet.size.width - theme::hairline() * 4.
+        );
         assert!(!opened.is_open(cx), "there is no panel");
 
         opened.press(cx, &["escape"]);
