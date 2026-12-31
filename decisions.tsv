@@ -9,7 +9,7 @@ ts	phase	decision	why	evidence	result
 2026-12-31T15:58:47+05:30	verify	contract: the last check is an if, not a negated grep	set -e ignores a negated command	.harness/verify.sh	same criterion
 2026-12-31T17:38:05+05:30	fix	merged origin/main; Property keeps each_param from the vCard work and Clock from this branch	both sides changed the shared reader	430ebbfa	clippy and 54 mime tests pass
 2026-12-31T18:32:38+05:30	fix	a rule with the same part twice is refused	calcard-next joins the values of repeated parts, so the cost was too low	3889d41c	red: timed out at 20 s; green
-2026-12-31T18:32:38+05:30	fix	a rule that leaves out times costs one whole day of its periods more, whatever its interval	with BYHOUR or BYMINUTE the walk does not keep to the interval	3889d41c	red: not run after the test's start was moved; green
+2026-12-31T18:32:38+05:30	fix	a rule that leaves out times costs one whole day of its periods more, whatever its interval	with BYHOUR or BYMINUTE the walk does not keep to the interval	3889d41c	red then green
 2026-12-31T18:32:38+05:30	fix	UNTIL in UTC goes to the reader's zone only for a zone that is named but unknown	a time without a zone keeps UTC as its wall clock, or readers west of UTC lose the last meeting	3889d41c	red then green
 2026-12-31T18:32:38+05:30	fix	an end that can't be read counts as missing	the event vanished without a sign	3889d41c	red then green
 2026-12-31T18:32:38+05:30	fix	iphone job left as it is	a tap on a row did not open the reader (XCUIApplication+Merle.swift:62); no phone code changed here and the job passed on 74d0750a	CI run 52961878843	needs a rerun
