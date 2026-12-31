@@ -15,7 +15,9 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use engine::{Accent, Appearance, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings, TextSize};
+use engine::{
+    Accent, Appearance, ComposeCorner, Density, MAX_LIST_WIDTH, MIN_LIST_WIDTH, Settings, TextSize,
+};
 use gpui_kit::base::{Root, RootPlugin, SpacingTokens};
 use gpui_kit::component::input::CursorBlink;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeConfigColors, ThemeMode, ThemeRegistry};
@@ -968,15 +970,20 @@ pub fn compose_bar_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
-/// The most a new message's panel takes: beside the reader, or where one pane is shown.
-pub fn compose_panel_size(one_pane: bool) -> Size<Rems> {
-    let (width, height) = if one_pane { (560., 440.) } else { (600., 472.) };
+/// The most a new message's panel takes in its corner, or where one pane is shown.
+pub fn compose_panel_size(corner: ComposeCorner, one_pane: bool) -> Size<Rems> {
+    let (width, height) = match corner {
+        _ if one_pane => (560., 440.),
+        ComposeCorner::Left => (600., 472.),
+        ComposeCorner::Right => (540., 472.),
+    };
     size(rems(width / REM_SIZE), rems(height / REM_SIZE))
 }
 
-/// How far a new message's panel stands from the sides of the window, and from its bottom.
-pub fn compose_panel_inset(one_pane: bool) -> Size<Pixels> {
-    size(px(16.), px(if one_pane { 16. } else { 8. }))
+/// How far a new message's panel in its corner stands from the sides of the window, and from its bottom.
+pub fn compose_panel_inset(corner: ComposeCorner, one_pane: bool) -> Size<Pixels> {
+    let beside = corner == ComposeCorner::Left && !one_pane;
+    size(px(16.), px(if beside { 8. } else { 16. }))
 }
 
 /// The most a new message takes in Large.
