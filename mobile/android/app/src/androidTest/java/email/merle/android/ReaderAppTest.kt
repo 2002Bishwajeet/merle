@@ -78,14 +78,14 @@ class ReaderAppTest {
         val mail = place.open(samples = 50u)
         val list = runBlocking { mail.list() }
         val reader = runBlocking { mail.readerOf(subject, role) }
-        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft, { _, _ -> }) {} } }
+        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft, { _, _, _ -> }) {} } }
         app.waitFor(hasText(subject))
         return list
     }
 
     private fun MailListViewModel.said(): String {
         app.waitUntil(SLOW) { uiState.value.notice != null }
-        return uiState.value.notice!!.words.text(app.activity.resources).also { heard(uiState.value.notice!!) }
+        return uiState.value.notice!!.words.text(app.activity).also { heard(uiState.value.notice!!) }
     }
 
     /** What the app starts meanwhile, which stays unstarted. */

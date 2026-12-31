@@ -20,7 +20,7 @@ struct ScheduledLines: View {
         VStack(alignment: .leading, spacing: 0) {
             DayHeading(title: leaving.heading)
             if leaving == .whenOnline {
-                Text(session.link.stopped ?? String(localized: "Goes out once the server is reachable")).font(.footnote).foregroundStyle(Color.mute).padding(.horizontal, 24)
+                Text(session.stopped ?? String(localized: "Goes out once the server is reachable")).font(.footnote).foregroundStyle(Color.mute).padding(.horizontal, 24)
             }
         }
     }

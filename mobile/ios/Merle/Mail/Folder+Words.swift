@@ -14,7 +14,9 @@ extension Folder {
     }
 
     /// "14 unread, updated 08:49".
-    var status: String {
+    var status: String { Self.status(unread: unread, updated: updated) }
+
+    static func status(unread: UInt64, updated: Date?) -> String {
         let unread = unread == 0 ? String(localized: "All read") : String(localized: "\(unread) unread")
         guard let updated else { return unread }
         let time = Calendar.current.isDateInToday(updated) ? updated.formatted(date: .omitted, time: .shortened) : updated.shortDay

@@ -319,7 +319,7 @@ pub(crate) fn shown_as<'a>(mut copies: impl Iterator<Item = &'a StoredMessage>) 
 }
 
 /// Whether any copy of `stored` is in a Junk folder, or marked as junk where it is.
-fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
+pub(crate) fn is_junk(store: &Store, stored: &StoredMessage) -> Result<bool, MailError> {
     for mailbox in store.mailboxes_holding(stored.id)? {
         if holds_junk(store, mailbox)? {
             return Ok(true);

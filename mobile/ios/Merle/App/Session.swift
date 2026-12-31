@@ -1,7 +1,7 @@
 import Observation
-import UIKit
+import SwiftUI
 
-/// Whose mail is on this phone, and the sync that keeps it coming while the app is on screen. It outlives every
+/// Whose mail is on this phone, and the syncs that keep it coming while the app is on screen. It outlives every
 /// screen: the ones that need mail get it from here.
 @MainActor @Observable
 final class Session {
@@ -20,12 +20,14 @@ final class Session {
         case waiting(String)
         /// The server refused the password.
         case refused(String)
+        /// This phone no longer has the password.
+        case noPassword(String)
         case ended(String)
 
         /// Why no sync runs, so that nothing goes out either; nil while one does.
         var stopped: String? {
             switch self {
-            case .refused(let reason), .ended(let reason): reason
+            case .refused(let reason), .noPassword(let reason), .ended(let reason): reason
             case .connecting, .gettingMail, .inStep, .waiting: nil
             }
         }
@@ -38,12 +40,17 @@ final class Session {
     }
 
     private(set) var phase = Phase.opening
-    private(set) var link = Link.connecting { didSet { if link != oldValue { explain() } } }
+    /// How the sync of each account goes.
+    private var links: [UInt64: Link] = [:] { didSet { if links != oldValue { explain() } } }
+    /// Since when the servers refuse the password they had.
+    var refusals: [UInt64: Date] { didSet { kept.set(Dictionary(uniqueKeysWithValues: refusals.map { (String($0), $1) }), forKey: "refused") } }
     /// Messages that came back, until they are opened.
     private(set) var unsent: [Unsent] = []
     private(set) var list: MailList?
     /// The message being written.
     var composer: Composer?
+    /// Another account being added over the mail.
+    var adding: SignIn?
     private var isOnScreen = false
     /// Messages handed over that no server has taken or refused yet, and until when each can be undone.
     private var handed: [UInt64: Date] = [:] { didSet { explain() } }
@@ -51,7 +58,7 @@ final class Session {
     private var sending = 0
     /// The time the system gives the sync to send them after the app left the screen.
     private var finishing = UIBackgroundTaskIdentifier.invalid
-    private var syncing: Task<Void, Never>?
+    private var syncing: [UInt64: Task<Void, Never>] = [:]
     private var reading: Task<Void, Never>?
     private var undoing: Task<Void, Never>?
     private var explaining: Task<Void, Never>?
@@ -59,10 +66,18 @@ final class Session {
     private var isStale = false
     private let open: @Sendable () async throws -> Mail
     private let copies: FileCopies
+    private let kept: UserDefaults
+    @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
-    init(copies: FileCopies = FileCopies(), open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone) {
+    init(
+        copies: FileCopies = FileCopies(), kept: UserDefaults = .ofThisPhone,
+        open: @escaping @Sendable () async throws -> Mail = Mail.onThisPhone
+    ) {
         self.copies = copies
+        self.kept = kept
         self.open = open
+        let refused = kept.dictionary(forKey: "refused") as? [String: Date] ?? [:]
+        refusals = Dictionary(uniqueKeysWithValues: refused.compactMap { account, day in UInt64(account).map { ($0, day) } })
     }
 
     func load() async {
@@ -73,7 +88,8 @@ final class Session {
             if try await begin(mail) {
                 openInbox()
             } else {
-                phase = .signedOut(SignIn(mail: mail) { [weak self] in _ = try await self?.begin(mail) })
+                refusals = [:]
+                phase = .signedOut(SignIn(mail: mail) { [weak self] _ in _ = try await self?.begin(mail) })
             }
         } catch {
             phase = .failed(error.words)
@@ -82,8 +98,9 @@ final class Session {
 
     /// Reads whose mail this is and starts its sync; false without an account.
     private func begin(_ mail: Mail) async throws -> Bool {
-        guard let account = try await mail.accounts().first else { return false }
-        let list = MailList(mail: mail, account: account)
+        let accounts = try await mail.accounts()
+        guard !accounts.isEmpty else { return false }
+        let list = MailList(mail: mail, accounts: accounts)
         self.list = list
         await list.refresh()
         list.wakeSnoozed()
@@ -95,12 +112,6 @@ final class Session {
         if let list { phase = .signedIn(list) }
     }
 
-    func signInAgain(password: String) async throws {
-        guard let list else { return }
-        try await list.mail.signIn(again: list.account.id, password: password)
-        restart()
-    }
-
     // MARK: Sync
 
     func isOnScreen(_ isOnScreen: Bool) {
@@ -109,8 +120,8 @@ final class Session {
         if isOnScreen { list?.wakeSnoozed() }
         if isOnScreen, isFinishing {
             finish()
-            // The sync goes on, unless it ended meanwhile.
-            guard case .ended = link else { return }
+            // The syncs go on, but for those that ended meanwhile.
+            return restartEnded()
         }
         if !isOnScreen, list != nil {
             sendUndoable()
@@ -163,7 +174,7 @@ final class Session {
     /// Without a sync there is no news of what was sent. Once it can't be undone, why it stays here is said instead.
     private func explain() {
         explaining?.cancel()
-        guard let reason = link.stopped, let (draft, leaves) = handed.max(by: { $0.value < $1.value }) else { return }
+        guard let reason = stopped, let (draft, leaves) = handed.max(by: { $0.value < $1.value }) else { return }
         explaining = Task {
             try? await Task.sleep(for: .seconds(max(leaves.timeIntervalSinceNow, 0)))
             if !Task.isCancelled { tell(reason, of: draft) }
@@ -232,9 +243,11 @@ final class Session {
     private var isSending: Bool {
         get async {
             if sending > 0 { return true }
-            guard link.stopped == nil else { return false }
-            let isReachable = if case .waiting = link { false } else { true }
-            return (try? await list?.mail.isSending(isReachable: isReachable)) == true
+            guard stopped == nil, let list else { return false }
+            // ponytail: any account that can send will do, as the store doesn't say whose message it is. The system ends
+            // the time in the background either way.
+            let isReachable = list.accounts.contains { link(of: $0.id).canSend }
+            return (try? await list.mail.isSending(isReachable: isReachable)) == true
         }
     }
 
@@ -255,49 +268,69 @@ final class Session {
         let time = finishing
         finishing = .invalid
         if !isOnScreen { restart() }
-        let stopping = isOnScreen ? nil : syncing
+        let stopping = isOnScreen ? [] : Array(syncing.values)
         Task {
             await undoing?.value
-            await stopping?.value
+            for sync in stopping { await sync.value }
             UIApplication.shared.endBackgroundTask(time)
         }
     }
 
-    /// Checks for new mail, and starts a sync that ended again.
+    /// How the sync of `account` goes.
+    func link(of account: UInt64) -> Link { links[account] ?? .connecting }
+
+    /// Why nothing goes out; nil while any account still can. What stops only one is said above the list.
+    var stopped: String? {
+        let reasons = list?.accounts.map { link(of: $0.id).stopped } ?? []
+        return reasons.contains(nil) ? nil : reasons.first ?? nil
+    }
+
+    /// Checks for new mail, and starts the syncs that ended again.
     func checkNow() async {
         guard let list else { return }
-        if case .ended = link { restart() } else { await list.mail.checkNow() }
+        restartEnded()
+        await list.mail.checkNow()
         await list.refresh()
     }
 
-    /// Ends the running sync, then starts another while the app is on screen or still has to send: two never write
-    /// at once.
-    private func restart() {
-        let last = syncing
+    private func restartEnded() {
+        for account in list?.accounts ?? [] {
+            if case .ended = link(of: account.id) { restart(account.id) }
+        }
+    }
+
+    private func restart() { list?.accounts.forEach { restart($0.id) } }
+
+    /// Ends the running sync of `account`, then starts another while the app is on screen or still has to send: two
+    /// never write at once.
+    func restart(_ account: UInt64) {
+        let last = syncing[account]
         last?.cancel()
-        syncing = Task {
+        syncing[account] = Task {
             await last?.value
             guard isOnScreen || isFinishing, !Task.isCancelled, let list else { return }
-            link = .connecting
+            links[account] = .connecting
             do {
-                try await list.mail.sync(list.account.id, hear: hear)
+                try await list.mail.sync(account) { [weak self] in self?.hear($0, of: account) }
             } catch MailError.NoPassword(let words) {
-                link = .refused(words)
+                links[account] = .noPassword(words)
             } catch {
-                link = .ended(error.words)
+                links[account] = .ended(error.words)
             }
             finishOnceSent()
         }
     }
 
-    func hear(_ news: SyncNews) {
+    func hear(_ news: SyncNews, of account: UInt64) {
         switch news {
         case .inbox(let stored, let total):
-            link = .gettingMail(stored: stored, total: total)
+            links[account] = .gettingMail(stored: stored, total: total)
+            accepted(account)
             return readAgain()
         case .changed: return readAgain()
         case .inStep:
-            link = .inStep
+            links[account] = .inStep
+            accepted(account)
             readAgain()
         case .problem(let words): toast = Toast(text: words)
         case .sent(let draft):
@@ -311,9 +344,11 @@ final class Session {
             forget(draft)
             unsent.append(Unsent(id: draft, reason: words))
             readAgain()
-        case .waiting(let reason): link = .waiting(reason)
-        case .refused(let reason): link = .refused(reason)
-        case .ended(let reason): link = .ended(reason)
+        case .waiting(let reason): links[account] = .waiting(reason)
+        case .refused(let reason):
+            links[account] = .refused(reason)
+            refused(account)
+        case .ended(let reason): links[account] = .ended(reason)
         }
         finishOnceSent()
     }

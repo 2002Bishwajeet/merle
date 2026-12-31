@@ -2,10 +2,13 @@ package email.merle.android.data
 
 import email.merle.core.AnswerKind
 import email.merle.core.AttachedFile
+import email.merle.core.Chosen
 import email.merle.core.FileDownload
 import email.merle.core.InvitationAnswer
+import email.merle.core.ListAction
 import email.merle.core.MailAccount
 import email.merle.core.MailException
+import email.merle.core.MailRule
 import email.merle.core.MailSearch
 import email.merle.core.MailStore
 import email.merle.core.OpenedMessage
@@ -20,6 +23,7 @@ import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -67,8 +71,11 @@ open class MailRepository(
 ) {
     private val opening = Mutex()
     private var store: MailStore? = null
-    private val syncing = Mutex()
-    @Volatile private var running: Syncing? = null
+    private val preferences = Preferences(File(directory, "preferences"))
+    private val syncing = ConcurrentHashMap<ULong, Mutex>()
+
+    /** The sync of each account that has one. */
+    private val running = ConcurrentHashMap<ULong, Syncing>()
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Says that mail changed, by the user or by a sync; once for changes that come faster than they are heard. */
@@ -96,14 +103,14 @@ open class MailRepository(
     /** The messages that weren't sent, until they are opened. */
     val unsent: StateFlow<List<Unsent>> = cameBack.asStateFlow()
 
-    suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
+    open suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
 
-    /** Does [work] and says so, even when whoever asked for it is gone by then. A running sync takes it to the server. */
+    /** Does [work] and says so, even when whoever asked for it is gone by then. The running syncs take it to the servers. */
     suspend fun <T> change(work: (MailStore) -> T): T = read { store ->
         try {
             work(store)
         } finally {
-            running?.wake()
+            running.values.forEach(Syncing::wake)
             changes.tryEmit(Unit)
         }
     }
@@ -128,13 +135,13 @@ open class MailRepository(
     }
 
     /**
-     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. One runs at a
+     * Keeps [account] in step with its server until it is cancelled, and tells [hear] how it goes. An account has one at a
      * time: another waits until the last has stopped.
      */
-    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit) = syncing.withLock {
+    suspend fun sync(account: ULong, hear: (SyncNews) -> Unit) = syncing.getOrPut(account, ::Mutex).withLock {
         val news = Channel<SyncNews>(Channel.UNLIMITED)
         try {
-            read { running = it.startSync(account, passwords.load(account), Feed(news)) }
+            read { running[account] = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
                 when (one) {
                     is SyncNews.Inbox, is SyncNews.Changed, is SyncNews.InStep, is SyncNews.Sent, is SyncNews.Queued, is SyncNews.NotSent -> changes.tryEmit(Unit)
@@ -149,14 +156,13 @@ open class MailRepository(
             }
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                running?.stop()
-                running = null
+                running.remove(account)?.stop()
             }
         }
     }
 
     /** Checks every folder for new mail now. */
-    suspend fun checkNow() = withContext(Dispatchers.IO) { running?.refresh() }
+    suspend fun checkNow() = withContext(Dispatchers.IO) { running.values.forEach(Syncing::refresh) }
 
     /**
      * Counts [draft] among what is being sent, and says so before the sync hears of it: its "Sent" comes after this. It can
@@ -218,9 +224,25 @@ open class MailRepository(
     /** Leaves the list [message] came from, which can take a server's time, and gives what to say then. */
     suspend fun unsubscribe(message: ULong): String = change { it.unsubscribe(message) }
 
-    suspend fun snooze(folder: ULong, thread: ULong, until: Instant): Undoable = change { store -> store.snooze(folder, thread, until).also { snoozes.tryEmit(Unit) } }
+    /** Does [action] with those of [chosen] that it can be done with, which the [Undoable] names. */
+    open suspend fun act(chosen: List<Chosen>, action: ListAction): Undoable = change { store ->
+        store.actOn(chosen, action).also { if (action is ListAction.Snooze) snoozes.tryEmit(Unit) }
+    }
 
-    suspend fun undo(change: Undoable) = change { store ->
+    /** Brings a conversation back now that was put off. */
+    suspend fun unsnooze(folder: ULong, thread: ULong): Undoable = change { store -> store.unsnooze(folder, thread).also { snoozes.tryEmit(Unit) } }
+
+    /** How many conversations of the Inbox [tab] would have with these [rules]. */
+    open suspend fun wouldHold(tab: String, rules: List<MailRule>): ULong = read { it.tabWouldHold(tab, rules) }
+
+    suspend fun preferences(group: String): Map<String, String> = withContext(Dispatchers.IO) { preferences.load(group) }
+
+    suspend fun setPreferences(group: String, values: Map<String, String>) {
+        withContext(Dispatchers.IO) { preferences.save(group, values) }
+        changes.tryEmit(Unit)
+    }
+
+    open suspend fun undo(change: Undoable): Unit = change { store ->
         store.undo(change)
         snoozes.tryEmit(Unit)
     }

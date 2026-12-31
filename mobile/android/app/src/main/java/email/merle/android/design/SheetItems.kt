@@ -12,7 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 /** A thing to pick in a sheet, with a [note] under it. */
-class SheetItem(@param:DrawableRes val icon: Int, val text: String, val note: String? = null, val pick: () -> Unit)
+class SheetItem(@param:DrawableRes val icon: Int, val text: String, val note: String? = null, val isEnabled: Boolean = true, val pick: () -> Unit)
 
 /** Things to pick in a sheet that belong together. */
 @Composable
@@ -22,6 +22,7 @@ fun SheetItems(items: List<SheetItem>, modifier: Modifier = Modifier) = Column(m
             onClick = item.pick,
             shapes = ListItemDefaults.segmentedShapes(position, items.size),
             modifier = Modifier.fillMaxWidth(),
+            enabled = item.isEnabled,
             leadingContent = { Mark(item.icon, LocalContentColor.current) },
             supportingContent = item.note?.let { { Text(it) } },
         ) { Text(item.text) }

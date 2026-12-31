@@ -18,6 +18,8 @@ class Notice(
     val newsOf: ULong? = null,
     /** Whether a message being written is interrupted to say it. */
     val interrupts: Boolean = false,
+    /** Whether it is only being done yet, and stays until it is. */
+    val isWorking: Boolean = false,
 ) {
     fun canUndo(at: Instant): Boolean = change != null || (draft != null && (leaves == null || leaves > at))
 

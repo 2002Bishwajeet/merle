@@ -23,11 +23,11 @@ val Folder.words: Words
 
 val Folder.title: String @Composable get() = words.shown
 
-/** "2 unread, updated 8:49". */
-val Folder.status: String
+/** "2 unread, updated 8:49", which holds for all of them. */
+val List<Folder>.status: String
     @Composable get() {
-        val unread = if (unread == 0uL) stringResource(R.string.all_read) else stringResource(R.string.unread_count, unread.toString())
-        val updated = updated ?: return unread
+        val unread = sumOf(Folder::unread).let { if (it == 0uL) stringResource(R.string.all_read) else stringResource(R.string.unread_count, it.toString()) }
+        val updated = mapNotNull(Folder::updated).minOrNull() ?: return unread
         return stringResource(R.string.updated, unread, timeOrDay(updated))
     }
 

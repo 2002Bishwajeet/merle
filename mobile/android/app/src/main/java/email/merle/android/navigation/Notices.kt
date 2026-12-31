@@ -15,7 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
@@ -44,10 +44,10 @@ fun Notices(list: MailListViewModel, isWriting: Boolean, undo: (Notice) -> Unit,
     }
     val snackbars = remember { SnackbarHostState() }
     val action = stringResource(R.string.undo)
-    val resources = LocalResources.current
+    val context = LocalContext.current
     LaunchedEffect(notice) {
         if (notice == null) return@LaunchedEffect
-        val visuals = NoticeVisuals(notice, notice.words.text(resources), action.takeIf { notice.canUndo(Instant.now()) })
+        val visuals = NoticeVisuals(notice, notice.words.text(context), action.takeIf { notice.canUndo(Instant.now()) })
         val leaves = notice.leaves
         val result = if (leaves == null) snackbars.showSnackbar(visuals) else {
             withTimeoutOrNull(Duration.between(Instant.now(), leaves).toMillis().coerceAtLeast(0) + AFTER_LEAVING) { snackbars.showSnackbar(visuals) }
@@ -64,7 +64,7 @@ fun Notices(list: MailListViewModel, isWriting: Boolean, undo: (Notice) -> Unit,
 private class NoticeVisuals(val notice: Notice, override val message: String, override val actionLabel: String?) : SnackbarVisuals {
     override val withDismissAction = false
     override val duration = when {
-        notice.leaves != null -> SnackbarDuration.Indefinite
+        notice.leaves != null || notice.isWorking -> SnackbarDuration.Indefinite
         actionLabel != null -> SnackbarDuration.Long
         else -> SnackbarDuration.Short
     }

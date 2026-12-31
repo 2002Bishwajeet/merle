@@ -12,14 +12,6 @@ struct SearchTests {
         return try #require(search.found)
     }
 
-    /// Keeps the store busy for `seconds`, from when this returns.
-    private func hold(_ mail: Mail, for seconds: TimeInterval) async -> Task<Void, Never> {
-        let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
-        let held = Task { await mail.hold(for: seconds) { beginning.finish() } }
-        for await _ in begun {}
-        return held
-    }
-
     // MARK: What is typed
 
     @Test func whatThePhoneHasComesAsItIsTyped() async throws {
@@ -210,7 +202,7 @@ struct SearchTests {
         let ids = found.ids
         await found.show(ids[0])
         let opens = try #require(found.rows[ids[1]]?.opens)
-        await list.archive(opens.thread, in: try #require(list.folder))
+        await list.act(.archive, on: [list.chosen(opens.thread)])
         #expect(found.ids == ids.filter { $0 != ids[1] })
         await list.undo(try #require(list.toast))
         #expect(found.ids == ids)
@@ -273,7 +265,7 @@ struct SearchTests {
     @Test func theLastFiveAreOfferedAndOneOrAllAreRemoved() async throws {
         let list = try await samples()
         for text in ["one", "two", "three", "four", "five", "six"] { await list.search.run(text) }
-        let search = MailList(mail: list.mail, account: list.account).search
+        let search = MailList(mail: list.mail, accounts: list.accounts).search
         search.isOpen = true
         try await until { !search.recent.isEmpty }
         #expect(search.recent == ["six", "five", "four", "three", "two"])
@@ -307,7 +299,7 @@ struct SearchTests {
         list.onScreen = Set(list.lines[8...12].map(\.id))
         let top = list.lines[8].id
         let above = try #require(list.lines.lazy.compactMap { if case .thread(let id) = $0.id { id } else { nil } }.first)
-        await list.archive(above, in: try #require(list.folder))
+        await list.act(.archive, on: [above])
         #expect(list.lines[8].id != top && list.top == top)
     }
 
@@ -321,12 +313,5 @@ struct SearchTests {
         #expect(reader.opened[opens.message] != nil)
         #expect(reader.newest != nil && reader.newest?.id != opens.message)
         #expect(reader.opened.count == 2)
-    }
-}
-
-private extension Mail {
-    func hold(for seconds: TimeInterval, begun: @Sendable () -> Void) {
-        begun()
-        Thread.sleep(forTimeInterval: seconds)
     }
 }
