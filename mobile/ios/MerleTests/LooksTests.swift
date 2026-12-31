@@ -52,6 +52,7 @@ struct LooksTests {
                 for (place, paper) in [("sheet", palette.sheet), ("frame", palette.frame)] {
                     #expect(contrast(palette.cta, paper) >= 4.5, "words on the \(place), \(accent) \(name)")
                 }
+                #expect(contrast(0xFFFFFF, Palette.light(accent).cta) >= 4.5, "the white icon of a swipe, \(accent)")
                 #expect(contrast(palette.ink, palette.sheet) >= 4.5 && contrast(palette.mute, palette.field) >= 4.5, "\(name)")
             }
         }

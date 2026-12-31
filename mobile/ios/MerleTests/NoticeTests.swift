@@ -128,6 +128,7 @@ struct NoticeTests {
         let (session, account) = try await withNewMail(center)
         #expect(center.shown.isEmpty, "the app is in front")
         session.isOnScreen(false)
+        try await until { !session.isFinishing }
         await session.check()
         let notice = try #require(center.shown.first, "a sync that still ran would have kept it to itself")
         #expect(center.shown.count == 1 && notice.title == "Ada Lovelace" && notice.body == "The engine, letter 2")
@@ -152,6 +153,7 @@ struct NoticeTests {
         let center = FakeNotices()
         let (session, account) = try await withNewMail(center)
         session.isOnScreen(false)
+        try await until { !session.isFinishing }
         await session.check()
         #expect(center.shown.count == 1)
         let waiting = try #require(Raised(.queued(draft: 7), of: account))

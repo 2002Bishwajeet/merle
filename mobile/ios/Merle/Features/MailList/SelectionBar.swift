@@ -12,6 +12,7 @@ struct SelectionBar: View {
         HStack(spacing: 0) {
             ForEach(Self.actions, id: \.self) { button($0, isOffered: list.can($0, in: places)) }
         }
+        .foregroundStyle(Color.ink)
         .disabled(list.isActing)
         .padding(.horizontal, 8)
         .glassEffect(.regular.interactive(), in: .capsule)

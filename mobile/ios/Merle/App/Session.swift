@@ -233,7 +233,11 @@ final class Session {
     private func sendUndoable() {
         handed = handed.mapValues { min($0, .now) }
         if toast?.leaves != nil { toast = nil }
-        undoing = Task { try? await list?.mail.sendUndoableNow() }
+        undoing = Task {
+            // This wakes the syncs, and what they find before the app has left is never told of.
+            await facing?.value
+            try? await list?.mail.sendUndoableNow()
+        }
     }
 
     /// Sends the message `draft`, which waited for its time.
