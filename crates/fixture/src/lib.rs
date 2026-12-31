@@ -226,6 +226,7 @@ impl ServerCertVerifier for AnyCertificate {
 
 #[cfg(test)]
 mod tests {
+    use rustls::NamedGroup;
     use rustls::crypto::{CryptoProvider, aws_lc_rs};
 
     use super::{needs_podman, tls_config};
@@ -274,6 +275,10 @@ mod tests {
             ..aws_lc_rs::default_provider()
         };
         unusable.install_default().expect("no provider installed yet");
-        assert!(!tls_config().crypto_provider().cipher_suites.is_empty());
+        let config = tls_config();
+        let provider = config.crypto_provider();
+        assert!(!provider.cipher_suites.is_empty());
+        let first = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(NamedGroup::X25519MLKEM768), "as the apps do");
     }
 }
