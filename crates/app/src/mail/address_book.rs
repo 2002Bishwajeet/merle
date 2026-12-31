@@ -249,9 +249,13 @@ impl Mail {
             return Task::ready(Err(Error::SignIn));
         };
         let username = login.username.clone();
+        let bodies = self.bodies.clone();
         let finding = cx.background_spawn(async move {
             let password = password.await?;
-            contacts::find_book(&server, &username, &password)
+            let book = contacts::find_book(&server, &username, &password)?;
+            // What a sync that ended just now left, or keeping `book` would do it on the UI thread.
+            bodies.own_store()?.let_go_of_contacts()?;
+            Ok::<_, Error>(book)
         });
         cx.spawn(async move |this, cx| {
             let book = finding.await?;
@@ -283,6 +287,16 @@ impl Mail {
     pub(super) fn contacts_sync_ended(&mut self, account: AccountId, cx: &mut Context<Self>) {
         self.contacts.failed.remove(&account);
         self.contacts.synced_at.remove(&account);
+        let bodies = self.bodies.clone();
+        cx.background_spawn(async move {
+            let let_go = bodies
+                .own_store()
+                .and_then(|mut store| store.let_go_of_contacts());
+            if let Err(error) = let_go {
+                log::warn!("contacts that no longer sync are let go at the next sync: {error}");
+            }
+        })
+        .detach();
         cx.emit(MailEvent::Contacts);
         cx.notify();
     }

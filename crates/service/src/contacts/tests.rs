@@ -435,6 +435,34 @@ fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent(
 }
 
 #[test]
+fn a_contact_whose_sync_ended_is_given_to_the_other_account_that_syncs() {
+    const NEXT: AccountId = AccountId(2);
+    let (_dir, mut store) = store();
+    let next = Account {
+        id: NEXT,
+        ..store.accounts().unwrap().remove(0)
+    };
+    store.save_account(&next).unwrap();
+    let server = HttpServer::answering(|path, _| match path {
+        "/book/" => (207, multistatus(&response("/book/", BOOK))),
+        _ => (403, Vec::new()),
+    });
+    store
+        .set_contacts_server(NEXT, Some(&format!("{}/book/", server.base())))
+        .unwrap();
+    store
+        .set_contacts_server(ACCOUNT, Some("https://dav.example/book/"))
+        .unwrap();
+    store.add_to_book(&contact("Ada")).unwrap();
+    store.set_contacts_server(ACCOUNT, None).unwrap();
+
+    let synced = sync(&mut store, NEXT, "me", &password());
+    assert_eq!(synced, Err(Error::Refused));
+    let sent = server.requested();
+    assert_eq!(sent.iter().filter(|path| path.ends_with(".vcf")).count(), 1);
+}
+
+#[test]
 fn an_export_replaces_the_file_before_only_once_it_is_whole() {
     let (dir, mut store) = store();
     let ada = store.add_to_book(&contact("Ada")).unwrap();

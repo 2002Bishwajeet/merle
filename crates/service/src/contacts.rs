@@ -63,6 +63,8 @@ pub fn sync(store: &mut Store, account: AccountId, username: &str, password: &Se
         return Ok(());
     };
     let dav = Dav::new(&book, username, password)?;
+    // Of an account whose sync ended, so that they are matched and given to this one.
+    store.let_go_of_contacts()?;
     pull(&dav, store, account, &book)?;
     store.give_kept_here(account, &book)?;
     push(&dav, store, account, &book)

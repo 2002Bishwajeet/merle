@@ -1,6 +1,6 @@
 use engine::{Account, AccountId, BookContact, ContactId};
 use mail_mime::vcard;
-use rusqlite::{OptionalExtension, Row, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -23,6 +23,9 @@ const HAD_CARD: &str = "SELECT id, card, served, waiting, href IS NULL FROM addr
      WHERE account_id = ?1 AND href = ?2
         OR href IS NULL AND uid = ?3 AND (account_id IS NULL OR account_id = ?1)
      ORDER BY href IS NULL LIMIT 1";
+
+const NO_LONGER_SYNCED: &str =
+    "account_id IS NOT NULL AND account_id NOT IN (SELECT account_id FROM contacts_servers)";
 
 const NOTHING: u8 = 0;
 const UPLOAD: u8 = 1;
@@ -118,8 +121,9 @@ impl Store {
         let kept = self
             .conn
             .prepare_cached(
-                "SELECT account_id, name, phone, organisation, notes FROM address_book
-                 WHERE id = ?1 AND waiting != 2",
+                "SELECT s.account_id, b.name, b.phone, b.organisation, b.notes FROM address_book b
+                 LEFT JOIN contacts_servers s ON s.account_id = b.account_id
+                 WHERE b.id = ?1 AND b.waiting != 2",
             )?
             .query_row([id.0], |row| {
                 Ok(KeptContact {
@@ -269,17 +273,29 @@ impl Store {
     }
 
     /// Syncs `account`'s contacts with the address book at `url`, or no longer. The contacts it had stay here, and
-    /// are the same ones if it syncs again.
+    /// are the same ones if it syncs again. Follow the end of a sync with [`Store::let_go_of_contacts`].
     pub fn set_contacts_server(&mut self, account: AccountId, url: Option<&str>) -> Result<()> {
         let tx = self.write()?;
         end_sync(&tx, account)?;
         if let Some(url) = url {
+            let_all_go(&tx)?;
             tx.execute(
                 "INSERT INTO contacts_servers (account_id, url) VALUES (?1, ?2)",
                 params![account.0, url],
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Has the contacts whose sync ended kept only here from now on. It writes each of their cards again, in a
+    /// transaction of its own so that mail is written in between: call it off the UI thread.
+    pub fn let_go_of_contacts(&mut self) -> Result<()> {
+        for id in no_longer_synced(&self.conn)? {
+            let tx = self.write()?;
+            let_go(&tx, id)?;
+            tx.commit()?;
+        }
         Ok(())
     }
 
@@ -467,7 +483,8 @@ impl Store {
     /// `false` if it no longer is to be sent.
     pub fn sending_card(&mut self, id: ContactId, href: &str, card: &str) -> Result<bool> {
         let noted = self.conn.execute(
-            "UPDATE address_book SET href = ?2, served = ?3 WHERE id = ?1 AND account_id IS NOT NULL",
+            "UPDATE address_book SET href = ?2, served = ?3
+             WHERE id = ?1 AND account_id IN (SELECT account_id FROM contacts_servers)",
             params![id.0, href, card],
         )?;
         Ok(noted > 0)
@@ -549,19 +566,44 @@ fn no_longer_passed_over(tx: &Transaction, account: AccountId, href: &str) -> Re
     Ok(())
 }
 
-/// The contacts `account` synced stay, now only here.
-pub(crate) fn end_sync(tx: &Transaction, account: AccountId) -> Result<()> {
+/// The contacts `account` synced stay, and [`let_go`] is still to be called for them.
+fn end_sync(tx: &Transaction, account: AccountId) -> Result<()> {
     tx.execute("DELETE FROM contacts_servers WHERE account_id = ?1", [account.0])?;
-    tx.execute(
-        "DELETE FROM address_book WHERE account_id = ?1 AND waiting = 2",
-        [account.0],
-    )?;
-    tx.execute(
+    Ok(())
+}
+
+/// Ends the sync of `account`'s contacts before the account goes, which would take those it synced with it.
+pub(crate) fn end_sync_of_removed(tx: &Transaction, account: AccountId) -> Result<()> {
+    end_sync(tx, account)?;
+    let_all_go(tx)
+}
+
+fn let_all_go(tx: &Transaction) -> Result<()> {
+    for id in no_longer_synced(tx)? {
+        let_go(tx, id)?;
+    }
+    Ok(())
+}
+
+/// The contacts of an account whose sync ended.
+fn no_longer_synced(conn: &Connection) -> Result<Vec<ContactId>> {
+    let mut stmt = conn.prepare_cached(&format!("SELECT id FROM address_book WHERE {NO_LONGER_SYNCED}"))?;
+    let rows = stmt.query_map([], |row| row.get(0).map(ContactId))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Keeps `id` only here if its sync ended, or deletes it if the server was still to be told of that.
+fn let_go(tx: &Transaction, id: ContactId) -> Result<()> {
+    tx.prepare_cached(&format!(
+        "DELETE FROM address_book WHERE id = ?1 AND waiting = 2 AND {NO_LONGER_SYNCED}"
+    ))?
+    .execute([id.0])?;
+    tx.prepare_cached(&format!(
         "UPDATE address_book SET served = CASE WHEN href IS NULL THEN NULL ELSE coalesce(served, card) END,
              account_id = NULL, href = NULL, etag = NULL, waiting = 0
-         WHERE account_id = ?1",
-        [account.0],
-    )?;
+         WHERE id = ?1 AND {NO_LONGER_SYNCED}"
+    ))?
+    .execute([id.0])?;
     Ok(())
 }
 
@@ -747,6 +789,11 @@ mod tests {
                 .unwrap();
             book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
             book
+        }
+
+        fn end_sync(&mut self) {
+            self.store.set_contacts_server(ACCOUNT, None).unwrap();
+            self.store.let_go_of_contacts().unwrap();
         }
 
         fn names(&self, search: &str) -> Vec<String> {
@@ -1035,7 +1082,7 @@ mod tests {
     fn contacts_stay_when_their_sync_ends_and_are_the_same_when_it_starts_again() {
         let mut book = Book::syncing();
         book.serve("/a.vcf", "1", &card("Ada", "1"));
-        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        book.end_sync();
         book.serve("/b.vcf", "1", &card("Too late", "1"));
         assert_eq!(book.only().account, None);
         book.edit(|contact| contact.notes = "While apart".to_owned());
@@ -1050,6 +1097,54 @@ mod tests {
             ("While apart", "2")
         );
         assert_eq!(book.waiting().len(), 1);
+    }
+
+    #[test]
+    fn contacts_whose_sync_ended_can_be_changed_before_they_are_let_go() {
+        for starts_again in [false, true] {
+            let mut book = Book::syncing();
+            for name in ["Ada", "Bea"] {
+                book.serve(&format!("/{name}.vcf"), "1", &card(name, "1"));
+            }
+            let cy = book.store.add_to_book(&contact("Cy", &[])).unwrap();
+            let sent = book.waiting().remove(0).card;
+            book.store.set_contacts_server(ACCOUNT, None).unwrap();
+            assert!(!book.store.sending_card(cy, "/cy.vcf", &sent).unwrap());
+            book.store.delete_book_contact(cy).unwrap();
+            let bea = book.store.book("bea").unwrap()[0].id;
+            book.store.delete_book_contact(bea).unwrap();
+            assert_eq!(book.only().account, None);
+            book.edit(|contact| contact.notes = "While apart".to_owned());
+
+            if starts_again {
+                book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
+            }
+            book.store.let_go_of_contacts().unwrap();
+            assert!(book.waiting().is_empty());
+            let rows = "SELECT count(*), count(account_id) FROM address_book";
+            let count = |row: &Row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?));
+            assert_eq!(book.store.conn.query_row(rows, [], count).unwrap(), (1, 0));
+
+            book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
+            book.serve("/Ada.vcf", "2", &card("Ada", "2"));
+            let ada = book.only().contact;
+            assert_eq!((ada.notes.as_str(), ada.phone.as_str()), ("While apart", "2"));
+        }
+    }
+
+    #[test]
+    fn ending_a_sync_writes_no_card() {
+        let mut book = Book::syncing();
+        book.serve("/a.vcf", "1", &card("Ada", "1"));
+        book.store
+            .conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER card_written BEFORE UPDATE ON address_book
+                 BEGIN SELECT raise(ABORT, 'a card was written'); END",
+            )
+            .unwrap();
+        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        assert_eq!(book.only().account, None);
     }
 
     #[test]
@@ -1078,7 +1173,7 @@ mod tests {
     fn edits_of_an_imported_contact_outlast_the_first_sync() {
         for edited in [true, false] {
             let mut book = Book::syncing();
-            book.store.set_contacts_server(ACCOUNT, None).unwrap();
+            book.end_sync();
             book.store.import_cards(&card("Ada", "1")).unwrap();
             if edited {
                 book.edit(|contact| contact.notes = "Mine".to_owned());
@@ -1115,7 +1210,7 @@ mod tests {
     #[test]
     fn contacts_kept_here_are_given_to_the_server_once_it_starts_to_sync() {
         let mut book = Book::syncing();
-        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        book.end_sync();
         let file = ["Ada", "Bea", "Cy"].map(|name| card(name, "1")).concat();
         book.store.import_cards(&file).unwrap();
         book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
@@ -1170,7 +1265,7 @@ mod tests {
         assert!(!book.store.sending_card(id, "/new.vcf", &waiting.card).unwrap());
 
         let id = book.store.add_to_book(&contact("Bea", &[])).unwrap();
-        book.store.set_contacts_server(ACCOUNT, None).unwrap();
+        book.end_sync();
         assert!(!book.store.sending_card(id, "/new.vcf", &waiting.card).unwrap());
     }
 
@@ -1228,6 +1323,7 @@ mod tests {
             book.serve("/a.vcf", "1", &card("Ada", "1"));
             book.edit(|contact| contact.phone = "2".to_owned());
             book.store.save_account(&next).unwrap();
+            book.store.let_go_of_contacts().unwrap();
             let server = book.store.contacts_server(ACCOUNT).unwrap();
             assert_eq!(server.as_deref(), (!ends).then_some(BOOK), "{how}");
             assert_eq!(book.waiting().len(), usize::from(!ends), "{how}");

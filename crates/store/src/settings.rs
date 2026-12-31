@@ -9,7 +9,7 @@ use engine::{
 use rusqlite::{Connection, OptionalExtension as _, params};
 use zeroize::Zeroizing;
 
-use crate::address_book::end_sync;
+use crate::address_book::end_sync_of_removed;
 use crate::messages::unix_seconds;
 use crate::sealed::{SECRET_KEYS, SMIME_KEYS};
 use crate::{Result, Store, sender_photos, tabs};
@@ -482,7 +482,7 @@ impl Store {
     /// may see of it.
     pub fn remove_account(&mut self, account: AccountId) -> Result<()> {
         let tx = self.write()?;
-        end_sync(&tx, account)?;
+        end_sync_of_removed(&tx, account)?;
         tx.execute("DELETE FROM accounts WHERE id = ?1", [account.0])?;
         tx.execute(
             "DELETE FROM settings WHERE name = ?1",
