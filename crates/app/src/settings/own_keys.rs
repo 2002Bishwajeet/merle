@@ -19,7 +19,7 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use jiff::{ToSpan as _, ZonedDateTime};
 use mail_pgp::{Fingerprint, PublicKey};
-use mail_smime::Certificate;
+use mail_service::keyring::{Certified, KeyState, KeyStep, OwnKeys, holds_secret_key};
 
 use super::SettingsScreen;
 use super::accounts::item;
@@ -31,7 +31,7 @@ use crate::assets::KEY_WAVES_PATH;
 use crate::attachments::download_dir;
 use crate::components::{Avatar, error_line, first_button, muted_line, small_button};
 use crate::format;
-use crate::openpgp::{self, Certified, KeyState, KeyStep, OwnKeys};
+use crate::mail::AccountState;
 use crate::photo::Photo;
 use crate::reasons::said;
 use crate::theme::{self, StyledText as _, TextRole};
@@ -82,7 +82,7 @@ enum Asks {
     },
 }
 
-/// A row of the user's keys: an account's, or a key no account uses.
+/// The row of one of [`OwnKeys::listed`].
 struct OwnRow<'a> {
     id: SharedString,
     /// What its buttons are called after: the address of the account, or the key's fingerprint.
@@ -125,56 +125,35 @@ impl SettingsScreen {
             addresses: &addresses,
             now: SystemTime::now(),
         };
-        let certified = |email: &str| {
-            let has = |usable: fn(&Certificate) -> bool| {
-                self.certificates
-                    .iter()
-                    .any(|cert| cert.has_email(email) && cert.valid_at(own.now) && usable(cert))
-            };
-            has(Certificate::signs).then(|| match has(Certificate::encrypts) {
-                true => Certified::SignsAndEncrypts,
-                false => Certified::Signs,
+        own.listed(accounts.iter().map(|state| &state.account), &self.certificates)
+            .into_iter()
+            .map(|own| {
+                let (called, title, photo) = match &own.owner {
+                    Some(owner) => {
+                        let sends = |state: &&AccountState| {
+                            state.account.identities.default_identity().email == owner.email
+                        };
+                        let photo = accounts.iter().find(sends).and_then(|state| state.photo.clone());
+                        (owner.email.clone(), owner.email.clone(), photo)
+                    }
+                    None => (
+                        own.key.map_or_default(|key| key.fingerprint().0),
+                        own.key.map_or_default(|key| key.emails().join(", ")),
+                        None,
+                    ),
+                };
+                OwnRow {
+                    id: row_id(&called),
+                    called,
+                    title,
+                    photo,
+                    owner: own.owner,
+                    key: own.key,
+                    state: own.state,
+                    certificate: own.certificate,
+                }
             })
-        };
-        let mut listed: Vec<OwnRow> = Vec::new();
-        for state in accounts {
-            let owner = state.account.identities.default_identity().address();
-            if listed.iter().any(|row| row.called == owner.email) {
-                continue;
-            }
-            let certificate = certified(&owner.email);
-            let (key_state, key) = own.of(&owner.email, certificate);
-            listed.push(OwnRow {
-                id: row_id(&owner.email),
-                called: owner.email.clone(),
-                title: owner.email.clone(),
-                photo: state.photo.clone(),
-                owner: Some(owner),
-                key,
-                state: key_state,
-                certificate,
-            });
-        }
-        let used: Vec<_> = listed.iter().filter_map(|row| row.key).collect();
-        for key in self.keys.iter().filter(|key| !used.contains(key)) {
-            let Fingerprint(called) = key.fingerprint();
-            listed.push(OwnRow {
-                id: row_id(&called),
-                called,
-                title: key.emails().join(", "),
-                photo: None,
-                owner: None,
-                key: Some(key),
-                state: own.spare(key),
-                certificate: addresses
-                    .iter()
-                    .filter(|email| key.has_email(email))
-                    .map(|email| certified(email))
-                    .min()
-                    .flatten(),
-            });
-        }
-        listed
+            .collect()
     }
 
     fn own_row(&self, own: &OwnRow, open: bool, cx: &Context<Self>) -> Row {
@@ -867,7 +846,7 @@ impl SettingsScreen {
             let importing = self.mail.read(cx).import_key(armored, passphrase, cx);
             return cx.background_spawn(async move { importing.await.map(Some) });
         };
-        if !openpgp::holds_secret_key(&armored) {
+        if !holds_secret_key(&armored) {
             return Task::ready(Err(text!("keys.not_a_secret_key").into()));
         }
         let importing = self.mail.read(cx).import_secret_key(armored, passphrase, cx);

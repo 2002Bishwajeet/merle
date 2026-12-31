@@ -18,7 +18,7 @@ use engine::{
     Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
     Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
     Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
-    TlsMode, UidValidity, Undo, Wake, is_valid_email,
+    TlsMode, UidValidity, Undo, Wake,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
@@ -26,12 +26,14 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::account::{self, NotKept, move_default};
+use mail_service::correspondents::{KeptKeys, kept_keys};
 use mail_service::homebase::Kept;
 use mail_service::meeting;
 use mail_service::openpgp::{claim_lookups, find_claimed, find_key};
 use mail_service::{
-    BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, put_in_place, run_rules_now,
-    runtime, staged, wait_for, wait_for_rounds, write_kept,
+    BATCH_PAUSE, Login, Report, Sending, Stopped, Worker, draft_save, kept, keyring, put_in_place,
+    run_rules_now, runtime, smime, staged, wait_for, wait_for_rounds, write_kept,
 };
 pub use mail_service::{Download, Status, Transfer};
 use mail_smtp::SmtpServer;
@@ -44,7 +46,6 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use crate::agents::{ActivityPage, ApprovalFile, activity, approval_files, carries_files};
 use crate::components::initial;
 use crate::compose::NewFiles;
-use crate::correspondents::{KeptKeys, correspondents};
 use crate::format;
 use crate::inbox::role_name;
 use crate::memory;
@@ -53,7 +54,6 @@ use crate::photo::{self, Photo};
 use crate::profile::Profile;
 use crate::reasons::{self, Said, said};
 use crate::sender_photos::SenderPhotos;
-use crate::smime;
 
 mod google_photo;
 pub(crate) mod homebase;
@@ -259,7 +259,7 @@ impl AccountState {
 
     /// What the sidebar calls the account: the name the user gave it, or its address.
     pub fn label(&self) -> String {
-        self.account.name.clone().unwrap_or_else(|| self.email())
+        account::label(&self.account)
     }
 
     /// Who the account is: the name the user gave it, else the one its mail goes out with, else its
@@ -517,23 +517,6 @@ impl std::fmt::Display for AccountError {
             None => f.write_str(&self.message),
         }
     }
-}
-
-/// Why a change to an account wasn't kept.
-#[derive(Debug, thiserror::Error)]
-pub enum NotKept {
-    #[error("The account was removed.")]
-    Removed,
-    #[error("Enter an email address, such as name@example.org.")]
-    NoAddress,
-    #[error("The account already sends from {0}.")]
-    AlreadySends(String),
-    #[error("The account no longer sends from {0}.")]
-    NoLongerSends(String),
-    #[error("An account needs an address to send from.")]
-    LastIdentity,
-    #[error(transparent)]
-    Store(#[from] mail_store::Error),
 }
 
 pub struct Mail {
@@ -843,16 +826,13 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(said)?;
-            Ok(KeptKeys {
-                own: smime::own_certificates(&store)?,
-                others: correspondents(&mut store)?,
-            })
+            kept_keys(&mut store).map_err(said)
         })
     }
 
     /// The key kept for a contact's `email`, armored.
     pub fn armored_contact_key(&self, email: &str) -> Result<String, String> {
-        openpgp::armored_contact_key(&self.store, email)
+        keyring::armored_contact_key(&self.store, email).map_err(said)
     }
 
     /// What compose can do with the keys there are for mail from `from` to `recipients`.
@@ -910,24 +890,24 @@ impl Mail {
         })
     }
 
-    /// [`openpgp::set_acceptance`].
+    /// [`keyring::set_acceptance`].
     pub fn set_acceptance(
         &mut self,
         email: &str,
         shown: &Fingerprint,
         acceptance: Acceptance,
     ) -> Result<(), String> {
-        openpgp::set_acceptance(&mut self.store, email, shown, acceptance)
+        keyring::set_acceptance(&mut self.store, email, shown, acceptance).map_err(said)
     }
 
-    /// [`openpgp::decide_pending_key`].
+    /// [`keyring::decide_pending_key`].
     pub fn decide_pending_key(
         &mut self,
         email: &str,
         shown: &Fingerprint,
         use_it: bool,
     ) -> Result<(), String> {
-        openpgp::decide_pending_key(&mut self.store, email, shown, use_it)
+        keyring::decide_pending_key(&mut self.store, email, shown, use_it).map_err(said)
     }
 
     pub fn remove_contact_key(&mut self, email: &str) -> Result<(), String> {
@@ -956,7 +936,7 @@ impl Mail {
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(said)?;
             let own = openpgp::own_keys(&store).map_err(said)?;
-            if !openpgp::mail_uses(&own, &fingerprint, SystemTime::now()) {
+            if !keyring::mail_uses(&own, &fingerprint, SystemTime::now()) {
                 store.put_secret_key_last(&fingerprint.0).map_err(said)?;
             }
             mail_pgp::set_expiry(&fingerprint, until, &mut Keys(&mut store))
@@ -996,7 +976,7 @@ impl Mail {
     /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
     /// store without its passphrase. Says whose it is.
     pub fn import_key(&self, armored: String, passphrase: String, cx: &App) -> Task<Result<String, String>> {
-        if openpgp::holds_secret_key(&armored) {
+        if keyring::holds_secret_key(&armored) {
             let importing = self.import_secret_key(armored, passphrase, cx);
             return cx.background_spawn(async move {
                 let key = importing.await?;
@@ -1008,7 +988,9 @@ impl Mail {
         cx.background_spawn(async move {
             let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(said)?;
-            openpgp::import_public_key(&mut store, &armored)
+            keyring::import_public_key(&mut store, &armored)
+                .map(said)
+                .map_err(said)
         })
     }
 
@@ -1083,6 +1065,8 @@ impl Mail {
                 .map_err(|error| text!("smime.file_unread", error = error).to_string())?;
             let mut store = Store::open(&database, &key).map_err(said)?;
             smime::import_pkcs12(&mut store, &pkcs12, &password)
+                .map(said)
+                .map_err(said)
         })
     }
 
@@ -2615,12 +2599,7 @@ impl Mail {
         self.change_account(
             account,
             |account| {
-                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
-                let mut identity = account.identities.default_identity();
-                let email = identity.email.clone();
-                identity.name = name;
-                account.identities.replace(&email, identity);
-                account.name = None;
+                account::rename(account, name);
                 Ok(())
             },
             cx,
@@ -2636,21 +2615,8 @@ impl Mail {
         identity: Identity,
         cx: &mut Context<Self>,
     ) -> Result<(), NotKept> {
-        let email = identity.email.clone();
-        if !is_valid_email(&email) {
-            return Err(NotKept::NoAddress);
-        }
-        self.change_account(
-            account,
-            |account| {
-                let saved = match replacing {
-                    Some(replaced) => account.identities.replace(replaced, identity),
-                    None => account.identities.add(identity),
-                };
-                saved.then_some(()).ok_or(NotKept::AlreadySends(email))
-            },
-            cx,
-        )
+        let change = |account: &mut Account| account::save_identity(account, replacing, identity);
+        self.change_account(account, change, cx)
     }
 
     /// Makes the identity with the address `email` the one `account` starts new messages with.
@@ -2662,11 +2628,7 @@ impl Mail {
     ) -> Result<(), NotKept> {
         self.change_account(
             account,
-            |account| {
-                let set = account.identities.set_default(email);
-                set.then_some(())
-                    .ok_or_else(|| NotKept::NoLongerSends(email.to_owned()))
-            },
+            |account| account::set_default_identity(account, email),
             cx,
         )
     }
@@ -2678,14 +2640,7 @@ impl Mail {
         email: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), NotKept> {
-        self.change_account(
-            account,
-            |account| {
-                let removed = account.identities.remove(email);
-                removed.then_some(()).ok_or(NotKept::LastIdentity)
-            },
-            cx,
-        )
+        self.change_account(account, |account| account::remove_identity(account, email), cx)
     }
 
     /// Keeps `change` to `account` in the store. Its sync goes on as it was.
@@ -2911,31 +2866,11 @@ impl Mail {
                     .iter()
                     .position(|state| state.account.same_login(&account))
             });
-        if let Some(index) = existing {
-            if account.id != self.accounts[index].account.id {
-                let email = account.identities.default_identity().email;
-                account.identities = self.accounts[index].account.identities.clone();
-                move_default(&mut account.identities, email);
-            }
-            account.id = self.accounts[index].account.id;
-            account.name = self.accounts[index].account.name.clone();
-            account.protocol = self.accounts[index].account.protocol;
-            let store_mirrors_server = account.protocol == Protocol::Imap;
-            if store_mirrors_server && !self.accounts[index].account.same_login(&account) {
-                self.store.forget_server(account.id).map_err(said)?;
-            }
-            // Another user's maildrop may give new mail the UIDLs of mail downloaded from this one.
-            if !store_mirrors_server && self.accounts[index].account.username != account.username {
-                self.store
-                    .downloads(account.id)
-                    .and_then(|known| {
-                        let uidls: Vec<_> = known.into_iter().map(|download| download.uidl).collect();
-                        self.store.forget_downloads(account.id, &uidls)
-                    })
-                    .map_err(said)?;
-            }
+        match existing {
+            Some(index) => account::replace(&mut self.store, &self.accounts[index].account, &mut account),
+            None => self.store.save_account(&account),
         }
-        self.store.save_account(&account).map_err(said)?;
+        .map_err(said)?;
         let id = account.id;
         let index = match existing {
             Some(index) => {
@@ -3297,13 +3232,6 @@ impl Mail {
     ) {
         self.receive(vec![Report::Body(account, message, result)], cx);
     }
-}
-
-/// Gives the default identity the address `email`: `false`, changing nothing, when another has it.
-fn move_default(identities: &mut Identities, email: String) -> bool {
-    let default = identities.default_identity();
-    let from = default.email.clone();
-    identities.replace(&from, Identity { email, ..default })
 }
 
 fn protocol_name(account: &Account) -> &'static str {

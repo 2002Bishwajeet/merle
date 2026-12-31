@@ -48,7 +48,6 @@ NOT_SHOWN = {
     # A detail of an error, as the ones servers give.
     "mail/homebase.rs": {"the work on it stopped"},
     "mail/on_gravatar.rs": {"the account was removed"},
-    "openpgp.rs": {"the key is gone", "PRIVATE KEY BLOCK"},
     # The details to copy into a bug report, which we read.
     "settings/about.rs": {
         ", software", "Merle {}\nSystem: {OS} {ARCH}\nChannel: {}\nRenderer: {renderer}",

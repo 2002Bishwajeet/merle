@@ -163,10 +163,16 @@ fn an_account_that_cannot_sign_in_says_why_and_is_not_kept() {
     let account = store
         .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
         .unwrap();
-    // Adding it again signs in anew and keeps the one account.
-    let again = store.add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT));
+    // Adding it again signs in anew and keeps the one account, which sends from the address typed now.
+    let again = store.add_account(
+        "alias@rust-mail.test",
+        ALICE.password,
+        servers(fixture::IMAPS_PORT),
+    );
     assert_eq!(again.unwrap(), account);
-    assert_eq!(store.accounts().unwrap().len(), 1);
+    let accounts = store.accounts().unwrap();
+    let sends_from: Vec<_> = accounts.iter().map(|account| &account.person.email).collect();
+    assert_eq!(sends_from, ["alias@rust-mail.test"]);
     let refused = store.sign_in_again(account, BOB.password);
     assert!(
         matches!(refused, Err(MailError::SignInRefused { .. })),
