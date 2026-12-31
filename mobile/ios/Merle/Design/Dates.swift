@@ -1,14 +1,18 @@
 import Foundation
 
 extension Date {
-    /// "Today", "Yesterday", "Tuesday 8 December", and with the year outside this one.
+    /// "Today", "Yesterday", "Tomorrow", "Tuesday 8 December", and with the year outside this one.
     var dayHeading: String {
         let calendar = Calendar.current
         if calendar.isDateInToday(self) { return String(localized: "Today") }
         if calendar.isDateInYesterday(self) { return String(localized: "Yesterday") }
+        if calendar.isDateInTomorrow(self) { return String(localized: "Tomorrow") }
         let day = FormatStyle.dateTime.weekday(.wide).day().month(.wide)
         return formatted(isThisYear ? day : day.year())
     }
+
+    /// "Tomorrow, 08:00", "Monday 28 December, 08:00".
+    var timeHeading: String { "\(dayHeading), \(formatted(date: .omitted, time: .shortened))" }
 
     /// "Today, 08:49", "Yesterday, 17:20", "19 Dec, 10:02".
     var inReader: String {

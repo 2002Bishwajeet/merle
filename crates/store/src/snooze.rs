@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use engine::{AccountId, Action, Flags, MailboxId, Messages, SNOOZED, StoreMode, ThreadId, Uid, UidValidity};
+use engine::{
+    AccountId, Action, Flags, MailboxId, MessageId, Messages, SNOOZED, StoreMode, ThreadId, Uid, UidValidity,
+};
 use rusqlite::{Transaction, params};
 
 use crate::listing::ThreadRow;
@@ -62,6 +64,62 @@ impl Store {
             params![mailbox.0, thread.0],
         )?;
         tell_server(&tx, &copies, StoreMode::Remove, &snoozed_keyword())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The messages of `thread` in `mailbox`, each with when it comes back if it is snoozed there, for
+    /// [`Store::restore_snoozes`].
+    pub fn snoozes(
+        &self,
+        mailbox: MailboxId,
+        thread: ThreadId,
+    ) -> Result<Vec<(MessageId, Option<SystemTime>)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT c.message_id, s.until FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+             LEFT JOIN snoozed s ON s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id
+             WHERE c.mailbox_id = ?1 AND m.thread_id = ?2 ORDER BY c.message_id",
+        )?;
+        let snoozes = stmt.query_map(params![mailbox.0, thread.0], |row| {
+            let until: Option<u64> = row.get(1)?;
+            let until = until.map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
+            Ok((MessageId(row.get(0)?), until))
+        })?;
+        Ok(snoozes.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Snoozes each of `messages` still in `mailbox` until its time again, or brings it back now without
+    /// one, read or unread as it is.
+    pub fn restore_snoozes(
+        &mut self,
+        mailbox: MailboxId,
+        messages: &[(MessageId, Option<SystemTime>)],
+    ) -> Result<()> {
+        let tx = self.write()?;
+        let (mut away, mut back) = (Vec::new(), Vec::new());
+        for (message, until) in messages {
+            let place = params![mailbox.0, message.0];
+            match until {
+                Some(until) => {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO snoozed (message_id, mailbox_id, until)
+                         SELECT DISTINCT message_id, mailbox_id, ?3 FROM mailbox_messages
+                         WHERE mailbox_id = ?1 AND message_id = ?2",
+                        params![mailbox.0, message.0, unix_seconds(*until)],
+                    )?;
+                    away.extend(copies(&tx, "c.mailbox_id = ?1 AND c.message_id = ?2", place)?);
+                }
+                None => {
+                    back.extend(copies(&tx, "s.mailbox_id = ?1 AND s.message_id = ?2", place)?);
+                    tx.execute(
+                        "DELETE FROM snoozed WHERE mailbox_id = ?1 AND message_id = ?2",
+                        place,
+                    )?;
+                }
+            }
+        }
+        tell_server(&tx, &away, StoreMode::Add, &snoozed_keyword())?;
+        tell_server(&tx, &back, StoreMode::Remove, &snoozed_keyword())?;
         tx.commit()?;
         Ok(())
     }

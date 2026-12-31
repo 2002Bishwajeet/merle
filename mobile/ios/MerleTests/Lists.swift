@@ -5,8 +5,7 @@ import Testing
 
 /// A list with `count` made-up conversations, whose server can't be asked: no password came with them.
 @MainActor func samples(_ count: UInt32 = 50) async throws -> MailList {
-    let mail = try Mail.forTests()
-    try await mail.addSamples(count)
+    let mail = try await Mail.withSamples(count)
     let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
     await list.refresh()
     return list
@@ -65,4 +64,17 @@ import Testing
 
 extension Session {
     var shownList: MailList? { if case .signedIn(let list) = phase { list } else { nil } }
+}
+
+extension Mail {
+    static func withSamples(_ count: UInt32 = 50) async throws -> Mail {
+        let mail = try Mail.forTests()
+        try await mail.addSamples(count)
+        return mail
+    }
+
+    @MainActor func newMessage() async throws -> Composer {
+        let account = try #require(try await accounts().first)
+        return try await Composer(write(from: account.id), mail: self)
+    }
 }

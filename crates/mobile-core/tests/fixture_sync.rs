@@ -2,11 +2,16 @@
 //! server, so nextest runs them one at a time (`.config/nextest.toml`).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use engine::Acceptance;
 use fixture::{ALICE, BOB};
+use mail_pgp::testing::TestKey;
+use mail_service::openpgp::Keys;
+use mail_store::{Key, Store};
 use mobile_core::{
     Body, FileDownload, FolderRole, InvitationAnswer, Look, MailError, MailStore, Mark, OpenedMessage,
-    RichText, Servers, SyncNews, SyncWatcher, Syncing, typed_people,
+    RichText, Servers, SyncNews, SyncWatcher, Syncing, ThreadSummary, Writing, typed_people,
 };
 use tempfile::TempDir;
 
@@ -252,7 +257,7 @@ fn watch(store: &MailStore, account: u64, password: &str) -> (Arc<Syncing>, impl
     let syncing = store
         .start_sync(account, Some(password.to_owned()), Arc::new(Heard(sender)))
         .unwrap();
-    let next = move || news.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+    let next = move || news.recv_timeout(Duration::from_secs(60)).unwrap();
     (syncing, next)
 }
 
@@ -351,9 +356,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     store.sync(account, ALICE.password).unwrap();
     let saved = || {
         let drafts = folder_of(&store, FolderRole::Drafts);
-        let ids = store.conversations(drafts, None).unwrap();
-        let ids = ids.into_iter().map(|listed| listed.id).collect();
-        let mut rows = store.threads(drafts, ids).unwrap().into_iter();
+        let mut rows = rows(&store, drafts).into_iter();
         rows.find(|row| row.subject.as_deref() == Some("The plan"))
     };
     let thread = saved().expect("the closed message is in Drafts").id;
@@ -365,8 +368,9 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
     writing.attach("Plan.pdf", &path.to_string_lossy()).unwrap();
 
     let (syncing, next) = watch(&store, account, ALICE.password);
+    store.set_undo_seconds(5).unwrap();
     let id = writing.draft().unwrap().id;
-    writing.send().unwrap();
+    writing.send(None).unwrap();
     syncing.wake();
     loop {
         match next() {
@@ -381,7 +385,7 @@ fn a_formatted_message_with_an_attachment_arrives_on_another_phone_and_one_refus
 
     let refused = write("nobody@rust-mail.test", "To nobody");
     let id = refused.draft().unwrap().id;
-    refused.send().unwrap();
+    refused.send(None).unwrap();
     syncing.wake();
     let words = loop {
         match next() {
@@ -517,6 +521,178 @@ fn a_file_too_large_to_come_with_its_email_is_downloaded_when_asked() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), lines);
 }
 
+#[test]
+fn an_encrypted_message_opens_with_a_p384_key_and_with_a_curve25519_one() {
+    if !fresh_fixture() {
+        return;
+    }
+    for (kind, key) in [
+        ("P-384", TestKey::p384 as fn(&[&str]) -> TestKey),
+        ("Curve25519", TestKey::new),
+    ] {
+        let (alice, bob) = (key(&[ALICE.email]), key(&[BOB.email]));
+        let (directory, store) = empty();
+        let store = Arc::new(store);
+        meet(&directory, &alice, BOB.email, &bob);
+        let account = store
+            .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+            .unwrap();
+        store.sync(account, ALICE.password).unwrap();
+        let writing = written(&store, account, kind);
+        assert!(writing.state().encrypted, "{kind}: {:?}", writing.state());
+        let id = writing.draft().unwrap().id;
+        writing.send(None).unwrap();
+        assert_eq!(store.send_undoable_now().unwrap(), 1);
+        let (syncing, next) = watch(&store, account, ALICE.password);
+        until_sent(&next, id);
+        syncing.stop();
+
+        let (bobs, phone) = bobs_phone();
+        meet(&bobs, &bob, ALICE.email, &alice);
+        let arrived = opened(&phone, BOB.password, kind);
+        assert!(arrived.decrypted, "{kind}: {arrived:?}");
+        let protection = arrived.protection.unwrap();
+        assert!(
+            protection.line.starts_with("Encrypted · Signed by ")
+                && protection.line.contains(" · Key not verified"),
+            "{kind}: {}",
+            protection.line
+        );
+        assert_eq!(
+            protection.key.unwrap().fingerprint,
+            alice.public_key().fingerprint().0
+        );
+        let Body::Html { page } = arrived.body else {
+            panic!("{kind}: {:?}", arrived.body);
+        };
+        assert!(page.contains("See you Thursday"), "{kind}: {page}");
+    }
+}
+
+#[test]
+fn a_message_taken_back_never_arrives() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let store = Arc::new(store);
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    store.set_undo_seconds(5).unwrap();
+    let (syncing, next) = watch(&store, account, ALICE.password);
+
+    let undone = written(&store, account, "Taken back");
+    let id = undone.draft().unwrap().id;
+    undone.send(None).unwrap();
+    syncing.wake();
+    let back = store.clone().open_draft(id).unwrap();
+    assert_eq!(back.draft().unwrap().fields.subject, "Taken back");
+
+    // It leaves after the first would have.
+    let after = written(&store, account, "Sent after it");
+    let id = after.draft().unwrap().id;
+    after.send(None).unwrap();
+    syncing.wake();
+    until_sent(&next, id);
+    syncing.stop();
+
+    let (_bobs, phone) = bobs_phone();
+    let arrived = rows(&phone, folder_of(&phone, FolderRole::Inbox));
+    let arrived: Vec<_> = arrived.into_iter().filter_map(|row| row.subject).collect();
+    assert_eq!(arrived, ["Sent after it"]);
+}
+
+#[test]
+fn a_draft_undone_after_the_server_moved_it_is_saved_as_it_was_written_last() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let store = Arc::new(store);
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    assert!(written(&store, account, "First words").put_away().unwrap());
+    store.sync(account, ALICE.password).unwrap();
+    let drafts = folder_of(&store, FolderRole::Drafts);
+    let mut saved = rows(&store, drafts).into_iter();
+    let saved = saved.find(|row| row.subject.as_deref() == Some("First words"));
+    let thread = saved.expect("the closed message is in Drafts").id;
+    let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
+    let mut fields = writing.draft().unwrap().fields;
+    fields.subject = "Last words".to_owned();
+    writing.change(fields).unwrap();
+    assert!(writing.put_away().unwrap());
+
+    let trashed = store.trash(drafts, thread).unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    assert_eq!(drafts_on_server(), [0, 0]);
+    store.undo(&trashed).unwrap();
+    let (syncing, _next) = watch(&store, account, ALICE.password);
+    let started = Instant::now();
+    while drafts_on_server() != [0, 1] {
+        let waited = started.elapsed();
+        assert!(waited < Duration::from_secs(60), "{:?}", drafts_on_server());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    syncing.stop();
+}
+
+/// The store on the phone in `directory` holds the secret key `own`, and has accepted `key` for `email`.
+fn meet(directory: &TempDir, own: &TestKey, email: &str, key: &TestKey) {
+    let mut store = Store::open(&directory.path().join("mail.db"), &Key::from_bytes([0x11; 32])).unwrap();
+    own.save(&mut Keys(&mut store));
+    let key = key.public_key().to_bytes().unwrap();
+    store.import_public_key(email, &key).unwrap();
+    store.set_acceptance(email, &key, Acceptance::Accepted).unwrap();
+}
+
+/// A message to Bob about `subject`.
+fn written(store: &Arc<MailStore>, account: u64, subject: &str) -> Arc<Writing> {
+    let writing = store.clone().write(account).unwrap();
+    let mut fields = writing.draft().unwrap().fields;
+    fields.to = typed_people(Vec::new(), BOB.email, true).people;
+    fields.subject = subject.to_owned();
+    fields.body.text = "See you Thursday".to_owned();
+    writing.change(fields).unwrap();
+    writing
+}
+
+fn until_sent(next: &impl Fn() -> SyncNews, id: u64) {
+    loop {
+        match next() {
+            SyncNews::Sent { draft } if draft == id => return,
+            SyncNews::Sent { draft } => panic!("{draft} was sent"),
+            SyncNews::NotSent { words, .. } => panic!("{words}"),
+            _ => {}
+        }
+    }
+}
+
+/// How many of Alice's drafts on the server are "First words", and how many "Last words".
+fn drafts_on_server() -> [usize; 2] {
+    let mut imap = fixture::Imap::login(&ALICE);
+    imap.run("EXAMINE Drafts", None).unwrap();
+    ["First words", "Last words"].map(|subject| {
+        let found = imap.run(&format!("SEARCH SUBJECT \"{subject}\""), None).unwrap();
+        assert!(found.status.starts_with("OK"), "{}", found.status);
+        let lines = found.untagged.iter();
+        lines
+            .filter_map(|answer| answer.line.strip_prefix("* SEARCH"))
+            .flat_map(str::split_whitespace)
+            .count()
+    })
+}
+
+fn rows(store: &MailStore, folder: u64) -> Vec<ThreadSummary> {
+    let listed = store.conversations(folder, None).unwrap();
+    store
+        .threads(folder, listed.into_iter().map(|listed| listed.id).collect())
+        .unwrap()
+}
+
 /// Bob's account, in step, on a phone of his own.
 fn bobs_phone() -> (TempDir, MailStore) {
     let (directory, phone) = empty();
@@ -533,9 +709,7 @@ fn bobs_phone() -> (TempDir, MailStore) {
 /// The first email in the Inbox about `subject`, downloaded and opened.
 fn opened(store: &MailStore, password: &str, subject: &str) -> OpenedMessage {
     let inbox = folder_of(store, FolderRole::Inbox);
-    let ids = store.conversations(inbox, None).unwrap();
-    let ids = ids.into_iter().map(|listed| listed.id).collect();
-    let mut rows = store.threads(inbox, ids).unwrap().into_iter();
+    let mut rows = rows(store, inbox).into_iter();
     let row = rows.find(|row| row.subject.as_deref() == Some(subject)).unwrap();
     let message = store.conversation(inbox, row.id).unwrap().messages[0].id;
     if store.open_message(message, false).unwrap().body == Body::NotDownloaded {

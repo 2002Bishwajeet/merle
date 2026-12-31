@@ -3,7 +3,10 @@ package email.merle.android.compose
 import email.merle.android.data.PickedFile
 import email.merle.android.data.Words
 import email.merle.core.DraftFile
+import email.merle.core.KeyDecision
 import email.merle.core.Person
+import email.merle.core.SenderKey
+import java.time.Instant
 
 /** What can be done to a message being written, besides typing. */
 sealed interface ComposeAction {
@@ -23,7 +26,17 @@ sealed interface ComposeAction {
 
     data class Encrypt(val isOn: Boolean) : ComposeAction
 
-    data class Send(val asItIs: Boolean = false) : ComposeAction
+    /** The sheet about encryption opened, which says who has a key. */
+    data object CheckKeys : ComposeAction
+
+    data class FindKey(val person: Person) : ComposeAction
+
+    data class Decide(val key: SenderKey, val decision: KeyDecision) : ComposeAction
+
+    /** Sends it now, or [at] a time. */
+    data class Send(val at: Instant? = null) : ComposeAction
+
+    data object SendAnyway : ComposeAction
 
     data object DontSend : ComposeAction
 

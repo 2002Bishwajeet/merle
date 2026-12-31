@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.FailureLine
+import email.merle.android.design.SendLaterSheet
 import email.merle.android.design.isLargeText
 import email.merle.android.design.timeOf
 import email.merle.core.AnswerKind
@@ -65,7 +66,7 @@ fun ComposeContent(
 ) {
     val body = remember { FocusRequester() }
     Scaffold(
-        topBar = { ComposeTopBar(state.state?.saved, state.draft != null, onAction) },
+        topBar = { ComposeTopBar(state.state?.saved, state.draft != null && !state.isSending, onAction) },
         bottomBar = { if (state.draft != null) ComposeBar(state, letter, { body.requestFocus() }, onAction) },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { bars ->
@@ -112,11 +113,14 @@ private fun Letterhead(
     Column(
         modifier.fillMaxWidth().clickable(remember { MutableInteractionSource() }, null) { body.requestFocus() }.padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
+        if (state.isTakenBack) {
+            Text(stringResource(R.string.taken_back), Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         state.failure?.let { FailureLine(it, Modifier.padding(vertical = 12.dp)) }
         if (isShort) {
             ShortRecipients(state.people) { isShort = false }
         } else {
-            AddressFields(state.people, looksUp, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
+            AddressFields(state.people, looksUp, !state.isSending, typed, focus, focused, { focused = it }, { toSubject.requestFocus() }, onAction)
         }
         HorizontalDivider()
         if (looksUp) {
@@ -125,12 +129,12 @@ private fun Letterhead(
             return@Column
         }
         if (!isShort) {
-            SubjectField(subject, toSubject) { body.requestFocus() }
+            SubjectField(subject, toSubject, !state.isSending) { body.requestFocus() }
             HorizontalDivider()
         }
         DraftNotes(state.state?.notes.orEmpty())
-        LetterField(letter, body)
-        for (file in state.state?.files.orEmpty()) DraftFileRow(file) { onAction(ComposeAction.Detach(file)) }
+        LetterField(letter, body, !state.isSending)
+        for (file in state.state?.files.orEmpty()) DraftFileRow(file, !state.isSending) { onAction(ComposeAction.Detach(file)) }
         if (state.attaching > 0) AttachingRow(state.attaching)
         if (draft.signature.isNotEmpty()) {
             Text(
@@ -176,6 +180,14 @@ private fun ComposeTopBar(saved: Instant?, canSend: Boolean, onAction: (ComposeA
         IconButton({ onAction(ComposeAction.Close) }, IconButtonDefaults.shapes()) { Icon(painterResource(R.drawable.ic_close), stringResource(R.string.close)) }
     },
     actions = {
+        var picksTime by rememberSaveable { mutableStateOf(false) }
+        IconButton({ picksTime = true }, IconButtonDefaults.shapes(), enabled = canSend) { Icon(painterResource(R.drawable.ic_calendar_clock), stringResource(R.string.send_later)) }
+        if (picksTime) {
+            SendLaterSheet({ picksTime = false }) {
+                picksTime = false
+                onAction(ComposeAction.Send(it))
+            }
+        }
         Button(
             { onAction(ComposeAction.Send()) },
             ButtonDefaults.shapes(ButtonDefaults.squareShape),

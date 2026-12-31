@@ -2,8 +2,10 @@ import SwiftUI
 
 /// A mailbox with nothing in it, in the desktop's words and with its etching (crates/app/src/quiet.rs).
 struct QuietView: View {
-    let folder: Folder
-    let keepsMail: Bool
+    let headline: LocalizedStringKey
+    var line: LocalizedStringKey?
+    var etching: String?
+    var isInbox = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -11,30 +13,44 @@ struct QuietView: View {
             if let line { Text(line).font(.subheadline).foregroundStyle(Color.mute) }
             if let etching {
                 Etching(name: etching)
-                    .frame(maxWidth: folder.role == .inbox ? .infinity : 220, maxHeight: 320, alignment: .bottomTrailing)
+                    .frame(maxWidth: isInbox ? .infinity : 220, maxHeight: 320, alignment: .bottomTrailing)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.top, folder.role == .inbox ? 96 : 40)
-                    .padding(.horizontal, folder.role == .inbox ? -24 : 0)
+                    .padding(.top, isInbox ? 96 : 40)
+                    .padding(.horizontal, isInbox ? -24 : 0)
             }
         }
         .padding(EdgeInsets(top: 24, leading: 24, bottom: 24, trailing: 24))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private var headline: LocalizedStringKey {
-        switch folder.role {
+extension QuietView {
+    static var scheduled: QuietView {
+        QuietView(
+            headline: "Nothing due to leave.", line: "Mail sent later or while offline waits here. Merle has to be open to send it.", etching: "clock"
+        )
+    }
+
+    init(folder: Folder, keepsMail: Bool) {
+        self.init(headline: folder.quiet, line: folder.quietLine(keepsMail: keepsMail), etching: folder.etching, isInbox: folder.role == .inbox)
+    }
+}
+
+private extension Folder {
+    var quiet: LocalizedStringKey {
+        switch role {
         case .inbox: "No mail waiting."
         case .sent: "Nothing in Sent."
         case .drafts: "Nothing half-written."
         case .archive: "Nothing filed away."
         case .junk: "Nothing caught."
         case .trash: "Nothing thrown out."
-        case .other: "Nothing in \(folder.name)."
+        case .other: "Nothing in \(name)."
         }
     }
 
-    private var line: LocalizedStringKey? {
-        switch folder.role {
+    func quietLine(keepsMail: Bool) -> LocalizedStringKey? {
+        switch role {
         case .inbox: keepsMail ? "What you kept is in Archive." : nil
         case .sent: "A copy of every letter you send is kept here."
         case .drafts: "Close a letter before sending it and it waits here."
@@ -45,8 +61,8 @@ struct QuietView: View {
         }
     }
 
-    private var etching: String? {
-        switch folder.role {
+    var etching: String? {
+        switch role {
         case .inbox: "birds"
         case .sent: "arch"
         case .drafts: "tracery"

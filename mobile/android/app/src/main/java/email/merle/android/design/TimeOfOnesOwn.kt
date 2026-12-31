@@ -1,4 +1,4 @@
-package email.merle.android.reader
+package email.merle.android.design
 
 import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Column
@@ -21,6 +21,7 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,18 +33,16 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.isLargeText
-import email.merle.android.design.momentOf
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 
-/** A day and then a time to snooze until, neither of them past. */
+/** A day and then a time of one's own, neither of them past, and the [action] that is for. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SnoozePicker(close: () -> Unit, snooze: (Instant) -> Unit) {
+fun TimeOfOnesOwn(action: String, close: () -> Unit, choose: (Instant) -> Unit) {
     var hasDay by rememberSaveable { mutableStateOf(false) }
     val dates = rememberDatePickerState(LocalDate.now().plusDays(1).pickerMillis, selectableDates = FromToday)
     val times = rememberTimePickerState(8, 0, DateFormat.is24HourFormat(LocalContext.current))
@@ -56,13 +55,19 @@ fun SnoozePicker(close: () -> Unit, snooze: (Instant) -> Unit) {
         ) { DatePicker(dates, Modifier.verticalScroll(rememberScrollState())) }
         return
     }
-    val until = momentIn(ZoneId.systemDefault(), day, times.hour, times.minute)
-    val isAhead = until > Instant.now()
+    val picked = momentIn(ZoneId.systemDefault(), day, times.hour, times.minute)
+    var now by remember(picked) { mutableStateOf(Instant.now()) }
+    val isAhead = picked > now
     val isLow = LocalWindowInfo.current.containerDpSize.height < TimePickerDialogDefaults.MinHeightForTimePicker
     TimePickerDialog(
         onDismissRequest = close,
-        confirmButton = { TextButton({ snooze(until) }, enabled = isAhead) { Text(stringResource(R.string.snooze_now)) } },
-        title = { Text(momentOf(LocalContext.current, until), Modifier.padding(bottom = 16.dp), style = MaterialTheme.typography.labelLarge) },
+        confirmButton = {
+            TextButton({
+                now = Instant.now()
+                if (picked > now) choose(picked)
+            }, enabled = isAhead) { Text(action) }
+        },
+        title = { Text(momentOf(LocalContext.current, picked), Modifier.padding(bottom = 16.dp), style = MaterialTheme.typography.labelLarge) },
         dismissButton = { TextButton({ hasDay = false }) { Text(stringResource(R.string.back)) } },
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {

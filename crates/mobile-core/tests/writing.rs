@@ -1,9 +1,11 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
+use mail_store::{Key, Store};
 use mobile_core::{
-    AnswerKind, Draft, DraftFields, FolderRole, Look, MailError, MailStore, Mark, Person, RichText, Writing,
-    typed_people,
+    AnswerKind, Draft, DraftFields, FolderRole, KeyDecision, Leaving, Look, MailError, MailStore, Mark,
+    Person, RecipientKey, RichText, Writing, typed_people,
 };
 use tempfile::TempDir;
 
@@ -17,6 +19,12 @@ fn samples() -> (TempDir, Arc<MailStore>) {
     let store = open(directory.path());
     store.add_sample_mail(9).unwrap();
     (directory, store)
+}
+
+/// The store itself, as a sync opens it beside the app.
+fn beside(directory: &TempDir) -> Store {
+    let path = directory.path().join("mail.db");
+    Store::open(&path, &Key::from_bytes([0x11; 32])).unwrap()
 }
 
 fn account(store: &MailStore) -> u64 {
@@ -113,7 +121,10 @@ fn a_message_nothing_was_written_in_leaves_nothing_behind() {
     let id = untouched.draft().unwrap().id;
     assert!(untouched.state().blank);
     assert!(!untouched.put_away().unwrap());
-    assert!(matches!(untouched.send(), Err(MailError::Gone)), "it isn't sent");
+    assert!(
+        matches!(untouched.send(None), Err(MailError::Gone)),
+        "it isn't sent"
+    );
     assert!(matches!(store.clone().open_draft(id), Err(MailError::Gone)));
 
     let emptied = store.clone().write(account).unwrap();
@@ -236,7 +247,7 @@ fn a_message_goes_encrypted_when_everyone_has_a_key_until_the_user_says_otherwis
 
     // Asked for, it stays on, and the message doesn't go to someone without a key.
     assert!(writing.set_encrypted(true).unwrap().encrypted);
-    let refused = writing.send();
+    let refused = writing.send(None);
     assert!(matches!(&refused, Err(MailError::CannotSend { why }) if why.contains("nobody@example.org")));
     let state = changed(&writing, |fields| {
         fields.to = people("ines@example.org");
@@ -247,6 +258,42 @@ fn a_message_goes_encrypted_when_everyone_has_a_key_until_the_user_says_otherwis
     assert!(!state.encrypted && state.problem.is_none());
     let state = changed(&writing, |fields| fields.bcc.clear());
     assert!(!state.encrypted, "the user turned it off");
+}
+
+#[test]
+fn a_message_the_screen_calls_encrypted_is_not_sent_in_the_clear_unasked() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    let state = changed(&writing, |fields| {
+        fields.to = people("ines@example.org");
+        fields.subject = "The keys".to_owned();
+    });
+    assert_eq!(writing.question(state.encrypted, false), None);
+
+    changed(&writing, |fields| {
+        fields.cc = people("Nora Lindqvist <nora@example.org>");
+    });
+    let why = "It won't be encrypted. Everyone needs a key before Merle can encrypt. Nora has none that Merle knows.";
+    for as_it_is in [false, true] {
+        assert_eq!(
+            writing.question(state.encrypted, as_it_is).as_deref(),
+            Some(why),
+            "said to send it as it is: {as_it_is}"
+        );
+    }
+    assert_eq!(writing.question(false, false), None, "the screen says so already");
+
+    changed(&writing, |fields| {
+        fields.bcc = std::mem::take(&mut fields.to);
+        fields.cc = people("carol@example.net");
+        fields.subject.clear();
+    });
+    assert_eq!(
+        writing.question(true, false).unwrap(),
+        "It won't be encrypted. Bcc recipients can't read encrypted mail. It has no subject."
+    );
+    writing.set_encrypted(false).unwrap();
+    assert_eq!(writing.question(true, true), None, "the user turned it off");
 }
 
 #[test]
@@ -266,20 +313,21 @@ fn a_message_that_cannot_go_says_why_and_one_handed_over_can_be_taken_back() {
     let account = account(&store);
     let writing = store.clone().write(account).unwrap();
     changed(&writing, |fields| fields.body = text("I attached the plan."));
-    let refused = writing.send().unwrap_err().to_string();
+    let refused = writing.send(None).unwrap_err().to_string();
     assert_eq!(refused, "Add a recipient to send the message.");
     let state = changed(&writing, |fields| fields.to = people("nobody@example"));
     assert!(state.problem.unwrap().contains("nobody@example"));
     let state = changed(&writing, |fields| fields.to = people("nobody@example.org"));
     assert_eq!(state.problem, None);
     assert_eq!(
-        state.question.unwrap(),
+        writing.question(state.encrypted, false).unwrap(),
         "It has no subject. It mentions an attachment, and no file is attached."
     );
 
-    writing.send().unwrap();
+    assert_eq!(writing.question(state.encrypted, true), None);
+    writing.send(None).unwrap();
     assert!(store.drafts_here(account).unwrap().is_empty(), "it is being sent");
-    assert!(matches!(writing.send(), Err(MailError::Gone)));
+    assert!(matches!(writing.send(None), Err(MailError::Gone)));
     changed(&writing, |fields| fields.body = text("too late"));
     writing.put_away().unwrap();
     let Draft { id, .. } = writing.draft().unwrap();
@@ -305,6 +353,64 @@ fn a_message_begun_elsewhere_goes_on_here_and_stays_one_message() {
         store.edit_draft(inbox, thread, None),
         Err(MailError::Gone)
     ));
+}
+
+#[test]
+fn a_changed_draft_that_goes_to_trash_is_not_saved_to_drafts_after() {
+    let (directory, store) = samples();
+    let drafts = folder(&store, FolderRole::Drafts);
+    let (thread, _) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
+    let waiting = || {
+        let beside = beside(&directory);
+        let next = beside.next_action(engine::AccountId(account(&store))).unwrap();
+        next.map(|queued| queued.action)
+    };
+    for to_the_folder in [false, true] {
+        let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
+        changed(&writing, |fields| {
+            fields.subject = format!("Lease {to_the_folder}");
+        });
+        assert!(writing.put_away().unwrap());
+        assert!(matches!(waiting(), Some(engine::Action::AppendDraft { .. })));
+
+        let trash = folder(&store, FolderRole::Trash);
+        let trashed = match to_the_folder {
+            true => store.move_to(drafts, thread, trash),
+            false => store.trash(drafts, thread),
+        };
+        assert!(matches!(waiting(), Some(engine::Action::Move { .. })));
+        store.undo(&trashed.unwrap()).unwrap();
+        assert!(
+            matches!(waiting(), Some(engine::Action::AppendDraft { .. })),
+            "the server gets what was written last"
+        );
+        let back = store.clone().edit_draft(drafts, thread, None).unwrap();
+        assert_eq!(
+            back.draft().unwrap().fields.subject,
+            format!("Lease {to_the_folder}")
+        );
+        back.put_away().unwrap();
+    }
+}
+
+#[test]
+fn a_draft_left_in_trash_is_gone_once_the_app_starts_again() {
+    let (directory, store) = samples();
+    let drafts = folder(&store, FolderRole::Drafts);
+    let (thread, _) = conversation(&store, FolderRole::Drafts, "Questions about the lease");
+    let writing = store.clone().edit_draft(drafts, thread, None).unwrap();
+    changed(&writing, |fields| fields.subject = "Lease".into());
+    assert!(writing.put_away().unwrap());
+    let trashed = store.trash(drafts, thread).unwrap();
+    drop((writing, store));
+    let store = open(directory.path());
+    store.undo(&trashed).unwrap();
+    let begun = store.edit_draft(drafts, thread, None).unwrap();
+    let subject = begun.draft().unwrap().fields.subject;
+    assert_eq!(
+        subject, "Questions about the lease",
+        "only the server's copy is left"
+    );
 }
 
 #[test]
@@ -371,4 +477,319 @@ fn files_no_server_would_take_are_refused_before_they_are_copied() {
         Err(MailError::FilesTooLarge { megabytes: 100 })
     ));
     assert!(writing.state().blank);
+}
+
+/// A message to Nora, handed over to go `at`. Gives its id.
+fn handed_over(store: &Arc<MailStore>, subject: &str, at: Option<SystemTime>) -> u64 {
+    let writing = store.clone().write(account(store)).unwrap();
+    changed(&writing, |fields| {
+        fields.to = people("nora@example.org");
+        fields.subject = subject.to_owned();
+    });
+    writing.send(at).unwrap();
+    writing.draft().unwrap().id
+}
+
+fn scheduled(store: &MailStore) -> Vec<(u64, Leaving)> {
+    let groups = store.scheduled().unwrap().into_iter();
+    groups
+        .flat_map(|group| {
+            group
+                .messages
+                .into_iter()
+                .map(move |message| (message.id, group.leaving))
+        })
+        .collect()
+}
+
+/// In whole seconds, as the store keeps it.
+fn tomorrow() -> SystemTime {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    SystemTime::UNIX_EPOCH + Duration::from_secs(now.as_secs() + 86_400)
+}
+
+#[test]
+fn a_sent_message_waits_for_undo_and_leaving_the_app_ends_the_wait() {
+    let (directory, store) = samples();
+    assert_eq!(store.undo_seconds().unwrap(), 10);
+    store.set_undo_seconds(30).unwrap();
+    assert_eq!(store.undo_seconds().unwrap(), 30);
+
+    let sent_at = SystemTime::now();
+    let undone = handed_over(&store, "Undone", None);
+    let leaves = beside(&directory).next_send_at(engine::AccountId(account(&store)));
+    let wait = leaves.unwrap().unwrap().duration_since(sent_at).unwrap();
+    assert!((30..=32).contains(&wait.as_secs()), "{wait:?}");
+    assert_eq!(scheduled(&store), [], "it can still be undone");
+    let back = store.clone().open_draft(undone).unwrap();
+    assert_eq!(back.draft().unwrap().fields.subject, "Undone");
+    assert!(back.taken_back(), "it may have been opened from Drafts");
+    assert!(!store.clone().open_draft(undone).unwrap().taken_back());
+    assert_eq!(store.send_undoable_now().unwrap(), 0, "it isn't being sent");
+
+    let sent = handed_over(&store, "Sent", None);
+    let later = tomorrow();
+    let kept = handed_over(&store, "Later", Some(later));
+    assert_eq!(store.send_undoable_now().unwrap(), 1);
+    assert_eq!(
+        scheduled(&store),
+        [(sent, Leaving::WhenOnline), (kept, Leaving::At { at: later })]
+    );
+}
+
+#[test]
+fn a_message_that_is_due_counts_as_being_sent_until_it_is_gone() {
+    let (directory, store) = samples();
+    // Whether it is being sent while the server can be reached, and while it can't.
+    let sending = || [true, false].map(|online| store.is_sending(online).unwrap());
+    handed_over(&store, "Tomorrow", Some(tomorrow()));
+    let draft = handed_over(&store, "Now", None);
+    assert_eq!(sending(), [false, false], "one can be undone, one has its time");
+    store.send_undoable_now().unwrap();
+    assert_eq!(sending(), [true, false]);
+
+    let account = engine::AccountId(account(&store));
+    let mut sync = beside(&directory);
+    let taken = sync.take_drafts_due(account, SystemTime::now()).unwrap();
+    assert_eq!(taken.iter().map(|taken| taken.id).collect::<Vec<_>>(), [draft]);
+    assert_eq!(sending(), [true, true]);
+    sync.set_uncertain(draft, true).unwrap();
+    assert_eq!(sending(), [true, true], "the server is being given it");
+    sync.set_uncertain(draft, false).unwrap();
+    sync.leave_waiting(account).unwrap();
+    assert_eq!(sending(), [true, false], "it is tried again");
+    sync.remove_draft(draft).unwrap();
+    assert_eq!(sending(), [false, false]);
+}
+
+#[test]
+fn a_scheduled_message_can_be_changed_moved_or_sent_now() {
+    let (_directory, store) = samples();
+    let at = tomorrow();
+    let draft = handed_over(&store, "Lisbon in March", Some(at));
+    let row = store.scheduled().unwrap().remove(0).messages.remove(0);
+    assert_eq!(
+        (row.id, row.subject.as_deref(), row.person.email.as_str()),
+        (draft, Some("Lisbon in March"), "nora@example.org")
+    );
+
+    let later = at + Duration::from_secs(3_600);
+    store.send_at(draft, Some(later)).unwrap();
+    assert_eq!(scheduled(&store), [(draft, Leaving::At { at: later })]);
+
+    let writing = store.clone().open_draft(draft).unwrap();
+    assert_eq!(scheduled(&store), [], "it is being written again");
+    assert!(writing.taken_back());
+    assert!(matches!(store.send_at(draft, None), Err(MailError::Gone)));
+    writing.send(Some(at)).unwrap();
+
+    store.send_at(draft, None).unwrap();
+    assert_eq!(scheduled(&store), [(draft, Leaving::WhenOnline)]);
+    assert!(matches!(store.send_at(draft + 1, None), Err(MailError::Gone)));
+}
+
+#[test]
+fn a_time_that_has_passed_while_it_was_picked_sends_nothing() {
+    let (_directory, store) = samples();
+    let passed = SystemTime::now() - Duration::from_secs(60);
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("nora@example.org"));
+    assert!(matches!(
+        writing.send(Some(passed)),
+        Err(MailError::CannotDo { .. })
+    ));
+    assert_eq!(scheduled(&store), []);
+    let at = tomorrow();
+    assert_eq!(writing.send(Some(at)).unwrap(), at, "it can still be sent");
+
+    let draft = writing.draft().unwrap().id;
+    assert!(matches!(
+        store.send_at(draft, Some(passed)),
+        Err(MailError::CannotDo { .. })
+    ));
+    assert_eq!(scheduled(&store), [(draft, Leaving::At { at })]);
+}
+
+#[test]
+fn sending_says_when_the_time_to_undo_is_over() {
+    let (directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("nora@example.org"));
+    let leaves = writing.send(None).unwrap();
+    let kept = beside(&directory).next_send_at(engine::AccountId(account(&store)));
+    assert_eq!(kept.unwrap(), Some(leaves));
+}
+
+#[test]
+fn what_goes_out_in_the_same_minute_or_waits_for_the_server_is_one_group() {
+    let (_directory, store) = samples();
+    let minute = tomorrow()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 60;
+    let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(minute * 60 + seconds);
+    let first = handed_over(&store, "First", Some(at(1)));
+    let next_minute = handed_over(&store, "Next minute", Some(at(60)));
+    let second = handed_over(&store, "Second", Some(at(59)));
+    let waiting = [
+        handed_over(&store, "Waiting", None),
+        handed_over(&store, "Waiting too", None),
+    ];
+    store.send_undoable_now().unwrap();
+    let groups = store.scheduled().unwrap().into_iter();
+    let ids = groups.map(|group| {
+        group
+            .messages
+            .iter()
+            .map(|message| message.id)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ids.collect::<Vec<_>>(),
+        [waiting.to_vec(), vec![first, second], vec![next_minute]]
+    );
+}
+
+#[test]
+fn a_scheduled_message_is_deleted_and_one_being_written_is_not() {
+    let (_directory, store) = samples();
+    let draft = handed_over(&store, "Never mind", Some(tomorrow()));
+    store.delete_scheduled(draft).unwrap();
+    assert_eq!(scheduled(&store), []);
+    assert!(
+        store.clone().open_draft(draft).is_err(),
+        "it isn't left in Drafts"
+    );
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.subject = "Kept".to_owned());
+    let kept = writing.draft().unwrap().id;
+    assert!(matches!(store.delete_scheduled(kept), Err(MailError::Gone)));
+    assert!(store.open_draft(kept).is_ok());
+}
+
+#[test]
+fn why_a_message_is_encrypted_or_not_is_said() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    let to = |typed: &str| {
+        changed(&writing, |fields| fields.to = people(typed));
+        writing.state().encryption
+    };
+    let rule = "Everyone needs a key before Merle can encrypt.";
+    assert_eq!(writing.state().encryption, rule);
+    let nora = "Nora Lindqvist <nora@example.org>";
+    assert_eq!(to(nora), format!("{rule} Nora has none that Merle knows."));
+    assert_eq!(
+        to(&format!(
+            "{nora}, pim@example.org, \"Conti, Paola\" <paola@example.net>, ines@example.org"
+        )),
+        format!("{rule} Nora, pim@example.org and Conti, Paola have none that Merle knows.")
+    );
+    store.find_key("paola@example.net").unwrap();
+    writing.check_keys().unwrap();
+    assert_eq!(to("paola@example.net"), rule, "hers was found and isn't in use");
+    assert_eq!(to("ines@example.org"), "Only the people it goes to can read it.");
+    let off = writing.set_encrypted(false).unwrap();
+    assert_eq!(off.encryption, "Everyone has a key, so Merle can encrypt it.");
+}
+
+#[test]
+fn someone_in_two_fields_is_named_once_by_their_first_name() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| {
+        fields.to = people("Nora Lindqvist <nora@example.org>");
+        fields.cc = people("NORA@example.org, pim@example.org");
+    });
+    let given: Vec<_> = writing.recipients().into_iter().map(|to| to.given).collect();
+    assert_eq!(given, ["Nora", "pim@example.org"]);
+}
+
+#[test]
+fn everyone_a_message_goes_to_is_named_with_their_key() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| {
+        fields.to = people("ines@example.org");
+        fields.cc = people("nora@example.org, carol@exam");
+    });
+    let keys = || {
+        let recipients = writing.recipients().into_iter();
+        let keys = recipients.map(|to| (to.person.email, to.key));
+        keys.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        keys(),
+        [
+            ("ines@example.org".to_owned(), RecipientKey::Ready),
+            (
+                "nora@example.org".to_owned(),
+                RecipientKey::Missing {
+                    domain: "example.org".to_owned()
+                }
+            )
+        ]
+    );
+
+    // A rejected key counts as none, and one taken back into use counts at once.
+    let (_, message) = conversation(&store, FolderRole::Inbox, "Keys to the flat");
+    let key = store
+        .open_message(message, false)
+        .unwrap()
+        .protection
+        .unwrap()
+        .key
+        .unwrap();
+    let decide = |decision| {
+        store
+            .decide_key("ines@example.org", key.fingerprint.clone(), decision)
+            .unwrap();
+        writing.check_keys().unwrap()
+    };
+    decide(KeyDecision::Rejected);
+    assert!(matches!(keys()[0].1, RecipientKey::Missing { .. }));
+    changed(&writing, |fields| fields.cc.clear());
+    assert!(
+        decide(KeyDecision::Accepted).encrypted,
+        "everyone has a key again"
+    );
+    assert_eq!(keys()[0].1, RecipientKey::Ready);
+}
+
+#[test]
+fn a_key_found_online_is_used_once_it_is_accepted() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("paola@example.net"));
+    let key = || writing.recipients().remove(0).key;
+    let missing = RecipientKey::Missing {
+        domain: "example.net".to_owned(),
+    };
+    assert_eq!(key(), missing);
+
+    assert_eq!(store.find_key("Paola@example.net").unwrap(), None);
+    assert!(!writing.check_keys().unwrap().encrypted, "nobody accepted it");
+    let RecipientKey::NotInUse { key: found } = key() else {
+        panic!("it isn't kept: {:?}", key());
+    };
+    assert_eq!(found.email, "paola@example.net");
+    store
+        .decide_key("paola@example.net", found.fingerprint, KeyDecision::Accepted)
+        .unwrap();
+    assert!(writing.check_keys().unwrap().encrypted);
+    assert_eq!(key(), RecipientKey::Ready);
+
+    let kept = store.find_key("paola@example.net").unwrap().unwrap();
+    assert!(
+        kept.ends_with("but kept the one you already decided on."),
+        "{kept}"
+    );
+    let nothing = store.find_key("nora@example.org").unwrap();
+    assert_eq!(nothing.as_deref(), Some("No key found for nora@example.org."));
+    let failed = store.find_key("offline@example.net").unwrap_err().to_string();
+    assert_eq!(
+        failed,
+        "Merle couldn't look for the key of offline@example.net. Try again once this phone is online."
+    );
 }

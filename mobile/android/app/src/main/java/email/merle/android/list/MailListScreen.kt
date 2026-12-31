@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -37,6 +38,7 @@ import email.merle.android.R
 import email.merle.android.data.Unsent
 import email.merle.android.design.Choices
 import email.merle.android.design.dayHeading
+import email.merle.android.design.momentOf
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.android.session.trouble
@@ -48,13 +50,18 @@ fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val signedIn by session.uiState.collectAsStateWithLifecycle()
     val unsent by viewModel.unsent.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     MailListContent(state, signedIn.link, unsent) { action ->
         when (action) {
             is MailListAction.ChooseFolder -> viewModel.choose(action.folder)
+            MailListAction.OpenScheduled -> viewModel.openScheduled()
             is MailListAction.ChooseTab -> viewModel.choose(action.tab)
             is MailListAction.Show -> viewModel.show(action.position)
             is MailListAction.Go -> go(action)
             is MailListAction.Archive -> viewModel.archive(action.thread, action.folder)
+            is MailListAction.SendNow -> viewModel.sendNow(action.draft)
+            is MailListAction.Reschedule -> viewModel.reschedule(action.draft, action.at, momentOf(context, action.at))
+            is MailListAction.DeleteScheduled -> viewModel.deleteScheduled(action.draft)
             MailListAction.CheckNow -> {
                 viewModel.showChecking()
                 session.checkNow()
@@ -101,10 +108,15 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
                     if (link.trouble != null) item("no mailboxes") { SyncNotice(link) { onAction(MailListAction.SignInAgain) } }
                     return@LazyColumn
                 }
-                item("heading") { MailboxHeading(folder, link) { choosesMailbox = true } }
+                item("heading") { MailboxHeading(state.title, state.status, link) { choosesMailbox = true } }
                 item("sync") { SyncNotice(link) { onAction(MailListAction.SignInAgain) } }
                 items(unsent, { "unsent ${it.draft}" }) {
                     StandingNotice(stringResource(R.string.not_sent, it.reason), stringResource(R.string.open_unsent)) { onAction(MailListAction.OpenDraft(it.draft)) }
+                }
+                if (state.isScheduledOpen) {
+                    if (state.isRead && state.scheduled.isEmpty()) item("empty") { EmptyScheduled() }
+                    scheduledLines(state.scheduled, link, onAction)
+                    return@LazyColumn
                 }
                 if (folder.role == FolderRole.INBOX && state.tabs.size > 1) {
                     stickyHeader("tabs") {
@@ -147,9 +159,9 @@ fun MailListContent(state: MailListUiState, link: Link, unsent: List<Unsent> = e
         }
     }
     if (choosesMailbox) {
-        MailboxesSheet(state.folders, state.folder, { choosesMailbox = false }) {
+        MailboxesSheet(state, { choosesMailbox = false }) {
             scroll.requestScrollToItem(0)
-            onAction(MailListAction.ChooseFolder(it))
+            onAction(it)
         }
     }
 }
@@ -158,6 +170,17 @@ private val Line.key: Any
     get() = when (this) {
         is Line.Day -> date.toString()
         is Line.Thread -> id.toLong()
+    }
+
+private val MailListUiState.title: String
+    @Composable get() = if (isScheduledOpen) stringResource(R.string.scheduled) else folder?.title.orEmpty()
+
+/** How full the mailbox shown is, and how fresh. */
+private val MailListUiState.status: String
+    @Composable get() = when {
+        !isScheduledOpen -> folder?.status.orEmpty()
+        scheduled.isEmpty() -> ""
+        else -> stringResource(R.string.waiting_count, scheduledCount.toString())
     }
 
 /** The corners of the row at [position]: round at the ends of its day. */

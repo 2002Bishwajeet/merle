@@ -5,7 +5,9 @@ import email.merle.android.data.Words
 import email.merle.core.Draft
 import email.merle.core.DraftState
 import email.merle.core.Person
+import email.merle.core.Recipient
 import email.merle.core.Suggestion
+import java.time.Instant
 
 /** Where a message can go to. */
 enum class Recipients { To, Cc, Bcc }
@@ -25,12 +27,25 @@ data class ComposeUiState(
     val isWhole: Boolean = false,
     /** What went wrong with the message itself: it wasn't sent, or can't be kept. */
     val failure: Words? = null,
-    /** Whether to send it as it is was asked. */
-    val asks: Boolean = false,
+    /** It was to go out by itself, and doesn't any more. */
+    val isTakenBack: Boolean = false,
+    /** Who it goes to, and whether each has a key; read once the sheet that shows it is open. */
+    val recipients: List<Recipient> = emptyList(),
+    /** The addresses whose keys are being looked for online. */
+    val searched: Set<String> = emptySet(),
+    /** Why no key came of looking, by address. */
+    val unfound: Map<String, Words> = emptyMap(),
+    /** What is asked before it is sent as it is. */
+    val question: String? = null,
+    /** It is being handed over, which waits for its files. */
+    val isSending: Boolean = false,
     val ending: Ending? = null,
 ) {
     sealed interface Ending {
         data object Sent : Ending
+
+        /** The message [draft] goes out [at] that time. */
+        data class Scheduled(val draft: ULong, val at: Instant) : Ending
 
         data object InDrafts : Ending
 

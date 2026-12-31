@@ -28,7 +28,7 @@ import email.merle.core.DraftFile
 
 /** A file that goes with the message. */
 @Composable
-fun DraftFileRow(file: DraftFile, remove: () -> Unit) = Surface(
+fun DraftFileRow(file: DraftFile, isEditable: Boolean, remove: () -> Unit) = Surface(
     Modifier.padding(top = 12.dp).fillMaxWidth(),
     MaterialTheme.shapes.medium,
     MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -39,8 +39,8 @@ fun DraftFileRow(file: DraftFile, remove: () -> Unit) = Surface(
             Text(file.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.MiddleEllipsis)
             Text(fileDetails(LocalContext.current, file.name, file.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        IconButton(remove, IconButtonDefaults.shapes()) {
-            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.remove, file.name), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        IconButton(remove, IconButtonDefaults.shapes(), enabled = isEditable, colors = IconButtonDefaults.iconButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.remove, file.name))
         }
     }
 }

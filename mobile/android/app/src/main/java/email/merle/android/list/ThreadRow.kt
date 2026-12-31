@@ -40,22 +40,36 @@ import email.merle.core.ThreadSummary
 
 /**
  * A conversation in the list, and [time] when it was written to last. [thread] is null until its row is loaded. A [note]
- * takes the place of its preview, and shows at any text size.
+ * takes the place of its preview, and shows at any text size. Holding it asks for [more], which TalkBack has as [actions].
  */
 @Composable
-fun ThreadRow(thread: ThreadSummary?, shapes: ListItemShapes, archive: (() -> Unit)?, time: String = thread?.date?.let { timeOf(it) }.orEmpty(), note: String? = null, open: () -> Unit) {
+fun ThreadRow(
+    thread: ThreadSummary?,
+    shapes: ListItemShapes,
+    archive: (() -> Unit)?,
+    time: String = thread?.date?.let { timeOf(it) }.orEmpty(),
+    note: String? = null,
+    isEnabled: Boolean = true,
+    more: (() -> Unit)? = null,
+    actions: List<CustomAccessibilityAction> = emptyList(),
+    open: () -> Unit,
+) {
     val isLarge = isLargeText
     val spoken = spokenOf(thread, time, note)
     val archiveLabel = stringResource(R.string.archive)
+    val all = listOfNotNull(archive?.let { CustomAccessibilityAction(archiveLabel) { it(); true } }) + actions
     SegmentedListItem(
         onClick = open,
         shapes = shapes,
         modifier = Modifier.fillMaxWidth().semantics {
             contentDescription = spoken
-            if (archive != null) customActions = listOf(CustomAccessibilityAction(archiveLabel) { archive(); true })
+            if (all.isNotEmpty()) customActions = all
         },
+        enabled = isEnabled,
         leadingContent = if (isLarge) null else ({ Sender(thread) }),
         verticalAlignment = Alignment.CenterVertically,
+        onLongClick = more,
+        onLongClickLabel = stringResource(R.string.more).takeIf { more != null },
     ) {
         // The largest text has a line for each thing, and no avatar or preview.
         Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread, time, note) else ShortText(thread, time, note) }
@@ -129,10 +143,12 @@ private fun ShortText(thread: ThreadSummary?, time: String, note: String?) = Col
 private fun TallText(thread: ThreadSummary?, time: String, note: String?) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
     val isUnread = thread?.unread == true
     Text(thread?.person?.name.orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = thread.weight, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (isUnread) Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
-        Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
+    if (thread == null || time.isNotEmpty() || isUnread || thread.starred) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (isUnread) Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
+            Text(time, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
+        }
     }
     Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 3, overflow = TextOverflow.Ellipsis)
     if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

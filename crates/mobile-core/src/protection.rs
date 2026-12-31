@@ -234,7 +234,7 @@ fn gaps(trust: &Trust) -> impl Iterator<Item = Fact> {
     })
 }
 
-fn sender_key(from: &Address, store: &Store) -> Option<SenderKey> {
+pub(crate) fn sender_key(from: &Address, store: &Store) -> Option<SenderKey> {
     let kept = store.public_key(&from.email).ok()??;
     let fingerprint = PublicKey::from_bytes(&kept.key).ok()?.fingerprint().0;
     let letters: Vec<char> = fingerprint.chars().collect();

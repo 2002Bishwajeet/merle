@@ -6,11 +6,7 @@ import Testing
 @MainActor
 struct SessionTests {
     private func signedIn() async throws -> Session {
-        let session = Session {
-            let mail = try Mail.forTests()
-            try await mail.addSamples(20)
-            return mail
-        }
+        let session = Session { try await Mail.withSamples(20) }
         await session.load()
         return session
     }
@@ -84,27 +80,44 @@ struct SessionTests {
 
     @Test func theSyncGoesOnInTheBackgroundUntilWhatWasHandedOverIsSent() async throws {
         let session = try await signedIn()
+        let list = try #require(session.shownList)
+        /// Hands a message over on screen, with a sync that goes well as far as the session hears.
+        func sent() async throws -> UInt64 {
+            session.hear(.inStep)
+            session.isOnScreen(true)
+            try await until { session.link.stopped != nil }
+            session.hear(.inStep)
+            let composer = try await list.mail.newMessage()
+            composer.typed[.to] = "nora@example.org"
+            await composer.send(at: .now.addingTimeInterval(86_400), asItIs: true)
+            await session.sendNow(composer.draft.id)
+            return composer.draft.id
+        }
         session.isOnScreen(true)
         session.isOnScreen(false)
-        #expect(!session.isFinishing, "there is nothing to send")
+        // There is nothing to send.
+        try await until { !session.isFinishing }
 
-        session.isOnScreen(true)
-        session.handedOver(7)
+        let id = try await sent()
         session.isOnScreen(false)
-        #expect(session.isFinishing)
         session.hear(.changed)
+        try await Task.sleep(for: .milliseconds(300))
         #expect(session.isFinishing)
-        session.hear(.sent(draft: 7))
-        #expect(!session.isFinishing)
+        // What went out is no longer in the store.
+        try await list.mail.deleteScheduled(id)
+        session.hear(.sent(draft: id))
+        try await until { !session.isFinishing }
 
-        session.isOnScreen(true)
-        session.handedOver(8)
+        _ = try await sent()
         session.isOnScreen(false)
         session.isOnScreen(true)
         #expect(!session.isFinishing, "it is on screen again")
         session.isOnScreen(false)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(session.isFinishing)
         session.hear(.waiting(reason: "no network"))
-        #expect(!session.isFinishing, "it can't be sent now")
+        // It can't be sent now.
+        try await until { !session.isFinishing }
     }
 
     @Test func aMissingPasswordAsksToSignInAgain() async throws {

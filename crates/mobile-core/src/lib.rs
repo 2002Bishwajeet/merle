@@ -7,6 +7,7 @@ mod attachments;
 mod compose;
 mod filing;
 mod invitation;
+mod keys;
 mod paper;
 mod protection;
 mod reader;
@@ -14,15 +15,18 @@ mod rich;
 #[cfg(feature = "sample")]
 mod sample;
 mod search;
+mod sending;
 mod servers;
 mod session;
 mod sync;
+mod tabs;
 #[cfg(all(test, feature = "sample"))]
 mod testing;
 mod unsubscribe;
 
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use engine::{Account, AccountId, Address, Category, Mailbox, MailboxId, MailboxRole, ThreadId};
@@ -30,23 +34,25 @@ use mail_service::avatar;
 use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
 
-pub use actions::Undoable;
+pub use actions::{Chosen, ListAction, Undoable};
 pub use attachments::{AttachedFile, FileDownload, FileKind};
 pub use compose::{
-    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Suggestion, TypedPeople,
-    Writing, typed_people,
+    AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Recipient, RecipientKey,
+    Suggestion, TypedPeople, Writing, typed_people,
 };
-pub use filing::{SnoozeTime, snooze_times};
+pub use filing::{SnoozeTime, SnoozedThread, snooze_times};
 pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
 pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
+pub use sending::{Leaving, ScheduledGroup};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
 pub use session::{SyncNews, SyncWatcher, Syncing};
 pub use sync::Servers;
+pub use tabs::{MailRule, TabSettings};
 pub use unsubscribe::{UnsubscribeOffer, UnsubscribeWay};
 
 uniffi::setup_scaffolding!("merle");
@@ -112,6 +118,9 @@ impl From<mail_store::Error> for MailError {
     fn from(error: mail_store::Error) -> Self {
         match error {
             mail_store::Error::WrongKey => Self::WrongKey,
+            mail_store::Error::Tab(refused) => Self::CannotDo {
+                why: refused.to_string(),
+            },
             other => Self::Store {
                 reason: other.to_string(),
             },
@@ -179,6 +188,7 @@ pub struct InboxTab {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Listed {
     pub id: u64,
+    pub folder: u64,
     pub date: Option<SystemTime>,
 }
 
@@ -229,6 +239,8 @@ pub struct MailStore {
     store: Mutex<Store>,
     /// Where it is, for the connections a sync opens beside it.
     place: (PathBuf, Key),
+    /// The messages the news said are waiting for the server, so it says so once for each.
+    queued: Arc<Mutex<HashSet<u64>>>,
 }
 
 #[uniffi::export]
@@ -243,10 +255,13 @@ impl MailStore {
             length: u64::try_from(key.len()).unwrap_or(u64::MAX),
         })?;
         let place = (PathBuf::from(path), Key::from_bytes(*bytes));
-        let store = Store::open(&place.0, &place.1)?;
+        let mut store = Store::open(&place.0, &place.1)?;
+        // No undo is on offer yet. What can't be deleted now is at the next start.
+        store.forget_trashed_drafts().ok();
         Ok(Self {
             store: Mutex::new(store),
             place,
+            queued: Arc::default(),
         })
     }
 
@@ -301,34 +316,45 @@ impl MailStore {
     }
 
     /// The conversations in `folder`, newest first; of the Inbox, only those under `tab`. A list keeps
-    /// these and asks for the rows it shows with [`MailStore::threads`].
+    /// these and asks for the rows it shows with [`MailStore::rows`].
     pub fn conversations(&self, folder: u64, tab: Option<String>) -> Result<Vec<Listed>, MailError> {
         let store = self.lock();
-        let folder = [MailboxId(folder)];
-        let is_inbox = role_of(&store, folder[0])? == Some(MailboxRole::Inbox);
-        let tab = tab.filter(|_| is_inbox);
-        let threads = match tab.and_then(|tab| Category::from_key(&tab)) {
-            Some(category) => {
-                store.threads_filed(&folder, &store.settings()?.categories.listed_in(category))?
-            }
-            None => store.dated_threads_in(&folder)?,
-        };
-        let listed = |((_, thread), date): ((MailboxId, ThreadId), _)| Listed { id: thread.0, date };
-        Ok(threads.into_iter().map(listed).collect())
+        let is_inbox = role_of(&store, MailboxId(folder))? == Some(MailboxRole::Inbox);
+        listed(&store, &[MailboxId(folder)], tab.filter(|_| is_inbox))
     }
 
-    /// The rows of `ids` in `folder`, in the order given and at most 200 of them. A conversation that has
-    /// left the folder is left out.
-    pub fn threads(&self, folder: u64, ids: Vec<u64>) -> Result<Vec<ThreadSummary>, MailError> {
-        let page = usize::try_from(LARGEST_PAGE).unwrap_or(usize::MAX);
-        let ids: Vec<ThreadId> = ids.into_iter().take(page).map(ThreadId).collect();
+    /// [`MailStore::conversations`] of every account's Inbox, as one list.
+    pub fn all_inboxes(&self, tab: Option<String>) -> Result<Vec<Listed>, MailError> {
         let store = self.lock();
-        let role = role_of(&store, MailboxId(folder))?;
-        let outgoing = matches!(role, Some(MailboxRole::Sent | MailboxRole::Drafts));
-        let rows = store.thread_rows(MailboxId(folder), &ids)?;
-        rows.into_iter()
-            .map(|row| listed_row(&store, row, outgoing))
-            .collect()
+        listed(&store, &tabs::inboxes(&store)?, tab)
+    }
+
+    /// The rows of `ids` in `folder`, as [`MailStore::rows`].
+    pub fn threads(&self, folder: u64, ids: Vec<u64>) -> Result<Vec<ThreadSummary>, MailError> {
+        self.rows(ids.into_iter().map(|thread| Chosen { folder, thread }).collect())
+    }
+
+    /// The rows of `chosen`, in the order given and at most 200 of them. A conversation that has left its
+    /// folder is left out.
+    pub fn rows(&self, chosen: Vec<Chosen>) -> Result<Vec<ThreadSummary>, MailError> {
+        let store = self.lock();
+        let page = usize::try_from(LARGEST_PAGE).unwrap_or(usize::MAX);
+        let mut folders: BTreeMap<u64, Vec<ThreadId>> = BTreeMap::new();
+        let mut places = HashMap::new();
+        for (place, Chosen { folder, thread }) in chosen.into_iter().take(page).enumerate() {
+            folders.entry(folder).or_default().push(ThreadId(thread));
+            places.insert((folder, thread), place);
+        }
+        let mut rows = Vec::new();
+        for (folder, threads) in folders {
+            let outgoing = is_outgoing(&store, MailboxId(folder))?;
+            for row in store.thread_rows(MailboxId(folder), &threads)? {
+                let place = places.get(&(folder, row.thread.0));
+                rows.push((place, listed_row(&store, row, outgoing)?));
+            }
+        }
+        rows.sort_by_key(|(place, _)| *place);
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
     }
 }
 
@@ -336,6 +362,29 @@ impl MailStore {
     fn lock(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn queued(&self) -> MutexGuard<'_, HashSet<u64>> {
+        self.queued.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn listed(store: &Store, folders: &[MailboxId], tab: Option<String>) -> Result<Vec<Listed>, MailError> {
+    let threads = match tab.and_then(|tab| Category::from_key(&tab)) {
+        Some(category) => store.threads_filed(folders, &store.settings()?.categories.listed_in(category))?,
+        None => store.dated_threads_in(folders)?,
+    };
+    let listed = |((folder, thread), date): ((MailboxId, ThreadId), _)| Listed {
+        id: thread.0,
+        folder: folder.0,
+        date,
+    };
+    Ok(threads.into_iter().map(listed).collect())
+}
+
+/// Whether `mailbox` lists mail by who it is to.
+fn is_outgoing(store: &Store, mailbox: MailboxId) -> Result<bool, MailError> {
+    let role = role_of(store, mailbox)?;
+    Ok(matches!(role, Some(MailboxRole::Sent | MailboxRole::Drafts)))
 }
 
 fn listed_row(store: &Store, row: ThreadRow, outgoing: bool) -> Result<ThreadSummary, MailError> {

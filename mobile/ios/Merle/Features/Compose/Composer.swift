@@ -14,8 +14,11 @@ final class Composer: Identifiable {
     }
 
     /// How the writing ended.
-    enum Ending {
-        case sent, inDrafts, gone
+    enum Ending: Equatable {
+        /// It can be undone until it `leaves`.
+        case sent(leaves: Date)
+        case scheduled(Date)
+        case inDrafts, gone
     }
 
     /// The message as it was when it opened.
@@ -30,13 +33,26 @@ final class Composer: Identifiable {
     private(set) var suggestions: [Suggestion] = []
     /// Why it wasn't sent, if it came back.
     var refusal: String?
+    /// It was to go out by itself, and doesn't any more.
+    var isTakenBack: Bool
     /// Why it can't be kept.
     private(set) var failure: String?
     /// Why what was just asked for didn't happen, to tell once.
     var problem: String?
-    /// Whether to send it as it is was asked.
-    var asks = false
+    /// What is asked before it is sent as it is.
+    var question: String?
+    /// When to send it, if not now.
+    private(set) var time: Date?
+    /// Whether it is on its way out, which may wait for files. No other time can be chosen meanwhile.
+    private(set) var isSending = false
+    private(set) var recipients: [Recipient] = []
+    /// The addresses whose keys are being looked for online.
+    private(set) var searched: Set<String> = []
+    /// Why no key came of looking, by address.
+    private(set) var unfound: [String: String] = [:]
     private(set) var ending: Ending?
+    /// Told how the writing ended.
+    @ObservationIgnored var ended: (Ending) -> Void = { _ in }
     /// How many files are still being copied, some from iCloud. Send and Close wait for them.
     private(set) var attaching = 0
 
@@ -52,7 +68,7 @@ final class Composer: Identifiable {
     init(_ writing: Writing, mail: Mail) async throws {
         self.writing = writing
         self.mail = mail
-        (draft, state) = try await mail.with(writing) { (try $0.draft(), $0.state()) }
+        (draft, state, isTakenBack) = try await mail.with(writing) { (try $0.draft(), $0.state(), $0.takenBack()) }
         people = [.to: draft.fields.to, .cc: draft.fields.cc, .bcc: draft.fields.bcc]
         subject = draft.fields.subject
         body = AttributedString(draft.fields.body)
@@ -143,11 +159,34 @@ final class Composer: Identifiable {
         changed()
     }
 
-    // MARK: What goes with it
+    // MARK: Who can read it
 
     func encrypt(_ on: Bool) async {
         await attempt { state = try await mail.with(writing) { try $0.setEncrypted(on: on) } }
     }
+
+    /// Looks again at who has a key.
+    func checkKeys() async {
+        await keep()
+        guard ending == nil else { return }
+        await attempt { (state, recipients) = try await mail.with(writing) { (try $0.checkKeys(), $0.recipients()) } }
+    }
+
+    /// Asks online for a key of `person`, which goes on when the sheet it was asked in closes.
+    func findKey(of person: Person) async {
+        guard searched.insert(person.email).inserted else { return }
+        defer { searched.remove(person.email) }
+        unfound[person.email] = nil
+        do { unfound[person.email] = try await mail.findKey(person.email) } catch { unfound[person.email] = error.words }
+        await checkKeys()
+    }
+
+    func decide(_ decision: KeyDecision, on key: SenderKey) async {
+        await attempt { try await mail.decide(decision, on: key) }
+        await checkKeys()
+    }
+
+    // MARK: What goes with it
 
     func attach(_ file: URL) {
         attach { [mail, writing] in
@@ -194,8 +233,14 @@ final class Composer: Identifiable {
 
     // MARK: The end
 
-    /// Hands the message over to be sent, unless something stops it or has to be asked first.
-    func send(asItIs: Bool = false) async {
+    /// Hands the message over to be sent, now or at `time`, unless something stops it or has to be asked first.
+    func send(at time: Date? = nil, asItIs: Bool = false) async {
+        guard !isSending else { return }
+        isSending = true
+        defer { isSending = false }
+        self.time = time
+        // As the user saw it, whatever comes of the files and the people taken in below.
+        let isEncrypted = state.encrypted
         await attached()
         // A file that couldn't be attached is told first.
         guard problem == nil else { return }
@@ -205,11 +250,11 @@ final class Composer: Identifiable {
             guard failure == nil else { return nil }
             if let problem = state.problem {
                 self.problem = problem
-            } else if !asItIs, state.question != nil {
-                asks = true
+            } else if let question = try await mail.with(writing, { $0.question(encrypted: isEncrypted, asItIs: asItIs) }) {
+                self.question = question
             } else {
-                try await mail.with(writing) { try $0.send() }
-                return .sent
+                let leaves = try await mail.with(writing) { try $0.send(at: time) }
+                return time == nil ? .sent(leaves: leaves) : .scheduled(leaves)
             }
             return nil
         }
@@ -236,6 +281,7 @@ final class Composer: Identifiable {
         isEnding = true
         await attempt { ending = try await work() }
         isEnding = false
+        if let ending { ended(ending) }
     }
 
     /// Whether it can be thrown away unasked: nothing is in it that its writer put there.

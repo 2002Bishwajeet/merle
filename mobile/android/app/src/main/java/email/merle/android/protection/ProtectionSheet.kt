@@ -68,8 +68,9 @@ private fun Facts(protection: Protection, review: () -> Unit) = Column {
 private val Fact.shownIcon: Int
     get() = if (kind == FactKind.ENCRYPTION && tone == TrustTone.GOOD) R.drawable.ic_lock else tone.icon
 
+/** Comparing someone's key with them. One that [isNew], as found online, isn't used until it is accepted. */
 @Composable
-private fun KeyReview(key: SenderKey, answer: (KeyDecision) -> Unit) = Column {
+fun KeyReview(key: SenderKey, isNew: Boolean = false, answer: (KeyDecision) -> Unit) = Column {
     FactRow(
         R.drawable.ic_triangle_alert,
         MaterialTheme.colorScheme.onSurfaceVariant,
@@ -79,6 +80,11 @@ private fun KeyReview(key: SenderKey, answer: (KeyDecision) -> Unit) = Column {
     KeyCard(key, hasWaves = false, Modifier.padding(top = 24.dp))
     Button({ answer(KeyDecision.CHECKED) }, ButtonDefaults.shapes(), Modifier.padding(top = 16.dp).fillMaxWidth().heightIn(min = 56.dp)) {
         Text(stringResource(R.string.key_matches))
+    }
+    if (isNew) {
+        TextButton({ answer(KeyDecision.ACCEPTED) }, ButtonDefaults.shapes(), Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 56.dp)) {
+            Text(stringResource(R.string.use_unchecked))
+        }
     }
     TextButton({ answer(KeyDecision.REJECTED) }, ButtonDefaults.shapes(), Modifier.padding(top = 4.dp).fillMaxWidth().heightIn(min = 56.dp)) {
         Text(stringResource(R.string.key_refused))

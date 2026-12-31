@@ -3,14 +3,14 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use engine::{Action, MailboxId, MailboxRole, ThreadId};
+use engine::{MailboxId, MailboxRole, ThreadId};
 use jiff::tz::TimeZone;
 use mail_service::later::{Preset, presets};
 use mail_store::{Store, StoredMessage};
 
-use crate::actions::Change;
+use crate::actions::{Change, Chosen, ListAction, Snoozes};
 use crate::reader::copies_of;
-use crate::{MailError, MailStore, Undoable, holds_junk, place_of, role_of};
+use crate::{MailError, MailStore, ThreadSummary, Undoable, holds_junk, is_outgoing, listed_row, role_of};
 
 /// A time offered to snooze a conversation until.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -18,6 +18,14 @@ pub struct SnoozeTime {
     /// "Tomorrow"
     pub label: String,
     pub at: SystemTime,
+}
+
+/// A conversation that is away from its folder's list until `until`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SnoozedThread {
+    pub folder: u64,
+    pub until: SystemTime,
+    pub row: ThreadSummary,
 }
 
 /// The times offered now where the clock is that of `zone`, such as "Europe/Paris", soonest first; none in a
@@ -39,30 +47,34 @@ pub fn snooze_times(zone: &str) -> Vec<SnoozeTime> {
 impl MailStore {
     /// Takes the conversation `thread` out of `folder`'s list until `until`, when it comes back unread.
     pub fn snooze(&self, folder: u64, thread: u64, until: SystemTime) -> Result<Arc<Undoable>, MailError> {
-        if until <= SystemTime::now() {
-            return Err(cannot("Pick a time that hasn't passed yet."));
+        self.act_on(vec![Chosen { folder, thread }], &ListAction::Snooze { until })
+    }
+
+    /// The snoozed conversations of every account, the soonest due first.
+    pub fn snoozed(&self) -> Result<Vec<SnoozedThread>, MailError> {
+        let store = self.lock();
+        let mut snoozed = Vec::new();
+        for (row, until) in store.snoozed()? {
+            let outgoing = is_outgoing(&store, row.mailbox)?;
+            snoozed.push(SnoozedThread {
+                folder: row.mailbox.0,
+                until,
+                row: listed_row(&store, row, outgoing)?,
+            });
         }
+        Ok(snoozed)
+    }
+
+    /// Brings the snoozed conversation `thread` back to `folder`'s list now, read or unread as it was.
+    pub fn unsnooze(&self, folder: u64, thread: u64) -> Result<Arc<Undoable>, MailError> {
         let (folder, thread) = (MailboxId(folder), ThreadId(thread));
         let mut store = self.lock();
-        if store.thread_messages(folder, thread)?.is_empty() {
+        let before = away(&store, folder, thread)?;
+        if before.is_empty() {
             return Err(MailError::Gone);
         }
-        // One with a new message since is listed again, and goes back to the list.
-        let before = match store.thread_rows(folder, &[thread])?.is_empty() {
-            true => {
-                let mut snoozed = store.snoozed()?.into_iter();
-                snoozed
-                    .find(|(row, _)| (row.mailbox, row.thread) == (folder, thread))
-                    .map(|(_, until)| until)
-            }
-            false => None,
-        };
-        store.snooze(folder, thread, until)?;
-        Ok(Arc::new(Undoable(Change::Snoozed {
-            folder,
-            thread,
-            before,
-        })))
+        store.unsnooze(folder, thread)?;
+        Ok(Arc::new(Undoable(vec![Change::Snoozed { folder, before }])))
     }
 
     /// Brings back what was snoozed until now, unread, and says when the next is due, for the app to call this
@@ -75,56 +87,30 @@ impl MailStore {
 
     /// Moves the conversation `thread` of `folder` to the folder `to` of the same account.
     pub fn move_to(&self, folder: u64, thread: u64, to: u64) -> Result<Arc<Undoable>, MailError> {
-        let (from, to) = {
-            let store = self.lock();
-            let place = |folder| place_of(&store, MailboxId(folder))?.ok_or(MailError::Gone);
-            (place(folder)?, place(to)?)
-        };
-        if from.0 != to.0 {
-            return Err(cannot("Mail can't move to another account."));
-        }
-        if from.1.name == to.1.name {
-            return Err(cannot("It's in this folder already."));
-        }
-        self.file(folder, thread, |messages| Action::Move {
-            messages,
-            to: to.1.name,
-        })
+        self.act_on(vec![Chosen { folder, thread }], &ListAction::Move { to })
     }
 
     /// Moves the conversation `thread` of `folder` to Junk, and has the junk filter learn from it.
     pub fn junk(&self, folder: u64, thread: u64) -> Result<Arc<Undoable>, MailError> {
-        if holds_junk(&self.lock(), MailboxId(folder))? {
-            return Err(cannot("It's in Junk already."));
-        }
-        self.file(folder, thread, |messages| Action::Junk { messages, junk: true })
+        self.act_on(vec![Chosen { folder, thread }], &ListAction::Junk)
     }
 
     /// Moves the conversation `thread` from Junk to the Inbox, or takes the junk mark off it in another `folder`,
     /// and has the junk filter learn from it.
     pub fn not_junk(&self, folder: u64, thread: u64) -> Result<Arc<Undoable>, MailError> {
-        self.file(folder, thread, |messages| Action::Junk {
-            messages,
-            junk: false,
-        })
+        self.act_on(vec![Chosen { folder, thread }], &ListAction::NotJunk)
     }
+}
+
+/// The snoozed emails of `thread` in `folder`, with when each comes back.
+pub(crate) fn away(store: &Store, folder: MailboxId, thread: ThreadId) -> Result<Snoozes, MailError> {
+    let mut snoozes = store.snoozes(folder, thread)?;
+    snoozes.retain(|(_, until)| until.is_some());
+    Ok(snoozes)
 }
 
 pub(crate) fn cannot(why: &str) -> MailError {
     MailError::CannotDo { why: why.to_owned() }
-}
-
-pub(crate) fn take_back_snooze(
-    store: &mut Store,
-    folder: MailboxId,
-    thread: ThreadId,
-    before: Option<SystemTime>,
-) -> Result<(), MailError> {
-    match before {
-        Some(before) => store.snooze(folder, thread, before)?,
-        None => store.unsnooze(folder, thread)?,
-    }
-    Ok(())
 }
 
 /// What can be done with an email where it is.
@@ -162,6 +148,7 @@ mod tests {
 
     use super::*;
     use crate::FolderRole::{Archive, Inbox, Junk, Trash};
+    use crate::place_of;
     use crate::testing::{Received, received};
 
     /// A starred email, unread.
@@ -183,6 +170,17 @@ mod tests {
         while let Some(queued) = store.next_action(account).unwrap() {
             assert!(store.claim(queued.id).unwrap());
             store.dequeue(queued.id).unwrap();
+        }
+    }
+
+    #[test]
+    fn mail_the_server_could_not_find_again_says_its_move_cannot_be_undone() {
+        let raw = "From: Ada <ada@example.org>\r\nTo: bea@example.org\r\nSubject: Boat\r\n\r\nSunday?\r\n";
+        for (mail, can_undo) in [(letter(), true), (received(raw), false)] {
+            let archived = mail.store.archive(mail.inbox, mail.thread).unwrap();
+            assert_eq!(archived.can_undo(), can_undo);
+            replay(&mail);
+            assert_eq!(mail.store.undo(&archived).is_ok(), can_undo);
         }
     }
 

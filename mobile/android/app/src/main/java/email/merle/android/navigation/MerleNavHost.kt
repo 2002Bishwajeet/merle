@@ -6,22 +6,17 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavController
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -33,10 +28,12 @@ import email.merle.android.compose.ComposeScreen
 import email.merle.android.compose.ComposeUiState.Ending
 import email.merle.android.compose.ComposeViewModel
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Notice
 import email.merle.android.data.Words
 import email.merle.android.design.enter
 import email.merle.android.design.exit
 import email.merle.android.design.isLargeText
+import email.merle.android.design.momentOf
 import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListScreen
 import email.merle.android.list.MailListViewModel
@@ -61,9 +58,16 @@ fun MerleNavHost(
 ) {
     val nav = rememberNavController()
     val current by nav.currentBackStackEntryAsState()
+    val context = LocalContext.current
+    DisposableEffect(nav) {
+        val heard = NavController.OnDestinationChangedListener { _, destination, _ -> list.isWriting(destination.isWriting) }
+        nav.addOnDestinationChangedListener(heard)
+        onDispose { nav.removeOnDestinationChangedListener(heard) }
+    }
     val ended = { ending: Ending ->
         nav.popBackStack()
         when (ending) {
+            is Ending.Scheduled -> list.say(Notice(Words.Own(R.string.scheduled_for, Words.Said(momentOf(context, ending.at))), draft = ending.draft))
             Ending.InDrafts -> list.say(Words.Own(R.string.saved_in_drafts))
             Ending.Sent, Ending.Gone -> Unit
             is Ending.NotOpened -> list.say(ending.reason)
@@ -80,7 +84,9 @@ fun MerleNavHost(
             popExitTransition = { motion.exit(-1) },
         ) {
             composable<MailListRoute> {
-                MailListScreen(list, session) { action ->
+                MailListScreen(list, session) go@{ action ->
+                    // A second tap comes before the first one's screen covers the list.
+                    if (nav.currentDestination?.hasRoute<MailListRoute>() == false) return@go
                     val route: Any = when (action) {
                         is MailListAction.OpenDraft -> DraftRoute(action.draft.toLong())
                         is MailListAction.Open -> conversationRoute(list.uiState.value.folder?.role, action.folder, action.thread)
@@ -112,7 +118,7 @@ fun MerleNavHost(
             }
             composable<DraftRoute> { entry ->
                 val route = entry.toRoute<DraftRoute>()
-                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.openDraft(route.draft.toULong()) } }, ended)
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle(), route.isUndone) { mail.openDraft(route.draft.toULong()) } }, ended)
             }
             composable<SavedDraftRoute> { entry ->
                 val route = entry.toRoute<SavedDraftRoute>()
@@ -130,8 +136,12 @@ fun MerleNavHost(
             }
         }
         // Above what is at the bottom: Compose or the reader's toolbar, or the lower bar of a message being written, which large text makes as high.
-        val isWriting = current?.destination?.run { !hasRoute<MailListRoute>() && !hasRoute<ReaderRoute>() } == true
-        Notices(list, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = if (isWriting && !isLargeText) 56.dp else 88.dp))
+        val isLow = current?.destination?.run { !hasRoute<MailListRoute>() && !hasRoute<ReaderRoute>() } == true
+        val undo: (Notice) -> Unit = { notice ->
+            notice.change?.let(list::undo)
+            notice.draft?.let { nav.navigate(DraftRoute(it.toLong(), isUndone = true)) { launchSingleTop = true } }
+        }
+        Notices(list, current?.destination?.isWriting == true, undo, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = if (isLow && !isLargeText) 56.dp else 88.dp))
     }
 }
 
@@ -139,19 +149,4 @@ fun MerleNavHost(
 private fun conversationRoute(role: FolderRole?, folder: ULong, thread: ULong, message: ULong? = null): Any =
     if (role == FolderRole.DRAFTS) SavedDraftRoute(folder.toLong(), thread.toLong(), message?.toLong()) else ReaderRoute(folder.toLong(), thread.toLong(), message?.toLong())
 
-/** What was just done, with a way back where there is one. */
-@Composable
-private fun Notices(list: MailListViewModel, modifier: Modifier) {
-    val state by list.uiState.collectAsStateWithLifecycle()
-    val snackbars = remember { SnackbarHostState() }
-    val undo = stringResource(R.string.undo)
-    val resources = LocalResources.current
-    LaunchedEffect(state.notice) {
-        val notice = state.notice ?: return@LaunchedEffect
-        val action = undo.takeIf { notice.change != null }
-        val result = snackbars.showSnackbar(notice.words.text(resources), action, duration = if (action == null) SnackbarDuration.Short else SnackbarDuration.Long)
-        list.heard(notice)
-        if (result == SnackbarResult.ActionPerformed) notice.change?.let(list::undo)
-    }
-    SnackbarHost(snackbars, modifier)
-}
+private val NavDestination.isWriting get() = hasRoute<WriteRoute>() || hasRoute<DraftRoute>() || hasRoute<SavedDraftRoute>() || hasRoute<AnswerRoute>()

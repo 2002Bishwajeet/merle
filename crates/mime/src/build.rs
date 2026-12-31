@@ -564,10 +564,10 @@ pub fn build_body(draft: &Draft) -> Vec<u8> {
 }
 
 /// A `multipart/signed` message (RFC 3156 §5): `entity` from [`build_body`], byte for byte, and
-/// the armored detached signature over it, made with SHA-256.
-pub fn build_signed(draft: &Draft, entity: &[u8], signature: &str) -> Vec<u8> {
+/// the armored detached signature over it, made with `hash`, as OpenPGP names it: "SHA256".
+pub fn build_signed(draft: &Draft, entity: &[u8], signature: &str, hash: &str) -> Vec<u8> {
     let content_type = ContentType::new("multipart/signed")
-        .attribute("micalg", "pgp-sha256")
+        .attribute("micalg", format!("pgp-{}", hash.to_lowercase()))
         .attribute("protocol", "application/pgp-signature");
     let parts = vec![
         MimePart::raw(entity),
@@ -1541,7 +1541,7 @@ mod tests {
     fn signed_message_carries_entity_byte_for_byte() {
         let draft = draft_with_attachment();
         let entity = build_body(&draft);
-        let raw = build_signed(&draft, &entity, "-----BEGIN PGP SIGNATURE-----\r\n");
+        let raw = build_signed(&draft, &entity, "-----BEGIN PGP SIGNATURE-----\r\n", "SHA256");
         assert_eq!(
             (parse(&raw).pgp, crate::pgp_payload(&raw)),
             (

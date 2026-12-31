@@ -3,7 +3,6 @@ package email.merle.android
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
-import android.content.res.Configuration
 import android.print.PrintJob
 import android.print.PrintManager
 import androidx.activity.ComponentActivity
@@ -277,13 +276,8 @@ class ReaderAppTest {
         assertNull(printJob("Two proofs of the winter poster"))
     }
 
-    /** What a sheet or a dialog shows goes by the activity's size of text, which the activities of later tests share. */
-    private fun textSize(scale: Float) = app.runOnUiThread {
-        app.activity.resources.run { @Suppress("DEPRECATION") updateConfiguration(Configuration(configuration).apply { fontScale = scale }, displayMetrics) }
-    }
-
     @After
-    fun textIsAsItWas() = textSize(1f)
+    fun textIsAsItWas() = app.textSize(1f)
 
     @Test
     fun theLargestTextIsNotCutOff() {
@@ -294,7 +288,7 @@ class ReaderAppTest {
             val offer = UnsubscribeOffer(UnsubscribeWay.Mail("leave@vasseur.example"), explains, "Send email")
             copy(sender = sender.copy(name = "Atelier Vasseur et fils ".repeat(15).trim()), subject = "The programme of the winter ".repeat(12).trim(), unsubscribe = offer, decrypted = true, correspondents = 3u, attachments = attachments.map { it.copy(opens = false, here = false) })
         }
-        textSize(2f)
+        app.textSize(2f)
         app.setContent { LargestText { ReaderContent(state.copy(opened = mapOf(message.id to message))) {} } }
         val invitation = message.invitation!!
         for (text in listOfNotNull(invitation.title, invitation.place, invitation.people, "Accept", "Maybe", "Decline", invitation.answers, "Open in calendar")) app.assertIsNotCutOff(text)

@@ -7,11 +7,25 @@ struct MailboxesView: View {
     var body: some View {
         BottomSheet(title: "Mailboxes") {
             ForEach(list.folders, id: \.id) { folder in
-                MailboxRow(folder: folder, isSelected: folder.id == list.folder?.id) {
+                MailboxRow(
+                    title: folder.title, icon: folder.icon, count: Int(clamping: folder.unread), spokenCount: "\(folder.unread) unread",
+                    isSelected: !list.isScheduledOpen && folder.id == list.folder?.id
+                ) {
                     dismiss()
                     Task { await list.choose(folder) }
                 }
+                if folder.role == .inbox, !list.scheduled.isEmpty || list.isScheduledOpen { scheduled }
             }
+        }
+    }
+
+    private var scheduled: some View {
+        MailboxRow(
+            title: String(localized: "Scheduled"), icon: .calendarClock, count: list.scheduledCount,
+            spokenCount: "\(list.scheduledCount) waiting", isSelected: list.isScheduledOpen
+        ) {
+            dismiss()
+            Task { await list.openScheduled() }
         }
     }
 }
