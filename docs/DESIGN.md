@@ -178,7 +178,7 @@ A new message opens in a panel over the window, so the message beside it stays r
 
 ## Calendar
 
-The calendar is the same app as the mail: the same frame, sheet, sidebar, type and buttons. Two icon buttons after the wordmark switch between them. Its views, colours, states, editor, reminders and the invitation card with the day beside it are in [design/calendar.md](design/calendar.md), with pictures. It is not built yet (#971 and the issues around it).
+The calendar is the same app as the mail: the same frame, sheet, sidebar, type and buttons. A `Mail | Calendar` control at the top of the sidebar, over Compose, switches between them; it comes with the calendar, and Compose is then 36 px high. Its views, colours, states, editor, reminders and the invitation card with the day beside it are in [design/calendar.md](design/calendar.md), with pictures. It is not built yet (#971 and the issues around it).
 
 ![The calendar, week](design/calendar/week.webp)
 
