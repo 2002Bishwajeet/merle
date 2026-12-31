@@ -197,9 +197,9 @@ impl Dav {
     }
 
     /// Finds the user's collections as RFC 6764 has it: the well-known path leads to the user's own page, and that
-    /// to where their collections are. A server's name that leads nowhere is looked up with `srv`, which gives the
-    /// host and port of a service at a domain. DNS can be forged, so the password only goes there once the user
-    /// names it: [`Error::Elsewhere`].
+    /// to where their collections are. A server's name that leads nowhere, or to another host as a website's does,
+    /// is looked up with `srv`, which gives the host and port of a service at a domain. DNS can be forged, so the
+    /// password only goes there once the user names it: [`Error::Elsewhere`].
     pub fn find(
         &self,
         srv: impl FnOnce(&str, &str) -> Option<(String, u16)>,
@@ -225,12 +225,20 @@ impl Dav {
             found = self.propfind(&self.server, "0", &find);
         }
         if bare
-            && let Err(Error::Status(_) | Error::Incomplete | Error::Refused | Error::Unreachable) = found
+            && let Err(
+                Error::Status(_)
+                | Error::Incomplete
+                | Error::Refused
+                | Error::Unreachable
+                | Error::Elsewhere(_),
+            ) = found
             && let Some(domain) = self.server.domain()
             && let Some((host, port)) = srv(service, domain)
         {
             let named = self.resolve(&self.server, &format!("https://{host}:{port}/"))?;
-            found = self.propfind(&named, "0", &find);
+            if !matches!(found, Err(Error::Elsewhere(_))) {
+                found = self.propfind(&named, "0", &find);
+            }
         }
         let (at, resources) = found?;
         if let Some(wanted) = resources.iter().find(|resource| resource.is_wanted) {

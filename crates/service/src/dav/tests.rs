@@ -176,6 +176,28 @@ fn the_password_goes_to_no_server_but_the_one_named() {
 }
 
 #[test]
+fn an_srv_record_counts_over_a_redirect_of_the_well_known_path_to_another_host() {
+    let [website, dav] = [(); 2].map(|()| HttpServer::start(Vec::new()));
+    let redirected = format!("{}/.well-known/caldav", website.base());
+    let location = format!("Location: {redirected}\r\n");
+    let server = HttpServer::serving(move |_| (301, location.clone(), Vec::new()));
+    let start = format!("http://localhost:{}", server.addr.port());
+    let port = dav.addr.port();
+    for (record, elsewhere) in [
+        (
+            Some(("127.0.0.1".to_owned(), port)),
+            format!("https://127.0.0.1:{port}/"),
+        ),
+        (None, redirected),
+    ] {
+        let found = calendar(&start).find(|_, _| record);
+        assert_eq!(found, Err(Error::Elsewhere(elsewhere)));
+    }
+    assert!(website.requested().is_empty());
+    assert!(dav.requested().is_empty());
+}
+
+#[test]
 fn only_a_start_at_icloud_leads_to_its_other_calendar_hosts() {
     let allowed = |kind, start: &str, to: &str| {
         let dav = Dav::new(kind, start, "me", &password()).unwrap();
