@@ -2,6 +2,7 @@ package email.merle.android.reader
 
 import androidx.compose.runtime.Immutable
 import email.merle.android.data.Words
+import email.merle.android.list.Destinations
 import email.merle.core.Conversation
 import email.merle.core.Folder
 import email.merle.core.MessageSummary
@@ -20,7 +21,9 @@ data class ReaderUiState(
     val fetching: Set<ULong> = emptySet(),
     val showsAll: Boolean = false,
     /** Where the conversation can be moved. */
-    val elsewhere: List<Folder> = emptyList(),
+    val elsewhere: Destinations = Destinations(),
+    /** The Inbox's tab it is in. */
+    val tab: String? = null,
     /** [here] while it is folded. */
     val foldedHere: OpenedMessage? = null,
     /** The files being got, and those that couldn't be. */

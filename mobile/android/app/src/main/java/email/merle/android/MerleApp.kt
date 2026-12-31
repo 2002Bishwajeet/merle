@@ -34,7 +34,7 @@ fun MerleApp(mail: MailRepository, session: SessionViewModel = viewModel { Sessi
             Phase.Opening -> Unit
             is Phase.Failed -> CannotOpen(phase.reason)
             Phase.SignedOut -> SignInScreen(mail, session)
-            is Phase.SignedIn -> MerleNavHost(mail, phase.account, session)
+            Phase.SignedIn -> MerleNavHost(mail, session)
         }
     }
 }

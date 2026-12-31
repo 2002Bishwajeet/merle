@@ -6,6 +6,9 @@
     <string name="yesterday">Yesterday</string>
     <string name="tomorrow">Tomorrow</string>
     <string name="ok">OK</string>
+    <string name="in_sentence_today">today</string>
+    <string name="in_sentence_yesterday">yesterday</string>
+    <string name="on_day">on %1$s</string>
 
     <string name="cannot_open">Merle can\'t open your mail</string>
     <string name="back">Back</string>
@@ -43,6 +46,10 @@
     <string name="can_start_reading">You can start reading. The rest comes in while Merle is open.</string>
     <string name="open_inbox">Open inbox</string>
     <string name="sign_in_again">Sign in again</string>
+    <string name="update_password">Update password</string>
+    <string name="refused">The server refused the password %1$s. Nothing new comes in until it\'s updated.</string>
+    <string name="refused_of">The server refused the password of %1$s %2$s. Nothing new comes in until it\'s updated.</string>
+    <string name="of_account">%1$s: %2$s</string>
     <string name="unexpected">Something went wrong on this phone (%1$s).</string>
 
     <!-- The list -->
@@ -69,14 +76,131 @@
         <item quantity="one">%1$d message</item>
         <item quantity="other">%1$d messages</item>
     </plurals>
-    <string name="archived">Archived</string>
-    <string name="moved_to_trash">Moved to Trash</string>
-    <string name="moved_to">Moved to %1$s</string>
-    <string name="marked_not_junk">Marked as not junk</string>
-    <string name="snoozed_until">Snoozed until %1$s</string>
     <string name="only_on_this_phone">Only on this phone</string>
     <string name="not_sent">A message wasn\'t sent. %1$s</string>
     <string name="open_unsent">Open message</string>
+
+    <!-- Whose mail the list shows -->
+    <string name="accounts">Accounts</string>
+    <string name="all_accounts">All accounts</string>
+    <string name="add_account">Add account</string>
+    <string name="account_unread">%1$s, %2$s unread</string>
+    <string name="account_all_read">%1$s, all read</string>
+    <string name="whose_status">%1$s, %2$s</string>
+
+    <!-- Selecting, and what a row\'s swipes do -->
+    <string name="select">Select</string>
+    <string name="selected_count">%1$s selected</string>
+    <string name="all">All</string>
+    <string name="select_all">Select all</string>
+    <string name="stop_selecting">Stop selecting</string>
+    <string name="read">Read</string>
+    <string name="mark_read">Mark read</string>
+    <string name="move_now">Move</string>
+    <string name="nothing">Nothing</string>
+    <string name="tabs">Tabs</string>
+    <string name="folders">Folders</string>
+    <string name="here">Here</string>
+
+    <!-- What is being done with rows, and what was: the first place is how many -->
+    <string name="archiving">Archiving %1$s…</string>
+    <string name="snoozing">Snoozing %1$s…</string>
+    <string name="marking">Marking %1$s…</string>
+    <string name="moving_to">Moving %1$s to %2$s…</string>
+    <string name="undoing">Undoing…</string>
+    <plurals name="archived">
+        <item quantity="one">Archived</item>
+        <item quantity="other">%1$s archived</item>
+    </plurals>
+    <plurals name="moved_to">
+        <item quantity="one">Moved to %2$s</item>
+        <item quantity="other">%1$s moved to %2$s</item>
+    </plurals>
+    <plurals name="marked_not_junk">
+        <item quantity="one">Marked as not junk</item>
+        <item quantity="other">%1$s marked as not junk</item>
+    </plurals>
+    <plurals name="snoozed_until">
+        <item quantity="one">Snoozed until %2$s</item>
+        <item quantity="other">%1$s snoozed until %2$s</item>
+    </plurals>
+    <plurals name="marked_read">
+        <item quantity="one">Marked as read</item>
+        <item quantity="other">%1$s marked as read</item>
+    </plurals>
+    <plurals name="marked_unread">
+        <item quantity="one">Marked as unread</item>
+        <item quantity="other">%1$s marked as unread</item>
+    </plurals>
+    <plurals name="starred">
+        <item quantity="one">Starred</item>
+        <item quantity="other">%1$s starred</item>
+    </plurals>
+    <plurals name="star_removed">
+        <item quantity="one">Star removed</item>
+        <item quantity="other">Star removed from %1$s</item>
+    </plurals>
+
+    <!-- What was put off -->
+    <string name="snoozed">Snoozed</string>
+    <string name="back_now">Back to %1$s now</string>
+    <string name="back_in">Back in %1$s</string>
+
+    <!-- The Inbox\'s tabs -->
+    <string name="inbox_tabs">Inbox tabs</string>
+    <string name="inbox_tabs_more">Inbox tabs…</string>
+    <string name="inbox_tabs_line">A message goes to the first tab that takes it, from top to bottom. What no tab takes stays in Primary.</string>
+    <string name="add_a_tab">Add a tab</string>
+    <string name="tab_name">Name</string>
+    <string name="rename_tab">Rename tab</string>
+    <string name="rename">Rename</string>
+    <string name="rename_name">Rename %1$s</string>
+    <string name="hide_name">Hide %1$s</string>
+    <string name="show_name">Show %1$s</string>
+    <string name="tab_hidden">Hidden, its mail is in Primary</string>
+    <plurals name="conversations">
+        <item quantity="one">%1$s conversation</item>
+        <item quantity="other">%1$s conversations</item>
+    </plurals>
+    <string name="move_up">Move up</string>
+    <string name="move_down">Move down</string>
+    <string name="place_of">%1$s, %2$s of %3$s</string>
+    <string name="takes_rest">Everything no other tab takes</string>
+    <string name="takes_updates">Receipts, bookings, codes and notices</string>
+    <string name="takes_promotions">Offers and newsletters</string>
+    <string name="takes_social">Networks and the people on them</string>
+    <string name="takes_forums">Mailing lists you can answer</string>
+    <string name="takes_moved">What you move here</string>
+    <plurals name="senders">
+        <item quantity="one">a sender</item>
+        <item quantity="other">%1$s senders</item>
+    </plurals>
+    <plurals name="words">
+        <item quantity="one">a word</item>
+        <item quantity="other">%1$s words</item>
+    </plurals>
+    <plurals name="mailing_lists">
+        <item quantity="one">a mailing list</item>
+        <item quantity="other">%1$s mailing lists</item>
+    </plurals>
+    <string name="tab_rules">A message comes here when any of these is true.</string>
+    <string name="from">From</string>
+    <string name="subject_has">Subject has</string>
+    <string name="mailing_list">Mailing list</string>
+    <string name="add_to">Add to %1$s</string>
+    <string name="learn">Learn from what I move here</string>
+    <string name="learn_line">Merle sorts the next ones like them. This stays on this phone.</string>
+    <string name="none_belong">Nothing in your Inbox matches yet.</string>
+    <plurals name="belonging">
+        <item quantity="one">1 message in your Inbox belongs here</item>
+        <item quantity="other">%1$s messages in your Inbox belong here</item>
+    </plurals>
+    <string name="show_tab">Show the tab</string>
+    <string name="delete_tab_more">Delete tab…</string>
+    <string name="delete_tab">Delete tab</string>
+    <string name="delete_tab_title">Delete the tab “%1$s”?</string>
+    <string name="delete_tab_line">Its messages go to the next tab that takes them, or back to Primary.</string>
+    <string name="tab_deleted">“%1$s” deleted</string>
 
     <!-- What waits to be sent -->
     <string name="scheduled">Scheduled</string>
@@ -192,6 +316,8 @@
     <string name="quiet_trash">Nothing thrown out.</string>
     <string name="quiet_trash_line">Deleted mail lands here. You can still move it back.</string>
     <string name="quiet_other">Nothing in %1$s.</string>
+    <string name="quiet_snoozed">Nothing set for later.</string>
+    <string name="quiet_snoozed_line">Snooze a letter and it waits here until its time.</string>
     <string name="quiet_scheduled">Nothing due to leave.</string>
     <string name="quiet_scheduled_line">Mail sent later or while offline waits here. Merle has to be open to send it.</string>
 

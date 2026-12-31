@@ -3,13 +3,12 @@ package email.merle.android.reader
 import email.merle.android.data.SavedFile
 import email.merle.core.AnswerKind
 import email.merle.core.AttachedFile
-import email.merle.core.Folder
 import email.merle.core.InvitationAnswer
 import email.merle.core.KeyDecision
+import email.merle.core.ListAction
 import email.merle.core.MessageSummary
 import email.merle.core.OpenedMessage
 import email.merle.core.SenderKey
-import java.time.Instant
 
 /** What can be done in the reader. */
 sealed interface ReaderAction {
@@ -32,19 +31,10 @@ sealed interface ReaderAction {
 
     data object Back : ReaderAction
 
-    data object Archive : ReaderAction
-
-    data object Trash : ReaderAction
+    /** Does [action] with the conversation, which the reader then leaves. */
+    data class File(val action: ListAction) : ReaderAction
 
     data object MarkUnread : ReaderAction
-
-    data class Snooze(val until: Instant) : ReaderAction
-
-    data class Move(val to: Folder) : ReaderAction
-
-    data object Junk : ReaderAction
-
-    data object NotJunk : ReaderAction
 
     data class OpenFile(val message: OpenedMessage, val file: AttachedFile) : ReaderAction
 

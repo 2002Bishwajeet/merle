@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
+import email.merle.android.design.Chip
 import email.merle.android.design.isLargeText
 import email.merle.core.Person
 
@@ -109,7 +110,7 @@ private fun AddressField(
     val name = stringResource(field.label)
     Named(name) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            for (person in people) PersonChip(person, isEditable) { onAction(ComposeAction.Remove(person, field)) }
+            for (person in people) Chip(person.name, person, isEditable = isEditable) { onAction(ComposeAction.Remove(person, field)) }
             BasicTextField(
                 typed,
                 modifier.weight(1f).widthIn(min = 96.dp).heightIn(min = 48.dp).onFocusChanged { onFocus(it.isFocused) }.semantics {

@@ -6,17 +6,19 @@ import email.merle.android.R
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.list.KEPT
-import email.merle.android.list.Line
 import email.merle.android.list.MailListUiState
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.PAGE
+import email.merle.android.list.threads
 import email.merle.android.reader.ReaderUiState
 import email.merle.android.reader.ReaderViewModel
 import email.merle.core.Body
+import email.merle.core.Chosen
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 import email.merle.core.KeyDecision
 import email.merle.core.KeyState
+import email.merle.core.ListAction
 import email.merle.core.Listed
 import email.merle.core.OpenedMessage
 import email.merle.core.RemoteImages
@@ -43,7 +45,7 @@ class MailTest {
 
     private fun MailListUiState.folder(role: FolderRole): Folder = folders.first { it.role == role }
 
-    private operator fun MailListUiState.contains(thread: ULong) = Line.Thread(thread) in lines
+    private operator fun MailListUiState.contains(thread: ULong) = lines.threads.any { it.thread == thread }
 
     private suspend fun MailListViewModel.from(name: String): ULong {
         show(0)
@@ -167,9 +169,9 @@ class MailTest {
             val rows = list.uiState.until { state -> state.pageAt(position).all { it in state.rows } }.rows
             held = maxOf(held, rows.size)
             // What a refresh brings shows on a row that changed.
-            val changed = rows.values.first()
-            mail.change { it.setStarred(list.uiState.value.folder!!.id, changed.id, !changed.starred) }
-            val again = list.uiState.until { it.rows[changed.id]?.starred != changed.starred }
+            val (changed, row) = rows.entries.first()
+            mail.change { it.setStarred(changed.folder, changed.thread, !row.starred) }
+            val again = list.uiState.until { it.rows[changed]?.starred != row.starred }
             assertEquals(rows.keys, again.rows.keys)
         }
         assertTrue("$held", held in 151..2 * KEPT)
@@ -179,9 +181,9 @@ class MailTest {
     fun anArchivedConversationComesBackWithUndo() = onMain {
         val list = list()
         val marek = list.from("Marek")
-        list.archive(marek, list.uiState.value.folder!!.id)
+        list.act(ListAction.Archive, list.uiState.value.folder!!.id, marek)
         val archived = list.uiState.until { marek !in it && it.notice != null }
-        assertEquals(Words.Own(R.string.archived), archived.notice?.words)
+        assertEquals(Words.Counted(R.plurals.archived, 1), archived.notice?.words)
         list.heard(archived.notice!!)
         list.undo(archived.notice.change!!)
         list.uiState.until { marek in it }
@@ -193,8 +195,8 @@ class MailTest {
         val marek = list.from("Marek")
         val (reader, _) = reader(list.uiState.value.folder!!.id, marek)
         assertFalse(marek in list.choose(FolderRole.SENT))
-        list.trash(reader.thread, reader.folder)
-        assertEquals(Words.Own(R.string.moved_to_trash), list.uiState.until { it.notice != null }.notice?.words)
+        list.act(ListAction.Trash, reader.folder, reader.thread)
+        assertEquals(Words.Counted(R.plurals.moved_to, 1, Words.Own(R.string.trash)), list.uiState.until { it.notice != null }.notice?.words)
         assertTrue(marek in list.choose(FolderRole.TRASH))
     }
 
@@ -223,10 +225,11 @@ class MailTest {
     fun markingUnreadLeavesTheConversationUnreadInItsFolder() = onMain {
         val list = list()
         val nora = list.from("Nora")
-        val (_, state) = reader(list.uiState.value.folder!!.id, nora)
-        list.uiState.until { it.rows[nora]?.unread == false }
+        val folder = list.uiState.value.folder!!.id
+        val (_, state) = reader(folder, nora)
+        list.uiState.until { it.rows[Chosen(folder, nora)]?.unread == false }
         state.newestHere!!.let { list.markUnread(it.folder, it.id) }
-        list.uiState.until { it.rows[nora]?.unread == true }
+        list.uiState.until { it.rows[Chosen(folder, nora)]?.unread == true }
     }
 
     @Test

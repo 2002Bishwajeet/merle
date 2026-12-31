@@ -16,13 +16,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Etching
-import email.merle.core.Folder
 import email.merle.core.FolderRole
 
 /** A mailbox with nothing in it, in the desktop's words and with its etching (crates/app/src/quiet.rs). */
 @Composable
-fun EmptyMailbox(folder: Folder, keepsMail: Boolean) {
-    val (headline, line, etching) = when (folder.role) {
+fun EmptyMailbox(role: FolderRole, name: String, keepsMail: Boolean) {
+    val (headline, line, etching) = when (role) {
         FolderRole.INBOX -> Triple(R.string.quiet_inbox, R.string.quiet_inbox_kept.takeIf { keepsMail }, "birds")
         FolderRole.SENT -> Triple(R.string.quiet_sent, R.string.quiet_sent_line, "arch")
         FolderRole.DRAFTS -> Triple(R.string.quiet_drafts, R.string.quiet_drafts_line, "tracery")
@@ -31,11 +30,14 @@ fun EmptyMailbox(folder: Folder, keepsMail: Boolean) {
         FolderRole.TRASH -> Triple(R.string.quiet_trash, R.string.quiet_trash_line, "smoke")
         FolderRole.OTHER -> Triple(R.string.quiet_other, null, null)
     }
-    Quiet(if (folder.role == FolderRole.OTHER) stringResource(headline, folder.name) else stringResource(headline), line?.let { stringResource(it) }, etching)
+    Quiet(if (role == FolderRole.OTHER) stringResource(headline, name) else stringResource(headline), line?.let { stringResource(it) }, etching)
 }
 
 @Composable
 fun EmptyScheduled() = Quiet(stringResource(R.string.quiet_scheduled), stringResource(R.string.quiet_scheduled_line), "clock")
+
+@Composable
+fun EmptySnoozed() = Quiet(stringResource(R.string.quiet_snoozed), stringResource(R.string.quiet_snoozed_line), "clock")
 
 @Composable
 private fun Quiet(headline: String, line: String?, etching: String?) {
