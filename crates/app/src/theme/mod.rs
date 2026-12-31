@@ -970,6 +970,16 @@ pub fn compose_bar_height() -> Rems {
     rems(56. / REM_SIZE)
 }
 
+/// The least of the message that stays in view over the reply to it.
+pub fn original_min_height() -> Rems {
+    rems(200. / REM_SIZE)
+}
+
+/// The least a reply under its message takes (docs/DESIGN.md, "Compose").
+pub fn reply_min_height() -> Rems {
+    rems(300. / REM_SIZE)
+}
+
 /// The most a new message's panel takes in its corner, or where one pane is shown.
 pub fn compose_panel_size(corner: ComposeCorner, one_pane: bool) -> Size<Rems> {
     let (width, height) = match corner {

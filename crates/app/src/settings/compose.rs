@@ -91,15 +91,17 @@ impl SettingsScreen {
 
     /// Where a reply opens.
     fn replies(&self, cx: &Context<Self>) -> Row {
-        let under = text!("compose_settings.under_message");
+        let name = |place| match place {
+            ReplyPlace::UnderMessage => text!("compose_settings.under_message"),
+            ReplyPlace::Panel => text!("compose_settings.in_panel"),
+        };
+        let current = self.mail.read(cx).settings().reply_place;
+        let choices = [ReplyPlace::UnderMessage, ReplyPlace::Panel]
+            .map(|place| (place, place.key().to_owned(), name(place)));
         self.menu_setting(
             ("reply-place", text!("compose_settings.replies")),
-            (ReplyPlace::UnderMessage, under.clone()),
-            &[(
-                ReplyPlace::UnderMessage,
-                ReplyPlace::UnderMessage.key().to_owned(),
-                under,
-            )],
+            (current, name(current)),
+            &choices,
             |settings, place| settings.reply_place = place,
             cx,
         )

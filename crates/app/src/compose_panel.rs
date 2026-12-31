@@ -2,7 +2,9 @@
 //! the message beside it stays readable. Here are its place and size, its top strip, which drags it to
 //! the other corner, and Large, the same message over a scrim in the middle of the window.
 
-use engine::{AccountId, Address, ComposeCorner, ComposePlace};
+use std::rc::Rc;
+
+use engine::{AccountId, Address, Answer, ComposeCorner, ComposePlace, LocalDraft, MessageId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -32,16 +34,20 @@ pub(crate) struct OpenDraft {
     pub(crate) blank: Option<Vec<Address>>,
     /// The user turned Encrypt or Sign on or off, so recipients no longer decide.
     pub(crate) protection_chosen: bool,
+    pub(crate) answers: Option<(MessageId, Answer)>,
+    /// A reply or forward nobody has written in, as it was opened: its quote can't be made again from
+    /// its recipients.
+    pub(crate) untouched: Option<Rc<LocalDraft>>,
 }
 
 impl OpenDraft {
     /// A new message to nobody yet, which nobody has written in.
     pub(crate) fn is_new(&self) -> bool {
-        self.blank.as_ref().is_some_and(Vec::is_empty)
+        self.answers.is_none() && self.blank.as_ref().is_some_and(Vec::is_empty)
     }
 }
 
-/// The new messages open in the panel, in the order they were opened: tabs in its strip, or folded
+/// The new messages, and the replies moved out from under their message, in the order they were opened: tabs in its strip, or folded
 /// under the list. Only the one in front has an editor. They stay open while the window is closed, until
 /// Merle quits.
 #[derive(Debug, Default)]
@@ -122,6 +128,8 @@ pub(crate) enum StripEvent {
     Show(u64),
     /// The draft after this one comes to the front, or the one before.
     Step { forward: bool },
+    /// The reply under its message moves to the panel.
+    PopOut,
 }
 
 /// Where an open message stands.
@@ -548,17 +556,22 @@ impl Inbox {
     /// Where a new message opens: as chosen in Settings, or in its panel where one pane is shown, or where
     /// something else stands in the reader's place.
     pub(crate) fn opens_at(&self, window: &Window, cx: &App) -> Stands {
-        let settings = self.mail().read(cx).settings();
-        let corner = match settings.compose_place {
-            ComposePlace::Beside => ComposeCorner::Left,
-            ComposePlace::RightCorner => ComposeCorner::Right,
-            ComposePlace::Large | ComposePlace::InReader => settings.compose_corner,
-        };
-        match settings.compose_place {
+        let corner = self.panel_corner(cx);
+        match self.mail().read(cx).settings().compose_place {
             _ if theme::one_pane(window) => Stands::Panel(corner),
             ComposePlace::Large => Stands::Large(corner),
             ComposePlace::InReader if self.shows_mail() => Stands::Reader,
             _ => Stands::Panel(corner),
+        }
+    }
+
+    /// The corner a panel opens in.
+    pub(crate) fn panel_corner(&self, cx: &App) -> ComposeCorner {
+        let settings = self.mail().read(cx).settings();
+        match settings.compose_place {
+            ComposePlace::Beside => ComposeCorner::Left,
+            ComposePlace::RightCorner => ComposeCorner::Right,
+            ComposePlace::Large | ComposePlace::InReader => settings.compose_corner,
         }
     }
 
@@ -731,7 +744,7 @@ impl Inbox {
 mod tests {
     use std::time::Duration;
 
-    use engine::{AccountId, LocalDraft, MailboxRole, MessageId, Settings};
+    use engine::{AccountId, LocalDraft, MailboxRole, MessageId, ReplyPlace, Settings};
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
@@ -1030,6 +1043,150 @@ mod tests {
                 }
             }
             opened.click(cx, "compose-close");
+        }
+    }
+
+    /// A window of `size` with a reply open under the newest message, which is a page.
+    async fn replying(cx: &mut TestAppContext, size: (f32, f32)) -> Opened {
+        let opened = Opened::new(cx, size, |store| {
+            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
+        })
+        .await;
+        opened.press(cx, &["enter", "r"]);
+        opened.settle(cx);
+        assert!(
+            opened.bounds(cx, "compose-original").is_some(),
+            "under its message"
+        );
+        opened
+    }
+
+    /// Takes the focus to the list, whose keys act on it then.
+    fn to_list(opened: &Opened, cx: &mut TestAppContext) {
+        opened.act(cx, |window, cx| {
+            opened.inbox.update(cx, |inbox, cx| inbox.focus_main(window, cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_reply_popped_out_keeps_its_text_caret_and_undo(cx: &mut TestAppContext) {
+        let opened = replying(cx, SIZES[0]).await;
+        opened.write(cx, "Hello world");
+        opened.press(cx, &["left"; 5]);
+        let id = opened.front(cx);
+        opened.click(cx, "compose-pop-out");
+        opened.settle(cx);
+        assert_eq!(
+            (opened.is_open(cx), opened.bounds(cx, "compose-original")),
+            (true, None)
+        );
+        assert_eq!(opened.focus(cx), "panel");
+        opened.write(cx, "big ");
+        let typed = opened.text(cx);
+        opened.press(cx, &[keys::UNDO]);
+        assert_eq!(
+            (opened.front(cx), typed.as_deref(), opened.text(cx).as_deref()),
+            (id, Some("Hello big world"), Some("Hello world"))
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn another_message_takes_the_reply_to_the_folded_strip_where_it_stays(cx: &mut TestAppContext) {
+        for typed in ["Later", ""] {
+            let opened = replying(cx, SIZES[0]).await;
+            opened.write(cx, typed);
+            let id = opened.front(cx).expect("a reply is open");
+            let original = opened.shown(cx);
+            let quoted = opened.draft(cx).map(|draft| draft.quoted);
+            to_list(&opened, cx);
+            opened.press(cx, &["j"]);
+            opened.settle(cx);
+            assert_ne!(opened.shown(cx), original);
+            assert_eq!(
+                (opened.front(cx), opened.seen(cx, "folded-draft", &[id])),
+                (None, vec![id]),
+                "{typed:?}"
+            );
+            opened.press(cx, &["k"]);
+            opened.settle(cx);
+            assert_eq!(
+                (opened.shown(cx), opened.front(cx), opened.open(cx)),
+                (original, None, vec![id]),
+                "back at its message, {typed:?}"
+            );
+            opened.click(cx, ("folded-draft", id));
+            opened.settle(cx);
+            assert_eq!(
+                (opened.is_open(cx), opened.text(cx).as_deref()),
+                (true, Some(typed))
+            );
+            assert_eq!(opened.draft(cx).map(|draft| draft.quoted), quoted);
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn reply_opens_the_unfinished_answer_wherever_it_is(cx: &mut TestAppContext) {
+        let opened = replying(cx, SIZES[0]).await;
+        opened.write(cx, "Soon");
+        let id = opened.front(cx).expect("a reply is open");
+        let reply = |cx: &mut TestAppContext| {
+            to_list(&opened, cx);
+            opened.press(cx, &["r"]);
+            opened.settle(cx);
+            (opened.front(cx), opened.text(cx), opened.open(cx))
+        };
+        let soon = Some("Soon".to_owned());
+        assert_eq!(reply(cx), (Some(id), soon.clone(), vec![]), "under its message");
+        opened.click(cx, "compose-pop-out");
+        assert_eq!(reply(cx), (Some(id), soon.clone(), vec![id]), "in the panel");
+        opened.click(cx, "compose-minimise");
+        opened.settle(cx);
+        assert_eq!(opened.front(cx), None);
+        assert_eq!(reply(cx), (Some(id), soon.clone(), vec![id]), "folded");
+        let new = opened.compose(cx, "Lunch", "");
+        assert_eq!(reply(cx), (Some(id), soon, vec![id, new]), "behind another tab");
+    }
+
+    #[gpui_kit::test]
+    async fn the_quote_is_left_out_only_under_its_message_and_always_in_the_draft(cx: &mut TestAppContext) {
+        let opened = replying(cx, SIZES[0]).await;
+        let under = (
+            opened.bounds(cx, "compose-quote").is_some(),
+            opened.draft(cx).map(|draft| draft.quoted),
+        );
+        opened.click(cx, "compose-pop-out");
+        opened.settle(cx);
+        let popped = (
+            opened.bounds(cx, "compose-quote").is_some(),
+            opened.draft(cx).map(|draft| draft.quoted),
+        );
+        assert!(under.1.as_ref().is_some_and(|quoted| !quoted.is_empty()));
+        assert_eq!((under.0, popped.0, popped.1), (false, true, under.1));
+    }
+
+    #[gpui_kit::test]
+    async fn with_replies_in_the_panel_they_open_there_at_once(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |store| {
+            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
+        })
+        .await;
+        opened.set(cx, |settings| settings.reply_place = ReplyPlace::Panel);
+        opened.press(cx, &["r"]);
+        opened.settle(cx);
+        let answers = opened.draft(cx).and_then(|draft| draft.answers);
+        assert!(answers.is_some());
+        assert_eq!(
+            (opened.is_open(cx), opened.bounds(cx, "compose-original")),
+            (true, None)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_window_700_px_high_keeps_200_px_of_the_message_over_the_reply(cx: &mut TestAppContext) {
+        for size in [SIZES[1], SIZES[2]] {
+            let opened = replying(cx, size).await;
+            let message = opened.bounds(cx, "compose-original").expect("the message");
+            assert!(message.size.height >= px(200.), "{size:?}: {message:?}");
         }
     }
 

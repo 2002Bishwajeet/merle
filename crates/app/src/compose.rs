@@ -11,6 +11,7 @@ mod spelling;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -727,9 +728,19 @@ impl Compose {
         self.draft.answers.map(|(message, _)| message)
     }
 
-    /// It answers and forwards nothing, so it is one of the drafts of the strip.
+    /// The original this draft answers or forwards, and which of the two.
+    pub(crate) fn answering(&self) -> Option<(MessageId, Answer)> {
+        self.draft.answers
+    }
+
+    /// It answers and forwards nothing.
     pub(crate) fn is_new(&self) -> bool {
         self.draft.answers.is_none()
+    }
+
+    /// It is one of the drafts of the strip: a new message, or a reply that is in the panel.
+    pub(crate) fn in_strip(&self) -> bool {
+        self.is_new() || self.floats()
     }
 
     pub(crate) fn stands(&self) -> Stands {
@@ -739,6 +750,8 @@ impl Compose {
     /// Has it stand elsewhere. The caller draws it there.
     pub(crate) fn stand(&mut self, stands: Stands) {
         self.stands = stands;
+        // No original is in view over a panel.
+        self.quote_shown |= self.floats();
     }
 
     /// Whether the message stands in the panel over the window, and not in the sheet.
@@ -771,12 +784,15 @@ impl Compose {
 
     /// The message as the panel's strip knows it.
     pub(crate) fn as_open(&self, cx: &App) -> OpenDraft {
+        let untouched = self.is_blank() && !self.is_new();
         OpenDraft {
             id: self.draft.id,
             account: self.draft.account,
             name: self.name(cx),
             blank: self.is_blank().then(|| self.draft.to.clone()),
             protection_chosen: self.protection_chosen,
+            answers: self.draft.answers,
+            untouched: untouched.then(|| Rc::new(self.draft.clone())),
         }
     }
 
@@ -806,6 +822,10 @@ impl Compose {
             body.move_to_end(cx);
             body.focus(window, cx);
         });
+    }
+
+    pub(crate) fn focus_text(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.body.update(cx, |body, cx| body.focus(window, cx));
     }
 
     /// Takes the panel to Large, or back. The text wraps at another width in Large, so what was in
@@ -839,7 +859,7 @@ impl Compose {
     fn step_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_large() {
             self.toggle_large(window, cx);
-        } else if self.is_new() {
+        } else if self.in_strip() {
             cx.emit(StripEvent::Fold);
         } else {
             self.ask_close(window, cx);
@@ -847,7 +867,7 @@ impl Compose {
     }
 
     fn step_draft(&mut self, forward: bool, cx: &mut Context<Self>) {
-        if self.is_new() {
+        if self.in_strip() {
             cx.emit(StripEvent::Step { forward });
         }
     }
@@ -1433,9 +1453,10 @@ impl Compose {
         }
     }
 
-    /// The strip of a new message, or an answer's title with Close alone at its right.
+    /// The panel's strip, or the title of a reply under its message with the way to the panel and Close
+    /// at its right.
     fn render_title(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.is_new() {
+        if self.in_strip() {
             return compose_panel::strip(self, window, cx).into_any_element();
         }
         let space = cx.theme().spacing_tokens();
@@ -1444,6 +1465,15 @@ impl Compose {
             .pt(space.md)
             .gap(space.xs)
             .child(div().flex_1().text_role(TextRole::PaneTitle).child(self.title()))
+            .child(
+                Button::new("compose-pop-out")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::PictureInPicture2))
+                    .accessibility_label(text!("compose.pop_out"))
+                    .hint(Hint::new(text!("compose.pop_out")), cx)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::PopOut))),
+            )
             .child(
                 Button::new("compose-close")
                     .ghost()
@@ -2142,7 +2172,7 @@ impl Render for Compose {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
-            .when(!self.is_new(), |pane| pane.gap(space.md))
+            .when(!self.in_strip(), |pane| pane.gap(space.md))
             .on_action(cx.listener(|this, _: &Send, window, cx| this.send(&[], None, window, cx)))
             .on_action(cx.listener(|this, _: &SendLater, window, cx| this.send_later(window, cx)))
             .on_action(cx.listener(|this, action: &Enter, window, cx| {

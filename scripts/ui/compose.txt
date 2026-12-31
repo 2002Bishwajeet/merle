@@ -74,7 +74,36 @@ expect compose-attachments-size
 screenshot compose-07-resumed-dark.png
 appearance light
 screenshot compose-07-resumed-light.png
-key escape
+# Popped out, the reply is a panel with its quote, and the message has the whole reader (#686).
+click compose-pop-out
+wait-idle
+expect compose-panel
+expect-gone compose-original
+screenshot compose-23-popped-light.png
+appearance dark
+screenshot compose-23-popped-dark.png
+click compose-close
+wait-idle
+# Under its message again, then another message is opened: the reply waits folded, and stays there.
+key r
+wait-idle
+expect compose-original
+key f6
+key j
+wait-idle
+expect-gone compose
+expect folded-drafts
+screenshot compose-24-reply-folded-dark.png
+appearance light
+screenshot compose-24-reply-folded-light.png
+key k
+wait-idle
+expect folded-drafts
+key r
+wait-idle
+expect compose-panel
+click compose-close
+wait-idle
 key c
 wait-idle
 type grace
