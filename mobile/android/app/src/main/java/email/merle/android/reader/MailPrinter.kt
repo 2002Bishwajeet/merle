@@ -8,26 +8,33 @@ import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintManager
-import android.webkit.WebView
+import email.merle.android.R
+import email.merle.android.design.fileDetails
+import email.merle.android.design.fullMoment
+import email.merle.core.OpenedMessage
+import email.merle.core.paperPage
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Prints pages from [activity], one at a time, through the system's own dialog. */
-class MailPrinter(private val activity: Activity) {
-    /** The page on its way to paper. Nothing else holds it while it loads. */
-    private var paper: WebView? = null
-
-    /** Asks how to print [page] as [name], with nothing from the network on it. */
-    fun print(page: String, name: String) {
-        paper?.destroy()
-        paper = mailWebView(activity, { paper = null }) { drawn ->
-            // It says so more than once for some pages.
-            if (drawn !== paper || activity.isDestroyed) return@mailWebView
-            paper = null
-            val pages = Pages(drawn.createPrintDocumentAdapter(name), drawn::destroy)
-            activity.getSystemService(PrintManager::class.java).print(name, pages, null)
-        }.apply {
-            settings.blockNetworkLoads = true
-            loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
-        }
+/** Asks how to print [message] through the system's own dialog, once its page is drawn. Nothing from the network gets on it. */
+suspend fun Activity.print(message: OpenedMessage) = withContext(Dispatchers.Main) {
+    val subject = message.subject ?: getString(R.string.no_subject)
+    val files = message.attachments.map { "${it.name}, ${fileDetails(this@print, it)}" }
+    val sent = message.date?.let { fullMoment(this@print, it) }
+    val page = withContext(Dispatchers.Default) { paperPage(message, subject, sent, files) } ?: return@withContext
+    // It says that it is drawn more than once for some pages.
+    val isDrawn = CompletableDeferred<Boolean>()
+    val paper = mailWebView(this@print, { isDrawn.complete(false) }) { isDrawn.complete(true) }
+    var isPrinting = false
+    try {
+        paper.settings.blockNetworkLoads = true
+        paper.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
+        if (!isDrawn.await()) return@withContext
+        getSystemService(PrintManager::class.java).print(subject, Pages(paper.createPrintDocumentAdapter(subject), paper::destroy), null)
+        isPrinting = true
+    } finally {
+        if (!isPrinting) paper.destroy()
     }
 }
 

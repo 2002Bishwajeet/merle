@@ -34,7 +34,7 @@ class TestMail : ExternalResource() {
     private val copies = File(lent, UUID.randomUUID().toString())
 
     /** The copies made for other apps that are still there. */
-    val copied: List<File> get() = copies.walk().filter(File::isFile).toList()
+    val copied: List<File> get() = copies.listFiles().orEmpty().flatMap { it.listFiles().orEmpty().asIterable() }
 
     override fun before() {
         directory.mkdirs()

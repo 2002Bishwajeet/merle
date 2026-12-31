@@ -70,6 +70,9 @@ open class MailRepository(
     private var store: MailStore? = null
     private val syncing = Mutex()
     @Volatile private var running: Syncing? = null
+
+    /** Whether the running sync waits to reach the server. */
+    @Volatile private var isOffline = false
     private val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Says that mail changed, by the user or by a sync; once for changes that come faster than they are heard. */
@@ -132,6 +135,8 @@ open class MailRepository(
         try {
             read { running = it.startSync(account, passwords.load(account), Feed(news)) }
             for (one in news) {
+                if (one is SyncNews.Waiting) isOffline = true
+                if (one is SyncNews.Inbox || one is SyncNews.InStep) isOffline = false
                 if (one is SyncNews.Inbox || one is SyncNews.Changed || one is SyncNews.InStep || one is SyncNews.Sent || one is SyncNews.NotSent) changes.tryEmit(Unit)
                 if (one is SyncNews.Sent) forget(one.draft)
                 if (one is SyncNews.NotSent) {
@@ -144,12 +149,19 @@ open class MailRepository(
             withContext(NonCancellable + Dispatchers.IO) {
                 running?.stop()
                 running = null
+                isOffline = false
             }
         }
     }
 
     /** Checks every folder for new mail now. */
     suspend fun checkNow() = withContext(Dispatchers.IO) { running?.refresh() }
+
+    /** Counts [draft] among what is being sent, and says so before the sync hears of it: its "Sent" comes after this. */
+    private fun handOver(draft: ULong) {
+        handedOver.update { it + draft }
+        tell(Words.Own(if (isOffline) R.string.sends_when_online else R.string.sending))
+    }
 
     /** Shows what the user should be told once, over whichever screen is there. */
     fun tell(words: Words) {
@@ -165,21 +177,10 @@ open class MailRepository(
      * Copies [file] of [message] [to] a place of its own, which the caller deletes however this ends. False when
      * [progress] was stopped. Being cancelled stops it too.
      */
-    open suspend fun copy(file: AttachedFile, message: ULong, account: ULong, to: File, progress: FileDownload): Boolean = coroutineScope {
-        val stopping = launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                withContext(NonCancellable + Dispatchers.IO) { progress.stop() }
-            }
-        }
-        try {
-            read { store ->
-                to.parentFile?.mkdirs()
-                store.saveAttachment(message, file.id, to.path, passwords.load(account), progress)
-            }
-        } finally {
-            stopping.cancel()
+    suspend fun copy(file: AttachedFile, message: ULong, account: ULong, to: File, progress: FileDownload): Boolean = onCancel(progress::stop) {
+        read { store ->
+            to.parentFile?.mkdirs()
+            store.saveAttachment(message, file.id, to.path, passwords.load(account), progress)
         }
     }
 
@@ -195,13 +196,11 @@ open class MailRepository(
 
     /** Hands the answer to the invitation in [message] over to be sent. */
     open suspend fun answerInvitation(message: ULong, answer: InvitationAnswer) = change { store ->
-        val draft = store.answerInvitation(message, answer)
-        handedOver.update { it + draft }
-        tell(Words.Own(R.string.sending))
+        handOver(store.answerInvitation(message, answer))
     }
 
     /** Leaves the list [message] came from, which can take a server's time, and gives what to say then. */
-    open suspend fun unsubscribe(message: ULong): String = change { it.unsubscribe(message) }
+    suspend fun unsubscribe(message: ULong): String = change { it.unsubscribe(message) }
 
     suspend fun snooze(folder: ULong, thread: ULong, until: Instant): Undoable = change { store -> store.snooze(folder, thread, until).also { snoozes.tryEmit(Unit) } }
 
@@ -248,9 +247,7 @@ open class MailRepository(
     suspend fun send(writing: Writing) = change {
         val id = writing.draft().id
         writing.send()
-        handedOver.update { it + id }
-        // Before the sync hears of it: its "Sent" comes after this.
-        tell(Words.Own(R.string.sending))
+        handOver(id)
     }
 
     /**
@@ -263,15 +260,9 @@ open class MailRepository(
         val search = withContext(NonCancellable) { read { it.search(text, folder) } }
         try {
             currentCoroutineContext().ensureActive()
-            if (search != null) coroutineScope {
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        awaitCancellation()
-                    } finally {
-                        withContext(NonCancellable + Dispatchers.IO) { search.stop() }
-                    }
-                }
+            if (search != null) onCancel(search::stop) {
                 use(search)
+                awaitCancellation()
             }
         } finally {
             // No call on it is running any more: the scope waited for them.
@@ -315,6 +306,22 @@ open class MailRepository(
             prepare(opened)
             opened.also { store = it }
         }
+    }
+}
+
+/** Does [work], and has [stop] end what it blocks on as soon as it is cancelled. */
+private suspend fun <T> onCancel(stop: () -> Unit, work: suspend CoroutineScope.() -> T): T = coroutineScope {
+    val stopping = launch(start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { stop() }
+        }
+    }
+    try {
+        work()
+    } finally {
+        stopping.cancel()
     }
 }
 

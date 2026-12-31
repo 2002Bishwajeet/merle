@@ -43,7 +43,7 @@ import java.time.ZoneOffset
 /** A day and then a time to snooze until, neither of them past. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SnoozePicker(close: () -> Unit, snooze: (Instant, String) -> Unit) {
+fun SnoozePicker(close: () -> Unit, snooze: (Instant) -> Unit) {
     var hasDay by rememberSaveable { mutableStateOf(false) }
     val dates = rememberDatePickerState(LocalDate.now().plusDays(1).pickerMillis, selectableDates = FromToday)
     val times = rememberTimePickerState(8, 0, DateFormat.is24HourFormat(LocalContext.current))
@@ -58,12 +58,11 @@ fun SnoozePicker(close: () -> Unit, snooze: (Instant, String) -> Unit) {
     }
     val until = momentIn(ZoneId.systemDefault(), day, times.hour, times.minute)
     val isAhead = until > Instant.now()
-    val shown = momentOf(until)
     val isLow = LocalWindowInfo.current.containerDpSize.height < TimePickerDialogDefaults.MinHeightForTimePicker
     TimePickerDialog(
         onDismissRequest = close,
-        confirmButton = { TextButton({ snooze(until, shown) }, enabled = isAhead) { Text(stringResource(R.string.snooze_now)) } },
-        title = { Text(shown, Modifier.padding(bottom = 16.dp), style = MaterialTheme.typography.labelLarge) },
+        confirmButton = { TextButton({ snooze(until) }, enabled = isAhead) { Text(stringResource(R.string.snooze_now)) } },
+        title = { Text(momentOf(LocalContext.current, until), Modifier.padding(bottom = 16.dp), style = MaterialTheme.typography.labelLarge) },
         dismissButton = { TextButton({ hasDay = false }) { Text(stringResource(R.string.back)) } },
     ) {
         Column(Modifier.verticalScroll(rememberScrollState())) {

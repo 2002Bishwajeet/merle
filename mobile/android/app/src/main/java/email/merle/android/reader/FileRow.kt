@@ -64,9 +64,8 @@ private fun FileName(file: AttachedFile, modifier: Modifier) = Row(
     Mark(file.kind.icon, muted, size = 20.dp)
     Column {
         Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = if (isLargeText) 4 else 2, overflow = TextOverflow.MiddleEllipsis)
-        val details = if (file.kind == FileKind.IMAGE) fileDetails(file.name, file.size, stringResource(R.string.picture)) else fileDetails(file.name, file.size)
         val notes = listOfNotNull(
-            details,
+            fileDetails(LocalContext.current, file),
             stringResource(R.string.not_here_yet).takeIf { !file.here },
             stringResource(R.string.never_opened).takeIf { !file.opens },
         )
@@ -99,9 +98,10 @@ private fun FileProgress(written: ULong, size: ULong) = Column(
     Modifier.padding(end = 12.dp, bottom = 12.dp).semantics(mergeDescendants = true) {},
     Arrangement.spacedBy(4.dp),
 ) {
+    val context = LocalContext.current
     LinearProgressIndicator({ if (size == 0uL) 0f else (written.toFloat() / size.toFloat()).coerceAtMost(1f) }, Modifier.fillMaxWidth())
     Text(
-        stringResource(R.string.count_of, fileSize(written), fileSize(size)),
+        stringResource(R.string.count_of, fileSize(context, written), fileSize(context, size)),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

@@ -24,11 +24,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -39,10 +40,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
 import email.merle.android.data.Words
 import email.merle.android.design.FailureLine
-import email.merle.android.design.fullMoment
+import email.merle.android.design.momentOf
 import email.merle.android.list.MailListViewModel
 import email.merle.android.list.title
 import email.merle.core.AnswerKind
+import email.merle.core.OpenedMessage
 import email.merle.core.UnsubscribeWay
 
 /** A conversation over [list], which does what takes the conversation out of it. */
@@ -55,10 +57,17 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
         viewModel.leave()
         close()
     }
+    val file = { filing: () -> Unit ->
+        leave()
+        filing()
+    }
     val activity = LocalActivity.current
     val context = LocalContext.current
-    val resources = LocalResources.current
-    val printer = remember(activity) { activity?.let(::MailPrinter) }
+    var printing by remember { mutableStateOf<OpenedMessage?>(null) }
+    LaunchedEffect(printing, isLeft) {
+        if (!isLeft) printing?.let { activity?.print(it) }
+        printing = null
+    }
     val ready = state.ready.firstOrNull()
     LaunchedEffect(ready) {
         if (ready == null) return@LaunchedEffect
@@ -76,49 +85,24 @@ fun ReaderScreen(viewModel: ReaderViewModel, list: MailListViewModel, isLeft: Bo
             ReaderAction.Star -> viewModel.star()
             is ReaderAction.Answer -> state.conversation?.messages?.lastOrNull()?.let { answer(it.id, action.kind) }
             ReaderAction.Back -> leave()
-            ReaderAction.Archive -> {
-                leave()
-                list.archive(viewModel.thread, viewModel.folder)
-            }
-            ReaderAction.Trash -> {
-                leave()
-                list.trash(viewModel.thread, viewModel.folder)
-            }
-            ReaderAction.MarkUnread -> {
-                leave()
-                state.newestHere?.let { list.markUnread(it.folder, it.id) }
-            }
-            is ReaderAction.Snooze -> {
-                leave()
-                list.snooze(viewModel.thread, viewModel.folder, action.until, action.shown)
-            }
-            is ReaderAction.Move -> {
-                leave()
-                list.move(viewModel.thread, viewModel.folder, action.to)
-            }
-            ReaderAction.Junk -> {
-                leave()
-                list.junk(viewModel.thread, viewModel.folder)
-            }
-            ReaderAction.NotJunk -> {
-                leave()
-                state.folder?.let { list.notJunk(viewModel.thread, it) }
-            }
+            ReaderAction.Archive -> file { list.archive(viewModel.thread, viewModel.folder) }
+            ReaderAction.Trash -> file { list.trash(viewModel.thread, viewModel.folder) }
+            ReaderAction.MarkUnread -> file { state.newestHere?.let { list.markUnread(it.folder, it.id) } }
+            is ReaderAction.Snooze -> file { list.snooze(viewModel.thread, viewModel.folder, action.until, momentOf(context, action.until)) }
+            is ReaderAction.Move -> file { list.move(viewModel.thread, viewModel.folder, action.to) }
+            ReaderAction.Junk -> file { list.junk(viewModel.thread, viewModel.folder) }
+            ReaderAction.NotJunk -> file { state.folder?.let { list.notJunk(viewModel.thread, it) } }
             is ReaderAction.OpenFile -> viewModel.files.open(action.message.id, action.file)
             is ReaderAction.ShareFile -> viewModel.files.share(action.message.id, action.file)
             is ReaderAction.SaveFile -> viewModel.files.save(action.message.id, action.file, action.to)
             is ReaderAction.StopFile -> viewModel.files.stop(FileId(action.message.id, action.file.id))
             is ReaderAction.AnswerInvitation -> viewModel.answerInvitation(action.message, action.answer)
-            is ReaderAction.Unsubscribe -> when (val way = action.message.wayOut?.way) {
+            is ReaderAction.Unsubscribe -> when (val way = action.message.unsubscribe?.way) {
                 null -> Unit
                 is UnsubscribeWay.Page -> if (!context.browse(way.address.toUri())) list.say(Words.Own(R.string.no_app, Words.Said(way.address)))
                 is UnsubscribeWay.Call, is UnsubscribeWay.Mail -> viewModel.unsubscribe(action.message)
             }
-            is ReaderAction.Print -> {
-                val message = action.message
-                val subject = message.subject ?: resources.getString(R.string.no_subject)
-                printer?.print(printedPage(message, subject, message.date?.let { fullMoment(context, it) }.orEmpty(), resources.getString(R.string.attachments)), subject)
-            }
+            is ReaderAction.Print -> printing = action.message
         }
     }
 }

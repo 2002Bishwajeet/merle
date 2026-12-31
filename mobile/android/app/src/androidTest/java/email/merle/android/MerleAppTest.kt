@@ -5,7 +5,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -49,8 +48,6 @@ import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 
-private const val SLOW = 30_000L
-
 /** The app as it is used, from the first screen to the last. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -63,8 +60,6 @@ class MerleAppTest {
     private fun row(name: String) = hasContentDescription(name, substring = true)
 
     private fun pressBack() = app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
-
-    private fun waitFor(matcher: SemanticsMatcher) = app.waitUntilAtLeastOneExists(matcher, SLOW)
 
     @Test
     fun signingInGoesAsFarAsTheServerThatCannotBeReached() {
@@ -80,7 +75,7 @@ class MerleAppTest {
         app.onNodeWithContentDescription("Email address").performTextInput("bea@example.org")
         app.onNodeWithContentDescription("Email address").performImeAction()
 
-        waitFor(hasText("Servers and password"))
+        app.waitFor(hasText("Servers and password"))
         app.onNode(hasText("App password") and hasSetTextAction()).performScrollTo().performTextInput("secret")
         for ((label, port) in listOf("Incoming, IMAP" to "993", "Outgoing, SMTP" to "465")) {
             app.onNode(hasText(label) and hasSetTextAction()).performScrollTo().performTextInput("127.0.0.1")
@@ -88,7 +83,7 @@ class MerleAppTest {
         }
         app.onNodeWithText("Sign in").performScrollTo().performClick()
 
-        waitFor(hasText("127.0.0.1", substring = true) and !hasSetTextAction())
+        app.waitFor(hasText("127.0.0.1", substring = true) and !hasSetTextAction())
         app.onNode(hasText("127.0.0.1", substring = true) and !hasSetTextAction()).performScrollTo().assertIsDisplayed()
         assertEquals("secret", signIn.fields.password.typed)
     }
@@ -97,16 +92,16 @@ class MerleAppTest {
     fun anEncryptedEmailOpensAndTheListIsThereAgain() {
         val mail = place.open(samples = 200u)
         app.setContent { MerleTheme { MerleApp(mail) } }
-        waitFor(row("Inès"))
+        app.waitFor(row("Inès"))
         app.onNode(hasText("Inbox") and isHeading()).assertIsDisplayed()
         app.onNode(row("Inès")).performClick()
-        waitFor(hasText("Madame Roy", substring = true))
+        app.waitFor(hasText("Madame Roy", substring = true))
         app.onNodeWithText("Signed by ines@example.org", substring = true).assertExists()
         pressBack()
-        waitFor(row("Inès"))
+        app.waitFor(row("Inès"))
         // No password came with the sample mail.
         app.onNodeWithText("Sign in again").performScrollTo().performClick()
-        waitFor(hasText("App password"))
+        app.waitFor(hasText("App password"))
     }
 
     @Test
@@ -119,7 +114,7 @@ class MerleAppTest {
         app.runOnUiThread { list.choose(list.uiState.value.folders.first { it.role == FolderRole.SENT }) }
         val reader = ReaderViewModel(mail, inbox, thread)
         app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft = false, { _, _ -> }) {} } }
-        waitFor(hasContentDescription("Archive"))
+        app.waitFor(hasContentDescription("Archive"))
         app.onNodeWithContentDescription("Archive").performClick()
         app.waitUntil(SLOW) { list.uiState.value.notice != null }
         assertEquals(Words.Own(R.string.archived), list.uiState.value.notice?.words)
@@ -153,11 +148,11 @@ class MerleAppTest {
     fun aRowSwipedAwayIsArchivedAndUndoBringsItBack() {
         val mail = place.open(samples = 200u)
         app.setContent { MerleTheme { MerleApp(mail) } }
-        waitFor(row("Minutes from Thursday"))
+        app.waitFor(row("Minutes from Thursday"))
         app.onNode(row("Minutes from Thursday")).performTouchInput { swipeLeft() }
-        waitFor(hasText("Archived"))
+        app.waitFor(hasText("Archived"))
         app.waitUntilDoesNotExist(row("Minutes from Thursday"), SLOW)
         app.onNodeWithText("Undo").performClick()
-        waitFor(row("Minutes from Thursday"))
+        app.waitFor(row("Minutes from Thursday"))
     }
 }

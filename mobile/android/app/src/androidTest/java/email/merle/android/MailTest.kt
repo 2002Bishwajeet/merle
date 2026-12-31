@@ -18,6 +18,7 @@ import email.merle.core.FolderRole
 import email.merle.core.KeyDecision
 import email.merle.core.KeyState
 import email.merle.core.Listed
+import email.merle.core.OpenedMessage
 import email.merle.core.RemoteImages
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -99,6 +100,26 @@ class MailTest {
         // The sample mail came without a password.
         assertEquals(Words.Said("This phone no longer has the password of bea@example.org."), reader.uiState.until { it.failure != null && it.fetching.isEmpty() }.failure)
         assertTrue(mail.read { it.conversation(inbox, jonas) }.messages.last().unread)
+    }
+
+    @Test
+    fun aConversationShowsBeforeWhatStaysFoldedIsOpened() = onMain {
+        val opens = CompletableDeferred<Unit>()
+        var folded: ULong? = null
+        val slow = object : MailRepository(place.directory, place.passwords, { KEY }, { it.addSampleMail(200u) }) {
+            override suspend fun openMessage(id: ULong, loadImages: Boolean): OpenedMessage {
+                if (id == folded) opens.await()
+                return super.openMessage(id, loadImages)
+            }
+        }
+        // The conversation in Sent opens with what came since.
+        val sent = slow.read { store -> store.folders().first { it.role == FolderRole.SENT }.id }
+        val thread = slow.read { store -> store.conversations(sent, null).map(Listed::id).first { store.conversation(sent, it).messages.last().folder != sent } }
+        folded = slow.read { it.conversation(sent, thread) }.messages.last { it.folder == sent }.id
+        val reader = ReaderViewModel(slow, sent, thread)
+        assertEquals(null, reader.uiState.until { it.conversation != null }.here)
+        opens.complete(Unit)
+        assertEquals(folded, reader.uiState.until { it.here != null }.here?.id)
     }
 
     @Test

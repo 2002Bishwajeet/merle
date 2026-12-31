@@ -1,13 +1,17 @@
 package email.merle.android.design
 
+import android.content.Context
 import android.text.format.Formatter
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import email.merle.android.R
+import email.merle.core.AttachedFile
+import email.merle.core.FileKind
 
-/** "PDF, 84 KB", by the end of the [name] unless its [kind] says it better. */
-@Composable
-fun fileDetails(name: String, size: ULong, kind: String = name.substringAfterLast('.', "").uppercase()): String =
-    listOf(kind, fileSize(size)).filter(String::isNotEmpty).joinToString()
+/** "PDF, 84 KB", by the end of the [name], and "File, 84 KB" for one without. */
+fun fileDetails(context: Context, name: String, size: ULong): String =
+    "${name.substringAfterLast('.', "").uppercase().ifEmpty { context.getString(R.string.file) }}, ${fileSize(context, size)}"
 
-@Composable
-fun fileSize(bytes: ULong): String = Formatter.formatShortFileSize(LocalContext.current, bytes.toLong())
+/** "PDF, 84 KB", or "Picture, 84 KB". */
+fun fileDetails(context: Context, file: AttachedFile): String =
+    if (file.kind == FileKind.IMAGE) "${context.getString(R.string.picture)}, ${fileSize(context, file.size)}" else fileDetails(context, file.name, file.size)
+
+fun fileSize(context: Context, bytes: ULong): String = Formatter.formatShortFileSize(context, bytes.toLong())

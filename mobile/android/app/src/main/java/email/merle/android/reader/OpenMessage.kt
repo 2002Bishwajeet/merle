@@ -22,9 +22,7 @@ import androidx.compose.ui.unit.dp
 import email.merle.android.design.FailureLine
 import email.merle.android.protection.ProtectionPage
 import email.merle.android.protection.ProtectionSheet
-import email.merle.core.AttachedFile
 import email.merle.core.Body
-import email.merle.core.FileKind
 import email.merle.core.OpenedMessage
 
 /** An open email: who it is from, how it is protected, and its text. */
@@ -39,8 +37,8 @@ fun OpenMessage(message: OpenedMessage, state: ReaderUiState, onAction: (ReaderA
         ImagesNotice(message.images, { onAction(ReaderAction.LoadImages(message)) }, { onAction(ReaderAction.AlwaysLoadImages(message)) })
         message.invitation?.let { invitation ->
             val isAnswering = message.id in state.answering
-            InvitationCard(invitation, isAnswering, { onAction(ReaderAction.AnswerInvitation(message, it)) }) { onAction(ReaderAction.OpenFile(message, calendarFile(it))) }
-            val calendar = invitation.calendar?.let { state.files[FileId(message.id, it)] }
+            InvitationCard(invitation, isAnswering, { onAction(ReaderAction.AnswerInvitation(message, it)) }) { onAction(ReaderAction.OpenFile(message, it)) }
+            val calendar = invitation.calendar?.let { state.files[FileId(message.id, it.id)] }
             if (calendar is FileState.Failed) FailureLine(calendar.reason, Modifier.padding(top = 8.dp))
         }
         Box(Modifier.padding(top = 12.dp)) {
@@ -71,6 +69,3 @@ fun OpenMessage(message: OpenedMessage, state: ReaderUiState, onAction: (ReaderA
         ProtectionSheet(protection, page, { sheet = it }, { sheet = null }) { key, decision -> onAction(ReaderAction.Decide(key, decision)) }
     }
 }
-
-/** The calendar an invitation was read from, which isn't among the email's own files. */
-private fun calendarFile(id: ULong) = AttachedFile(id, "invitation.ics", 0uL, FileKind.OTHER, "text/calendar", here = false, opens = true)

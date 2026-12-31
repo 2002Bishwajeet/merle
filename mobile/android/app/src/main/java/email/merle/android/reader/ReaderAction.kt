@@ -38,8 +38,7 @@ sealed interface ReaderAction {
 
     data object MarkUnread : ReaderAction
 
-    /** Puts the conversation off [until] then, which is [shown] so. */
-    data class Snooze(val until: Instant, val shown: String) : ReaderAction
+    data class Snooze(val until: Instant) : ReaderAction
 
     data class Move(val to: Folder) : ReaderAction
 
