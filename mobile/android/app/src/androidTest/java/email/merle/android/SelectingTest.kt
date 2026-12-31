@@ -8,11 +8,12 @@ import email.merle.android.list.MoreAction
 import email.merle.android.list.Place
 import email.merle.android.list.RowAction
 import email.merle.android.list.Swipes
+import email.merle.android.list.areStarred
 import email.merle.android.list.can
 import email.merle.android.list.destinations
 import email.merle.android.list.foldersOf
 import email.merle.android.list.hasUnread
-import email.merle.android.list.label
+import email.merle.android.list.labelFor
 import email.merle.android.list.more
 import email.merle.android.list.setSwipes
 import email.merle.android.list.swipes
@@ -326,7 +327,7 @@ class SelectingTest {
         val rows = list.uiState.value.rows
         val unread = rows.entries.first { it.value.unread }.key
         val read = rows.entries.first { !it.value.unread && !it.value.starred }.key
-        fun label(action: RowAction, vararg chosen: Chosen) = list.uiState.value.label(action, chosen.toList())
+        fun label(action: RowAction, vararg chosen: Chosen) = list.uiState.value.run { action.labelFor(hasUnread(chosen.toList()), areStarred(chosen.toList())) }
         assertEquals(R.string.mark_read, label(RowAction.READ, unread, read))
         assertEquals(R.string.mark_unread, label(RowAction.READ, read))
         assertEquals(R.string.star, label(RowAction.STAR, read))

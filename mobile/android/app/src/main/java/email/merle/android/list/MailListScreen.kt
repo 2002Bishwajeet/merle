@@ -191,6 +191,7 @@ private fun LazyListScope.conversations(state: MailListUiState, session: Session
             }
         }
     }
+    val offered = state.offered
     items(state.lines.size, key = { state.lines[it].key }, contentType = { state.lines[it] is Line.Day }) { position ->
         when (val line = state.lines[position]) {
             is Line.Day -> DayHeading(dayHeading(line.date))
@@ -199,7 +200,16 @@ private fun LazyListScope.conversations(state: MailListUiState, session: Session
                 val isMissing = line.chosen !in state.rows
                 LaunchedEffect(isMissing, position) { if (isMissing) onAction(MailListAction.Show(position)) }
                 val place = Modifier.animateItem().padding(horizontal = 8.dp).padding(bottom = ListItemDefaults.SegmentedGap)
-                ConversationRow(state, line.chosen, state.shapesAt(position), place, onAction)
+                ConversationRow(
+                    line.chosen,
+                    state.rows[line.chosen],
+                    offered[line.chosen.folder] ?: Offered(),
+                    isSelected = if (state.isSelecting) line.chosen in state.selected else null,
+                    isEnabled = !(state.isSelecting && state.isActing),
+                    state.shapesAt(position),
+                    place,
+                    onAction,
+                )
             }
         }
     }

@@ -1,6 +1,13 @@
 package email.merle.android
 
+import android.content.res.Resources
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -28,6 +35,8 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Notice
+import email.merle.android.data.Words
 import email.merle.android.design.MerleTheme
 import email.merle.android.list.MailListAction
 import email.merle.android.list.MailListContent
@@ -35,11 +44,18 @@ import email.merle.android.list.MailListUiState
 import email.merle.android.list.RowAction
 import email.merle.android.list.Swipes
 import email.merle.android.list.setSwipes
+import email.merle.android.list.threads
 import email.merle.android.session.Link
+import email.merle.android.tabs.RuleKind
+import email.merle.android.tabs.TabContent
+import email.merle.android.tabs.TabUiState
 import email.merle.core.MailAccount
+import email.merle.core.MailRule
 import email.merle.core.Person
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -306,6 +322,78 @@ class ListAppTest {
         app.setContent { MerleTheme { MailListContent(state, sessionOf(state.accounts, Link.InStep)) {} } }
         for (name in listOf("Archive", "Delete", "Move", "Snooze", "Stop selecting", "Select all", "More")) app.onNodeWithContentDescription(name).assertIsNotEnabled()
     }
+
+    /** Counts the rows that are drawn, each of which asks for the word once. */
+    @Suppress("DEPRECATION")
+    private class Counting(base: Resources) : Resources(base.assets, base.displayMetrics, base.configuration) {
+        var rows = 0
+
+        override fun getString(id: Int): String {
+            if (id == R.string.select) rows++
+            return super.getString(id)
+        }
+    }
+
+    @Test
+    fun aRowIsDrawnAnewOnlyWhenItChanges() {
+        val list = runBlocking { place.open(samples = 50u).readList() }
+        var state by mutableStateOf(runBlocking(Dispatchers.Main) {
+            list.show(0)
+            list.uiState.until { it.rows.isNotEmpty() }
+        })
+        val session = sessionOf(state.accounts, Link.InStep)
+        val drawn = Counting(app.activity.resources)
+        app.setContent { CompositionLocalProvider(LocalResources provides drawn) { MerleTheme { MailListContent(state, session) {} } } }
+        app.waitFor(row(MINUTES))
+        fun drawnFor(change: MailListUiState.() -> MailListUiState): Int {
+            val before = app.runOnIdle { drawn.rows.also { state = state.change() } }
+            return app.runOnIdle { drawn.rows - before }
+        }
+        val first = state.lines.threads.first()
+        assertEquals("a notice", 0, drawnFor { copy(notice = Notice(Words.Said("Archived"))) })
+        assertEquals("something done with another", 0, drawnFor { copy(acting = setOf(lines.threads.last())) })
+        assertEquals("a refresh", 0, drawnFor { copy(folders = folders.map { it.copy(unread = it.unread + 1u) }, lines = lines.toList(), rows = rows.mapValues { it.value.copy() }) })
+        assertEquals("its own star", 1, drawnFor { copy(rows = rows + (first to rows.getValue(first).copy(starred = true))) })
+    }
+
+    @Test
+    fun theLargestTextIsNotCutOff() {
+        val mail = place.open(samples = 50u)
+        val list = runBlocking { mail.readList() }
+        val choir = "The choir of Saint-Germain"
+        val tab = runBlocking {
+            val id = mail.change { store -> store.addTab(choir).also { store.setTabRules(it, listOf(MailRule.Subject("rehearsal"))) } }
+            mail.read { store -> store.tabSettings().first { it.id == id } }
+        }
+        val selecting = list.uiState.value.run { copy(accounts = accounts + ada, selected = lines.threads.toSet()) }
+        var state by mutableStateOf<MailListUiState?>(selecting)
+        val session = sessionOf(selecting.accounts, Link.InStep)
+        app.textSize(2f)
+        app.setContent {
+            LargestText {
+                state?.let { MailListContent(it, session) {} } ?: TabContent(TabUiState(tab, belonging = 2u), RuleKind.entries.associateWith { TextFieldState() }) {}
+            }
+        }
+        for (text in listOf("${selecting.selected.size} selected", "All")) app.assertIsNotCutOff(text)
+        tap("More")
+        app.waitFor(hasText("Junk"))
+        for (text in listOf("Mark read", "Remove star", "Junk")) app.assertIsNotCutOff(text)
+        app.onNodeWithText("Junk").performClick()
+
+        app.runOnIdle { state = selecting.copy(selected = emptySet()) }
+        tap("Accounts")
+        app.waitFor(hasText("Add account"))
+        assertEquals(2f, app.onNodeWithText("Add account").fetchSemanticsNode().layoutInfo.density.fontScale)
+        for (text in listOf("Accounts", "All accounts", "Ada", "ada@example.net, all read", "Add account")) app.assertIsNotCutOff(text)
+
+        app.runOnIdle { state = null }
+        app.waitFor(hasText(choir))
+        val lines = listOf("A message comes here when any of these is true.", "From", "Subject has", "rehearsal", "Mailing list", "Learn from what I move here", "2 messages in your Inbox belong here", "Delete tab…")
+        for (text in listOf(choir) + lines) app.assertIsNotCutOff(text)
+    }
+
+    @After
+    fun textIsAsItWas() = app.textSize(1f)
 
     @Test
     fun scrollingSelectsNothing() {

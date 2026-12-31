@@ -48,11 +48,11 @@ fun SelectionBar(state: MailListUiState, onAction: (MailListAction) -> Unit) = S
 
 @Composable
 private fun RowScope.Choice(state: MailListUiState, action: RowAction, isEnabled: Boolean, perform: () -> Unit) {
-    val isRead = action == RowAction.READ && !state.hasUnread(state.selected)
-    val label = stringResource(state.label(action, state.selected))
+    val isUnread = state.hasUnread(state.selected)
+    val isStarred = state.areStarred(state.selected)
+    val label = stringResource(action.labelFor(isUnread, isStarred))
     val short = when {
-        isRead -> stringResource(R.string.unread)
-        action == RowAction.READ -> stringResource(R.string.read)
+        action == RowAction.READ -> stringResource(if (isUnread) R.string.read else R.string.unread)
         else -> label
     }
     Column(
@@ -61,7 +61,7 @@ private fun RowScope.Choice(state: MailListUiState, action: RowAction, isEnabled
         Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
         Alignment.CenterHorizontally,
     ) {
-        Mark(state.icon(action, state.selected), MaterialTheme.colorScheme.onSurface)
+        Mark(action.iconFor(isUnread, isStarred), MaterialTheme.colorScheme.onSurface)
         // Five words side by side stay whole up to there.
         if (!isLargeText) Text(short, Modifier.clearAndSetSemantics {}, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }

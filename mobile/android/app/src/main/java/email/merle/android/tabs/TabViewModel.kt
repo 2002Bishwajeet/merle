@@ -43,6 +43,9 @@ class TabViewModel(private val mail: MailRepository, val tab: String) : ViewMode
     /** One edit after the other: leaving a field to remove a rule keeps what was typed in it first. */
     private val editing = Mutex()
 
+    /** One read after the other: an older one never replaces a newer. */
+    private val loading = Mutex()
+
     init {
         attempt { load() }
         viewModelScope.launch { mail.changed.collect { attempt { load() } } }
@@ -64,7 +67,7 @@ class TabViewModel(private val mail: MailRepository, val tab: String) : ViewMode
         }
     }
 
-    private suspend fun load() {
+    private suspend fun load() = loading.withLock {
         val (settings, people) = mail.read { store ->
             val settings = store.tabSettings().firstOrNull { it.id == tab }
             settings to buildMap<MailRule, Person> { for (rule in settings?.rules.orEmpty()) if (rule is MailRule.From) rule.person?.let { put(rule, it) } }
@@ -86,12 +89,12 @@ class TabViewModel(private val mail: MailRepository, val tab: String) : ViewMode
     }
 
     /** Keeps what is typed in the field of this [kind] as a rule. */
-    fun add(kind: RuleKind) = edit { rules ->
+    fun add(kind: RuleKind) = edit {
         val rule = ruleOf(kind) ?: return@edit
         val field = typed.getValue(kind)
         val words = field.text.toString()
         try {
-            mail.change { it.setTabRules(tab, rules + rule) }
+            changeRules { it + rule }
             if (field.text.toString() == words) field.clearText()
         } catch (error: MailException) {
             // Whoever left is told over the next screen.
@@ -100,7 +103,12 @@ class TabViewModel(private val mail: MailRepository, val tab: String) : ViewMode
         }
     }
 
-    fun remove(rule: MailRule) = edit { rules -> mail.change { it.setTabRules(tab, rules - rule) } }
+    fun remove(rule: MailRule) = edit { changeRules { it - rule } }
+
+    /** Goes by the rules that are kept: those on screen can be older. */
+    private suspend fun changeRules(change: (List<MailRule>) -> List<MailRule>) = mail.change { store ->
+        store.setTabRules(tab, change(store.tabSettings().firstOrNull { it.id == tab }?.rules.orEmpty()))
+    }
 
     private var isLeft = false
 
@@ -114,11 +122,10 @@ class TabViewModel(private val mail: MailRepository, val tab: String) : ViewMode
     fun giveUp() = typed.values.forEach(TextFieldState::clearText)
 
     /** Does [work] to its end, though the tab is left. */
-    private fun edit(work: suspend (List<MailRule>) -> Unit) = attempt {
+    private fun edit(work: suspend () -> Unit) = attempt {
         withContext(NonCancellable) {
             editing.withLock {
-                val settings = _uiState.value.settings ?: return@withLock
-                work(settings.rules)
+                work()
                 load()
             }
         }

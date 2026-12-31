@@ -1,5 +1,6 @@
 package email.merle.android.list
 
+import androidx.compose.runtime.Immutable
 import email.merle.android.R
 import email.merle.core.Chosen
 import email.merle.core.Folder
@@ -39,22 +40,30 @@ fun MailListUiState.can(action: RowAction, places: List<Folder>): Boolean = plac
     RowAction.NOTHING -> false
 }
 
+/** What [actions] a mailbox allows with a row, and which of them a swipe does. */
+@Immutable
+data class Offered(val actions: List<RowAction> = emptyList(), val swipes: Swipes = Swipes())
+
+/** By the id of each mailbox shown. */
+val MailListUiState.offered: Map<ULong, Offered>
+    get() = mailboxes.associate { folder -> folder.id to Offered(RowAction.entries.filter { can(it, listOf(folder)) }, swipes) }
+
 /** Whether any is unread, as far as the rows near the screen tell. */
 fun MailListUiState.hasUnread(chosen: Collection<Chosen>): Boolean = chosen.any { rows[it]?.unread ?: true }
 
 fun MailListUiState.areStarred(chosen: Collection<Chosen>): Boolean = chosen.all { rows[it]?.starred == true }
 
-/** What [action] is called for [chosen]. */
-fun MailListUiState.label(action: RowAction, chosen: Collection<Chosen>): Int = when {
-    action == RowAction.READ && !hasUnread(chosen) -> R.string.mark_unread
-    action == RowAction.STAR && areStarred(chosen) -> R.string.remove_star
-    else -> action.label
+/** What it is called for conversations of which one [isUnread], or that all are starred. */
+fun RowAction.labelFor(isUnread: Boolean, isStarred: Boolean): Int = when {
+    this == RowAction.READ && !isUnread -> R.string.mark_unread
+    this == RowAction.STAR && isStarred -> R.string.remove_star
+    else -> label
 }
 
-fun MailListUiState.icon(action: RowAction, chosen: Collection<Chosen>): Int = when {
-    action == RowAction.READ && !hasUnread(chosen) -> R.drawable.ic_mail
-    action == RowAction.STAR && areStarred(chosen) -> R.drawable.ic_star_fill
-    else -> action.icon
+fun RowAction.iconFor(isUnread: Boolean, isStarred: Boolean): Int = when {
+    this == RowAction.READ && !isUnread -> R.drawable.ic_mail
+    this == RowAction.STAR && isStarred -> R.drawable.ic_star_fill
+    else -> icon
 }
 
 /** What the menu over selected rows offers besides the bar below them. */

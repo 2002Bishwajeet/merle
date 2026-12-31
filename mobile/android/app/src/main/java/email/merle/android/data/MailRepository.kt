@@ -103,7 +103,7 @@ open class MailRepository(
     /** The messages that weren't sent, until they are opened. */
     val unsent: StateFlow<List<Unsent>> = cameBack.asStateFlow()
 
-    suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
+    open suspend fun <T> read(work: (MailStore) -> T): T = withContext(Dispatchers.IO) { work(opened()) }
 
     /** Does [work] and says so, even when whoever asked for it is gone by then. The running syncs take it to the servers. */
     suspend fun <T> change(work: (MailStore) -> T): T = read { store ->

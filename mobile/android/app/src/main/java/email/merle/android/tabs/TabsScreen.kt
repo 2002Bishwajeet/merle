@@ -16,6 +16,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,18 +61,17 @@ fun TabsContent(state: TabsUiState, move: (String, Int) -> Unit, hide: (TabSetti
     containerColor = MaterialTheme.colorScheme.surfaceContainer,
 ) { bars ->
     val scroll = rememberLazyListState()
-    // The tabs as they are dragged: only where one is let go of is kept.
-    var shown by remember(state) { mutableStateOf(state) }
     var dragged by remember { mutableStateOf<Dragged?>(null) }
+    // With the one that is dragged where it would go: only where it is let go of is kept.
+    val shown by remember(state) { derivedStateOf { dragged?.let { state.moved(it.tab, state.placeOf(it.over.tab)) } ?: state } }
     val drag = { tab: String, by: Float ->
         val before = dragged ?: Dragged(tab, scroll.layoutInfo.visibleItemsInfo.map { Slot("${it.key}", it.offset, it.size) }.filter { state.placeOf(it.tab) > 0 })
-        val now = before.copy(far = before.far + by)
-        dragged = now
-        shown = state.moved(tab, state.placeOf(now.over.tab))
+        dragged = before.copy(far = before.far + by)
     }
     val letGo = { tab: String ->
+        val place = shown.placeOf(tab)
         dragged = null
-        move(tab, shown.placeOf(tab))
+        move(tab, place)
     }
     val direction = LocalLayoutDirection.current
     LazyColumn(

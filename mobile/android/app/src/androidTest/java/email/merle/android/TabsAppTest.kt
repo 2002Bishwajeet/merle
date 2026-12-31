@@ -3,6 +3,7 @@ package email.merle.android
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -28,6 +29,9 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import email.merle.android.design.MerleTheme
+import email.merle.android.tabs.PRIMARY
+import email.merle.core.Chosen
+import email.merle.core.ListAction
 import email.merle.core.TabSettings
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -107,6 +111,26 @@ class TabsAppTest {
         assertEquals(listOf("Move up"), moves("Updates").map { it.label })
         app.runOnUiThread { moves("Updates").single().action() }
         app.waitUntil(SLOW) { kept() == listOf("Primary", "Promotions", "Social", "Updates", "Forums") }
+    }
+
+    @Test
+    fun aTabStaysWhereItIsDraggedWhileMailComesAndGoes() {
+        val distance = top("Forums") - top("Updates")
+        app.onNode(row("Updates")).performTouchInput {
+            down(Offset(28.dp.toPx(), centerY))
+            repeat(20) { moveBy(Offset(0f, distance / 20)) }
+        }
+        app.waitUntil(SLOW) { top("Updates") > top("Forums") }
+        fun primary() = app.onNode(row("Primary")).fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
+        val before = primary()
+        runBlocking {
+            val inbox = mail.inbox()
+            mail.act(listOf(Chosen(inbox, mail.read { it.conversations(inbox, PRIMARY).first().id })), ListAction.Archive)
+        }
+        app.waitUntil(SLOW) { primary() != before }
+        assertTrue(top("Updates") > top("Forums"))
+        app.onNode(row("Updates")).performTouchInput { up() }
+        app.waitUntil(SLOW) { kept().last() == "Updates" }
     }
 
     @Test

@@ -11,8 +11,10 @@ import email.merle.android.tabs.TabViewModel
 import email.merle.android.tabs.TabsViewModel
 import email.merle.core.MailException
 import email.merle.core.MailRule
+import email.merle.core.MailStore
 import email.merle.core.TabSettings
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -99,6 +101,87 @@ class TabsTest {
         listening.cancel()
     }
 
+    /** A store of which one read can be told late. */
+    private inner class Slow : MailRepository(place.directory, place.passwords, { KEY }, { it.addSampleMail(50u) }) {
+        private var before = -1
+        private val isRead = CompletableDeferred<Unit>()
+        private val goesOn = CompletableDeferred<Unit>()
+
+        /** Changes mail. The read that follows tells what it found only once [goOn] is called. */
+        suspend fun changeAndHold(change: (MailStore) -> Unit) {
+            before = 1
+            this.change(change)
+            isRead.await()
+        }
+
+        /** Lets it be told, after the newer reads if those don't wait for it. */
+        suspend fun goOn() {
+            delay(500)
+            goesOn.complete(Unit)
+            // Whoever waits for it has its turn.
+            repeat(20) { yield() }
+        }
+
+        override suspend fun <T> read(work: (MailStore) -> T): T {
+            if (before < 0) return super.read(work)
+            val isHeld = before == 0
+            before--
+            return super.read(work).also {
+                if (isHeld) {
+                    isRead.complete(Unit)
+                    goesOn.await()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun anOlderReadOfARuleTakesNoneAway() = onMain {
+        val mail = Slow()
+        val (score, rehearsal, concert) = listOf("score", "rehearsal", "concert").map(MailRule::Subject)
+        val id = mail.change { store -> store.addTab("Choir").also { store.setTabRules(it, listOf(score)) } }
+        val tab = TabViewModel(mail, id)
+        tab.uiState.until { it.belonging != null }
+        mail.changeAndHold { it.renameTab(id, "Chorus") }
+        tab.type(RuleKind.SUBJECT, "rehearsal")
+        tab.add(RuleKind.SUBJECT)
+        eventually { mail.kept(id).rules == listOf(score, rehearsal) }
+        mail.goOn()
+        tab.uiState.until { it.settings?.rules == listOf(score, rehearsal) }
+        tab.type(RuleKind.SUBJECT, "concert")
+        tab.add(RuleKind.SUBJECT)
+        tab.uiState.until { it.settings?.rules?.contains(concert) == true }
+        assertEquals(listOf(score, rehearsal, concert), mail.kept(id).rules)
+    }
+
+    /** The page can be behind what was changed elsewhere. */
+    @Test
+    fun anEditGoesByTheRulesThatAreKept() = onMain {
+        val mail = Slow()
+        val tab = mail.choir()
+        val (score, rehearsal) = listOf("score", "rehearsal").map(MailRule::Subject)
+        mail.changeAndHold { it.renameTab(tab.tab, "Chorus") }
+        mail.change { it.setTabRules(tab.tab, listOf(score)) }
+        assertEquals(emptyList<MailRule>(), tab.uiState.value.settings?.rules)
+        tab.type(RuleKind.SUBJECT, "rehearsal")
+        tab.add(RuleKind.SUBJECT)
+        eventually { mail.kept(tab.tab).rules == listOf(score, rehearsal) }
+        mail.goOn()
+        tab.uiState.until { it.settings?.rules == listOf(score, rehearsal) }
+    }
+
+    @Test
+    fun anOlderReadMovesNoTabBack() = onMain {
+        val mail = Slow()
+        val tabs = mail.tabs()
+        val forums = tabs.uiState.value.tabs.last().id
+        mail.changeAndHold { it.setTabLearns(forums, false) }
+        tabs.move(forums, 1)
+        tabs.moved.first()
+        mail.goOn()
+        tabs.uiState.until { it.placeOf(forums) == 1 && !it.tabs[1].learns }
+    }
+
     @Test
     fun aHiddenTabLeavesTheStripAndComesBack() = onMain {
         val mail = place.open(samples = 50u)
@@ -141,7 +224,7 @@ class TabsTest {
         tab.add(RuleKind.FROM)
         assertEquals(listOf(NORA), tab.uiState.until { it.settings?.rules?.isNotEmpty() == true }.settings?.rules)
         assertEquals("Nora Lindqvist", tab.uiState.value.people[NORA]?.name)
-        assertEquals("", tab.typed.getValue(RuleKind.FROM).text.toString())
+        eventually { tab.typed.getValue(RuleKind.FROM).text.isEmpty() }
         tab.type(RuleKind.SUBJECT, "invoice")
         tab.uiState.until { it.belonging == 2uL }
         tab.typed.getValue(RuleKind.SUBJECT).clearText()

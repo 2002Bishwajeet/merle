@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** The Inbox's tabs, as they can be changed. */
 class TabsViewModel(private val mail: MailRepository) : ViewModel() {
@@ -29,6 +31,9 @@ class TabsViewModel(private val mail: MailRepository) : ViewModel() {
     /** "Choir, 2 of 6", for TalkBack to say once a tab was moved. */
     val moved: Flow<Words> = places.receiveAsFlow()
 
+    /** One read after the other: an older one never replaces a newer. */
+    private val loading = Mutex()
+
     /** Changes under way: what was read before them is old. */
     private var changing = 0
 
@@ -37,7 +42,7 @@ class TabsViewModel(private val mail: MailRepository) : ViewModel() {
         viewModelScope.launch { mail.changed.collect { attempt { load() } } }
     }
 
-    private suspend fun load() {
+    private suspend fun load() = loading.withLock {
         val tabs = mail.read(MailStore::tabSettings)
         if (changing == 0) _uiState.update { it.copy(tabs = tabs) }
     }
@@ -68,7 +73,8 @@ class TabsViewModel(private val mail: MailRepository) : ViewModel() {
         try {
             work()
         } finally {
-            changing--
+            // What is being read is from before.
+            loading.withLock { changing-- }
             load()
         }
     }
