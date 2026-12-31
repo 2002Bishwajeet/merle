@@ -69,7 +69,7 @@ pub fn email(
             email: to,
         }],
         subject,
-        text: body,
+        text: body.into(),
         ..Draft::new(&identities.for_reply(received))
     };
     local_draft(id, account, None, draft)

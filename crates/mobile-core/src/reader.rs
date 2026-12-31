@@ -501,7 +501,7 @@ mod tests {
         let own = mail_pgp::testing::TestKey::p384(&["bea@example.org"]).save(&mut openpgp::Keys(&mut store));
         let draft = mail_mime::Draft {
             rich: true,
-            text: "The proof.".to_owned(),
+            text: "The proof.".into(),
             quoted_html: "<img src=\"https://vasseur.example/proof-a.jpg\" alt=\"\">".to_owned(),
             ..mail_mime::Draft::new(&engine::Identity {
                 name: None,

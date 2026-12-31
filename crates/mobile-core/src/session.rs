@@ -148,8 +148,11 @@ impl Syncing {
 }
 
 /// Queues saving to the server what was written since it was last saved there, as when the app was ended.
-fn save_owed(store: &mut Store, account: &Account) -> Result<(), MailError> {
+pub(crate) fn save_owed(store: &mut Store, account: &Account) -> Result<(), MailError> {
     for draft in store.drafts_owed()? {
+        let Some(draft) = store.draft(draft)? else {
+            continue;
+        };
         // One whose file can't be read stays owed, and doesn't keep the others or the sync.
         if draft.account == account.id {
             save_to_server(store, &account.identities, &draft).ok();

@@ -192,7 +192,7 @@ impl MailStore {
         let (account, _) = place_of(&self.lock(), mailbox)?.ok_or(MailError::Gone)?;
         let being_written = self.lock().draft_for(account, Some((message, answer)))?;
         if let Some(draft) = being_written {
-            return self.writing(draft, true);
+            return self.open_draft(draft.id);
         }
         let identities = self.account(account)?.identities;
         let (original, mut draft) = {
@@ -282,6 +282,7 @@ impl MailStore {
                 date: Some(saved),
                 snippet: draft
                     .text
+                    .as_str()
                     .split_whitespace()
                     .take(40)
                     .collect::<Vec<_>>()
@@ -432,10 +433,10 @@ impl Writing {
                 cc: people(&draft.cc),
                 bcc: people(&draft.bcc),
                 subject: draft.subject.clone(),
-                body: RichText::read(draft.text.clone(), &draft.written_html),
+                body: RichText::read(draft.text.as_str().to_owned(), &draft.written_html),
             },
             plain: draft.plain,
-            signature: mail_mime::signature(&draft.text, &identity).to_owned(),
+            signature: mail_mime::signature(draft.text.as_str(), &identity).to_owned(),
             answers: answered,
         })
     }
@@ -460,7 +461,7 @@ impl Writing {
             true => String::new(),
             false => fields.body.html(),
         };
-        draft.text = fields.body.text;
+        draft.text = fields.body.text.into();
         written.behind |= written.draft != before;
         let mut store = self.mail.lock();
         if written.draft.recipients() != before.recipients() || written.draft.bcc != before.bcc {
@@ -649,7 +650,7 @@ impl Written {
         let draft = &self.draft;
         let addressed =
             draft.answers.is_none() && !(draft.recipients().is_empty() && draft.subject.trim().is_empty());
-        draft.text.trim().is_empty() && draft.attachments.is_empty() && !addressed
+        draft.text.as_str().trim().is_empty() && draft.attachments.is_empty() && !addressed
     }
 
     fn stopped_by(&self) -> Option<String> {
@@ -770,7 +771,61 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{Look, Mark};
+    use crate::{FolderRole, Look, Mark};
+
+    #[test]
+    fn a_reply_gone_on_with_or_saved_later_keeps_the_images_of_its_quote() {
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("mail.db");
+        let mail = Arc::new(MailStore::open(&path.to_string_lossy(), vec![0x11; 32]).unwrap());
+        mail.add_sample_mail(1).unwrap();
+        let account = mail.lock().accounts().unwrap().remove(0);
+        let folders = mail.folders().unwrap();
+        let inbox = folders
+            .iter()
+            .find(|folder| folder.role == FolderRole::Inbox)
+            .unwrap()
+            .id;
+        let thread = mail.conversations(inbox, None).unwrap()[0].id;
+        let message = mail.conversation(inbox, thread).unwrap().messages[0].id;
+        let kept = {
+            let mut store = mail.lock();
+            let from = Address {
+                name: None,
+                email: account.username.clone(),
+            };
+            let reply = LocalDraft {
+                answers: Some((MessageId(message), Answer::Reply)),
+                quoted_html: "<img src=\"cid:logo@x\">".to_owned(),
+                inline: vec![engine::InlineImage {
+                    content_id: "logo@x".to_owned(),
+                    name: "logo.png".to_owned(),
+                    content_type: "image/png".to_owned(),
+                    data: b"png".as_slice().into(),
+                }],
+                ..LocalDraft::new(store.next_draft_id(), account.id, from)
+            };
+            store.put_draft(&reply).unwrap();
+            crate::session::save_owed(&mut store, &account).unwrap();
+            assert!(store.drafts_owed().unwrap().is_empty());
+            let queued = store.next_action(account.id).unwrap().unwrap();
+            let Action::AppendDraft { message, .. } = queued.action else {
+                panic!("{queued:?}");
+            };
+            assert_eq!(mail_mime::parse(&message).attachments.len(), 1);
+            reply
+        };
+
+        let again = mail.clone().answer(message, AnswerKind::Reply, None).unwrap();
+        let mut fields = again.draft().unwrap().fields;
+        fields.subject = "Proofs".to_owned();
+        again.change(fields).unwrap();
+        let changed = mail.lock().draft(kept.id).unwrap().unwrap();
+        assert_eq!(
+            (changed.subject.as_str(), changed.inline),
+            ("Proofs", kept.inline)
+        );
+    }
 
     #[test]
     fn formatted_text_is_saved_as_html_with_plain_text_beside_it() {

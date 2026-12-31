@@ -19,7 +19,7 @@ use gpui_kit::{
 use image::ImageFormat;
 use jiff::tz::TimeZone;
 
-use super::controls::{Choice, Choose, done, mono, radios, saved_stamp};
+use super::controls::{Choice, Choose, done, link_out, mono, radios, saved_stamp};
 use super::{SAVED_FOR, SettingsScreen, checks_updates};
 use crate::assets::Print;
 use crate::components::{error_line, mark, muted_line, small_button, wordmark};
@@ -206,19 +206,8 @@ impl SettingsScreen {
         let kept = |id: &'static str, words: SharedString, path: &Path| {
             kept_in(id, &words, with_tilde(path, home.as_deref()), cx)
         };
-        let source = Button::new("about-source")
-            .link()
-            .h(TextRole::Chrome.line_height())
-            .text_color(theme.foreground)
-            .accessibility_label(text!("about.source_on_github"))
-            .child(
-                h_flex()
-                    .gap(space.xs)
-                    .text_role(TextRole::Chrome)
-                    .child(div().underline().child(text!("about.source")))
-                    .child(Icon::new(IconName::ExternalLink).size(TextRole::Meta.size())),
-            )
-            .on_click(|_, _, cx| cx.open_url(SOURCE));
+        let source = link_out("about-source", text!("about.source"), SOURCE, cx)
+            .accessibility_label(text!("about.source_on_github"));
         // Word by word, so that the text wraps around the link.
         let licence = around(&text!("about.licence"), "%{source}");
         let words = |part: &str| -> Vec<Div> {

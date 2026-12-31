@@ -678,7 +678,7 @@ mod tests {
         }
 
         fn text(&self, cx: &mut TestAppContext) -> Option<String> {
-            self.draft(cx).map(|draft| draft.text)
+            self.draft(cx).map(|draft| draft.text.as_str().to_owned())
         }
 
         fn shown(&self, cx: &mut TestAppContext) -> Option<MessageId> {
@@ -735,7 +735,7 @@ mod tests {
 
         fn kept(&self, cx: &mut TestAppContext, id: u64) -> Option<String> {
             let draft = cx.update(|cx| self.inbox.read(cx).mail().read(cx).store().draft(id).unwrap());
-            draft.map(|draft| draft.text)
+            draft.map(|draft| draft.text.as_str().to_owned())
         }
 
         /// Opens the first draft listed in Drafts.
@@ -928,7 +928,7 @@ mod tests {
                 let mail = opened.inbox.read(cx).mail().read(cx);
                 mail.store().draft(written.id).unwrap()
             });
-            assert_eq!(kept.map(|draft| draft.text).as_deref(), Some("See you at nine"));
+            assert_eq!(kept.map(|draft| draft.text), Some("See you at nine".into()));
         }
     }
 
@@ -979,14 +979,11 @@ mod tests {
                 .expect("Esc goes back to the panel");
             assert_eq!(place.size, area(600., 472.));
         }
-        opened.press(cx, &[keys::UNDO]);
-        let undone = opened.text(cx).expect("open");
-        assert!(
-            undone.len() < text.len() + "The end.".len(),
-            "{} left",
-            undone.len()
-        );
-        assert!(text.starts_with(&undone));
+        // Undo takes back a word at a time, whatever was done to the panel since.
+        for left in ["The ", ""] {
+            opened.press(cx, &[keys::UNDO]);
+            assert_eq!(opened.text(cx), Some(format!("{text}{left}")));
+        }
     }
 
     #[gpui_kit::test]
@@ -1342,6 +1339,31 @@ mod tests {
             assert_ne!(opened.front(cx), Some(left), "{leave}");
             assert_eq!(opened.kept(cx, left), typed, "{leave}");
         }
+    }
+
+    #[gpui_kit::test]
+    async fn closing_a_tab_reads_its_neighbour_off_the_ui_thread(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        // Read back from the store, the one in front has nothing to keep and closes at once.
+        opened.press(cx, &["ctrl-tab"]);
+        cx.update_window(opened.window, |_, window, cx| {
+            window.click("compose-close", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(opened.front(cx), None, "not read yet");
+        let strip = cx.update(|cx| opened.inbox.read(cx).folded(cx));
+        assert!(
+            !strip,
+            "the panel's place is held, the drafts don't fold meanwhile"
+        );
+        cx.run_until_parked();
+        assert_eq!(opened.open(cx), [second]);
+        assert_eq!((opened.front(cx), opened.focus(cx)), (Some(second), "panel"));
+        let rises = cx.update(|cx| opened.inbox.read(cx).panel_rises);
+        assert!(!rises, "the panel was there already");
     }
 
     #[gpui_kit::test]

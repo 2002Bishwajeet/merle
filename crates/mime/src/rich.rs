@@ -22,7 +22,7 @@ fn options() -> ParseOptions {
     }
 }
 
-fn parse(markdown: &str) -> Vec<Node> {
+pub(crate) fn parse(markdown: &str) -> Vec<Node> {
     match markdown::to_mdast(markdown, &options()) {
         Ok(Node::Root(root)) => root.children,
         // Only MDX, which is off, fails to parse.
@@ -55,7 +55,7 @@ pub fn markdown_to_text(markdown: &str) -> String {
 /// `markdown` cut before each line CommonMark would carry on into the list item or quote above
 /// it (lazy continuation): a line neither indented under the item nor marked `>` itself starts a
 /// block of its own, as the user typed it. Fenced code is never cut.
-fn strict_blocks(markdown: &str) -> Vec<&str> {
+pub(crate) fn strict_blocks(markdown: &str) -> Vec<&str> {
     let mut cuts = vec![0];
     // The columns the contents of the open list items start at, outermost first.
     let mut items: Vec<usize> = Vec::new();
@@ -161,7 +161,7 @@ pub fn text_to_html(text: &str) -> String {
     escape_html(text).replace('\n', "<br>\n")
 }
 
-fn linkable(url: &str) -> bool {
+pub(crate) fn linkable(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     ["http://", "https://", "mailto:"]
         .iter()
