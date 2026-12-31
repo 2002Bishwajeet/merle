@@ -138,18 +138,18 @@ class LooksTest {
         val mail = place.open(samples = 20u)
         application.mail = mail
         ActivityScenario.launch<LightActivity>(Intent(context, LightActivity::class.java)).use { scenario ->
-            // Not where the system draws its bars.
-            fun isPlain() = phone.uiAutomation.takeScreenshot().run { (0..<width step 16).flatMap { x -> (height / 8..height * 7 / 8 step 16).map { y -> getPixel(x, y) } } }.toSet().size == 1
+            // Not where the system draws its bars. The system can refuse a picture while windows change.
+            fun isPlain() = phone.uiAutomation.takeScreenshot()?.run { (0..<width step 16).flatMap { x -> (height / 8..height * 7 / 8 step 16).map { y -> getPixel(x, y) } }.toSet().size == 1 }
             app.waitFor(hasContentDescription("Accounts"))
             onMain { mail.hideMail(true) }
-            assertFalse(isPlain())
+            app.waitUntil(SLOW) { isPlain() == false }
             scenario.moveToState(Lifecycle.State.STARTED)
-            app.waitUntil(SLOW) { isPlain() }
+            app.waitUntil(SLOW) { isPlain() == true }
             scenario.moveToState(Lifecycle.State.RESUMED)
-            app.waitUntil(SLOW) { !isPlain() }
+            app.waitUntil(SLOW) { isPlain() == false }
             onMain { mail.hideMail(false) }
             scenario.moveToState(Lifecycle.State.STARTED)
-            assertFalse("only when it is wanted", isPlain())
+            app.waitUntil("only when it is wanted", SLOW) { isPlain() == false }
         }
     }
 
