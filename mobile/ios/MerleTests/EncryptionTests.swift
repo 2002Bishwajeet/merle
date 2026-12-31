@@ -19,14 +19,14 @@ struct EncryptionTests {
     @Test func everyRecipientIsListedWithTheirKey() async throws {
         let composer = try await message(to: "ines@example.org, nora@example.org")
         #expect(composer.recipients.map(\.person.email) == ["ines@example.org", "nora@example.org"])
-        #expect(composer.recipients.map(\.key) == [.ready, .missing])
+        #expect(composer.recipients.map(\.key) == [.ready, .missing(domain: "example.org")])
         #expect(composer.searched.isEmpty && composer.unfound.isEmpty, "nobody is asked unless it is tapped")
     }
 
     @Test(arguments: [KeyDecision.accepted, .checked, .rejected]) func aKeyFoundIsUsedOnceItIsAccepted(decision: KeyDecision) async throws {
         let paola = "paola@example.net"
         let composer = try await message(to: paola)
-        #expect(key(of: paola, in: composer) == .missing)
+        #expect(key(of: paola, in: composer) == .missing(domain: "example.net"))
         await composer.findKey(of: composer.recipients[0].person)
         #expect(composer.searched.isEmpty && composer.unfound.isEmpty)
         guard case .notInUse(let found) = key(of: paola, in: composer) else {
@@ -39,8 +39,8 @@ struct EncryptionTests {
         guard decision == .rejected else { return }
         // Looked for again, it isn't offered again, and that is said.
         await composer.findKey(of: composer.recipients[0].person)
-        #expect(key(of: paola, in: composer) == .missing)
-        #expect(composer.unfound[paola] == "Found a key for paola@example.net, but kept the one you already decided on.")
+        #expect(key(of: paola, in: composer) == .missing(domain: "example.net"))
+        #expect(composer.unfound[paola] == "Found a key for paola@example.net (keys.openpgp.org), but kept the one you already decided on.")
     }
 
     @Test func aKeyNobodyHasAndOneThatCannotBeAskedForAreToldApart() async throws {
@@ -48,7 +48,7 @@ struct EncryptionTests {
         for recipient in composer.recipients { await composer.findKey(of: recipient.person) }
         #expect(composer.unfound["nora@example.org"] == "No key found for nora@example.org.")
         #expect(composer.unfound["offline@example.net"]?.hasPrefix("Merle couldn't look for the key of offline@example.net.") == true)
-        #expect(composer.problem == nil && composer.recipients.map(\.key) == [.missing, .missing])
+        #expect(composer.problem == nil && composer.recipients.map(\.key) == [.missing(domain: "example.org"), .missing(domain: "example.net")])
     }
 
     @Test func aKeyIsLookedForOnceAtATimeAndGoesOnWithoutTheSheet() async throws {
@@ -72,12 +72,5 @@ struct EncryptionTests {
         composer.problem = nil
         await composer.send(at: .now.addingTimeInterval(3_600))
         #expect(composer.ending == nil && composer.problem != nil)
-    }
-
-    @Test func peopleAreCalledByTheirFirstName() {
-        let person = { (name: String, email: String) in Person(name: name, email: email, initial: "", tint: 0) }
-        #expect(person("Paola Conti", "paola@example.net").given == "Paola")
-        #expect(person("nora@example.org", "nora@example.org").given == "nora@example.org")
-        #expect(person("Paola Conti", "paola@example.net").domain == "example.net")
     }
 }

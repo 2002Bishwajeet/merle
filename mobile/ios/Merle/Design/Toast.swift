@@ -15,7 +15,7 @@ struct Toast {
     /// "Sending in 9 s".
     func words(at time: Date) -> String {
         guard let leaves, leaves > time else { return text }
-        return String(localized: "Sending in \(max(1, Int(leaves.timeIntervalSince(time).rounded()))) s")
+        return String(localized: "Sending in \(max(1, Int(leaves.timeIntervalSince(time)))) s")
     }
 
     /// How long it stays. A debug build started with `-toast 60` leaves the UI tests time on a busy Mac.

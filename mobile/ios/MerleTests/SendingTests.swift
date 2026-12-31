@@ -6,18 +6,26 @@ import Testing
 /// What was handed over to be sent: undone, at a time, and waiting for the server.
 @MainActor
 struct SendingTests {
-    /// Nothing is ever sent: no sync runs, or it has no password.
-    private func session(patience: Duration = .seconds(5)) async throws -> (Session, MailList) {
-        let session = Session(patience: patience) { try await Mail.withSamples() }
-        await session.load()
-        return (session, try #require(session.shownList))
+    private func written(_ subject: String, in list: MailList) async throws -> Composer {
+        address(try await list.mail.newMessage(), subject)
     }
 
-    private func written(_ subject: String, in list: MailList) async throws -> Composer {
-        let composer = try await list.mail.newMessage()
+    /// Written over the mail, as the app does.
+    private func written(_ subject: String, in session: Session) async throws -> Composer {
+        let list = try #require(session.list)
+        await session.write { try await list.mail.write(from: list.account.id) }
+        return address(try #require(session.composer), subject)
+    }
+
+    private func address(_ composer: Composer, _ subject: String) -> Composer {
         composer.typed[.to] = "nora@example.org"
         composer.subject = subject
         return composer
+    }
+
+    private func leaving(_ list: MailList) async throws -> [UInt64: Leaving] {
+        let pairs = try await list.mail.scheduled().flatMap { group in group.messages.map { ($0.id, group.leaving) } }
+        return Dictionary(uniqueKeysWithValues: pairs)
     }
 
     private func tomorrow() async throws -> Date { try #require(await SnoozeTime.toCome().first { $0.label == "Tomorrow" }).at }
@@ -29,7 +37,7 @@ struct SendingTests {
         await composer.send(at: time)
         #expect(composer.ending == .scheduled(time))
         await list.refresh()
-        #expect(list.scheduled.first { $0.row.id == composer.draft.id }?.leaving == .at(at: time))
+        #expect(try await leaving(list)[composer.draft.id] == .at(at: time))
         return composer.draft.id
     }
 
@@ -37,38 +45,79 @@ struct SendingTests {
         let leaves = Date(timeIntervalSince1970: 1_800_000_000)
         let toast = Toast(text: "Sending", draft: 7, leaves: leaves)
         let at = { (seconds: Double) in leaves.addingTimeInterval(-seconds) }
-        #expect([10, 9, 1.2, 0.3].map { toast.words(at: at($0)) } == ["Sending in 10 s", "Sending in 9 s", "Sending in 1 s", "Sending in 1 s"])
+        // Ten seconds and a part of one, as the time it leaves is a whole second.
+        #expect([10.9, 10, 9.9, 1.2, 0.3].map { toast.words(at: at($0)) } == [10, 10, 9, 1, 1].map { "Sending in \($0) s" })
         #expect(toast.words(at: leaves) == "Sending")
         #expect(toast.canUndo(at: at(0.3)) && !toast.canUndo(at: leaves))
         #expect(Toast(text: "Scheduled", draft: 7).canUndo(at: leaves) && !Toast(text: "Sent").canUndo(at: leaves))
     }
 
     @Test func whatWasSentCanBeUndoneForAsLongAsSettingsSay() async throws {
-        let (session, list) = try await session()
-        let composer = try await written("Lisbon", in: list)
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        let composer = try await written("Lisbon", in: session)
         let before = Date.now
-        await composer.send()
+        await session.send(composer)
         guard case .sent(let leaves) = composer.ending else {
             Issue.record("\(String(describing: composer.ending))")
             return
         }
-        // The store keeps whole seconds.
-        #expect(leaves.timeIntervalSince(before) > 9 && leaves.timeIntervalSinceNow <= 10)
-        session.handedOver(composer.draft.id, leaves: leaves)
-        #expect(list.toast?.draft == composer.draft.id && list.toast?.leaves == leaves)
+        #expect(leaves.timeIntervalSince(before) >= 10 && leaves.timeIntervalSinceNow <= 11)
+        #expect(session.composer == nil && list.toast?.draft == composer.draft.id && list.toast?.leaves == leaves)
         await list.refresh()
         #expect(list.scheduled.isEmpty, "it can still be undone")
 
-        let again = try await Composer(list.mail.draft(composer.draft.id), mail: list.mail)
+        await session.undo(try #require(list.toast))
+        let again = try #require(session.composer)
         #expect(again.subject == "Lisbon" && !again.isTakenBack)
         await again.close()
-        #expect(again.ending == .inDrafts)
+        #expect(again.ending == .inDrafts && session.composer == nil && list.toast?.text == "Saved in Drafts")
+        session.toast = nil
+        #expect(list.toast == nil, "it was undone")
+    }
+
+    @Test func theUndoOfAMessageComesBackAfterAnotherToast() async throws {
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        session.handedOver(7, leaves: .now.addingTimeInterval(3_600))
+        session.handedOver(8, leaves: .now.addingTimeInterval(3_601))
+        await list.archive(try await open("Invoice 218", in: list).thread, in: try #require(list.folder))
+        #expect(list.toast?.text == "Archived")
+        session.toast = nil
+        #expect(list.toast?.draft == 8 && list.toast?.canUndo(at: .now) == true, "the newest first")
+        await list.archive(try await open("Two proofs of the winter poster", in: list).thread, in: try #require(list.folder))
+        await session.undo(try #require(list.toast))
+        #expect(list.toast?.draft == 8, "undoing something else ends its toast as well")
+
+        // Not over a message being written, but after it.
+        let composer = try await written("", in: session)
+        #expect(list.toast == nil)
+        session.toast = nil
+        #expect(list.toast == nil)
+        session.forget(8)
+        await composer.discard()
+        #expect(list.toast?.draft == 7)
+
+        session.handedOver(9, leaves: .now)
+        session.forget(7)
+        session.toast = nil
+        #expect(list.toast == nil, "it left")
+    }
+
+    @Test func theNewsOfAMessageLeavesWhatElseCanBeUndone() async throws {
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        session.handedOver(7)
+        await list.archive(try await open("Invoice 218", in: list).thread, in: try #require(list.folder))
+        session.hear(.queued(draft: 7))
+        session.hear(.sent(draft: 7))
+        #expect(list.toast?.text == "Archived" && list.toast?.canUndo(at: .now) == true)
     }
 
     @Test func whatWaitsForItsTimeIsListedAndOpensAgainAsADraft() async throws {
         let list = try await samples()
         let id = try await scheduled("Lisbon", in: list)
-        #expect(list.scheduled.map(\.row.subject) == ["Lisbon"])
+        #expect(list.scheduled.flatMap(\.messages).map(\.subject) == ["Lisbon"] && list.scheduledCount == 1)
 
         let again = try await Composer(list.mail.draft(id), mail: list.mail)
         #expect(again.isTakenBack && again.subject == "Lisbon")
@@ -89,6 +138,23 @@ struct SendingTests {
         #expect(composer.ending == .scheduled(time))
     }
 
+    /// Something is asked about it, and meanwhile the time comes.
+    @Test func aTimeThatHasPassedSendsNothingAndAnotherCanBePicked() async throws {
+        let list = try await samples()
+        let composer = try await written("", in: list)
+        let soon = Date.now.addingTimeInterval(1)
+        await composer.send(at: soon)
+        #expect(composer.asks)
+        try await until { soon < .now }
+        await composer.send(at: composer.time, asItIs: true)
+        #expect(composer.ending == nil && composer.problem == "Pick a time that hasn't passed yet.")
+        #expect(try await leaving(list).isEmpty)
+        composer.problem = nil
+        let time = try await tomorrow()
+        await composer.send(at: time, asItIs: true)
+        #expect(composer.ending == .scheduled(time))
+    }
+
     @Test func scheduledIsShownUntilAMailboxIsChosen() async throws {
         let list = try await samples()
         await list.openScheduled()
@@ -98,41 +164,89 @@ struct SendingTests {
     }
 
     @Test func aScheduledMessageGetsAnotherTimeOrIsDeleted() async throws {
-        let list = try await samples()
+        let (session, list) = try await samplesInASession()
         let id = try await scheduled("Lisbon", in: list)
         let later = try await tomorrow().addingTimeInterval(3_600)
-        await list.reschedule(id, at: later)
+        try await session.reschedule(id, at: later)
         #expect(list.scheduled.map(\.leaving) == [.at(at: later)])
         #expect(list.toast?.text == "Scheduled for \(later.inSentence)")
+        list.toast = nil
+        let refused = await #expect(throws: MailError.self) { try await session.reschedule(id, at: .now.addingTimeInterval(-60)) }
+        #expect(refused?.words == "Pick a time that hasn't passed yet." && list.toast == nil)
+        #expect(try await leaving(list) == [id: .at(at: later)])
 
-        await list.deleteScheduled(id)
+        await session.deleteScheduled(id)
         #expect(list.scheduled.isEmpty && list.toast?.text == "Message deleted")
         #expect(try await list.mail.draftsHere(list.account.id).isEmpty)
         // It is gone, and said to be.
-        await list.reschedule(id, at: later)
+        await session.sendNow(id)
         #expect(list.toast?.text == "This email isn't here anymore.")
     }
 
+    @Test func whatIsNoLongerLeavingKeepsNoTimeInTheBackground() async throws {
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        let ids = [try await scheduled("Lisbon", in: list), try await scheduled("Porto", in: list)]
+        for id in ids { await session.sendNow(id) }
+        session.hear(.inStep)
+        session.isOnScreen(false)
+        #expect(session.isFinishing)
+        session.isOnScreen(true)
+        try await session.reschedule(ids[0], at: tomorrow())
+        await session.deleteScheduled(ids[1])
+        session.hear(.inStep)
+        session.isOnScreen(false)
+        #expect(!session.isFinishing)
+    }
+
     @Test func whatIsSentWithoutAServerIsQueued() async throws {
-        let (session, list) = try await session(patience: .zero)
+        let (session, list) = try await samplesInASession()
         let id = try await scheduled("Lisbon", in: list)
         await session.sendNow(id)
-        #expect(list.scheduled.map(\.leaving) == [.whenOnline])
-        try await until { list.toast?.text == "Queued, will send when online" }
+        #expect(list.scheduled.map(\.leaving) == [.whenOnline] && list.toast?.text == "Sending")
+        session.hear(.queued(draft: id))
+        #expect(list.toast?.text == "Queued, will send when online")
         // It is still handed over, and goes once the server is there.
         session.hear(.sent(draft: id))
         #expect(list.toast?.text == "Sent")
     }
 
-    @Test func anOfflinePhoneQueuesAtOnce() async throws {
-        let (session, list) = try await session(patience: .seconds(3_600))
+    /// It was opened from Scheduled, and another message was begun before it was there.
+    @Test func aMessageTakenOffItsTimeBehindAnotherIsSaid() async throws {
+        let (session, list) = try await samplesInASession()
+        let id = try await scheduled("Lisbon", in: list)
+        await session.sendNow(id)
+        let writing = try await written("Porto", in: session)
+        await session.write { try await list.mail.draft(id) }
+        #expect(session.composer === writing)
+        #expect(writing.problem == "“Lisbon” won't be sent. It's in Drafts.")
+        #expect(list.scheduled.isEmpty)
+        #expect(try await list.mail.draftsHere(list.account.id).map(\.subject).contains("Lisbon"))
+        await writing.discard()
+        session.isOnScreen(true)
+        session.isOnScreen(false)
+        #expect(!session.isFinishing)
+    }
+
+    /// Send was tapped, and the phone locked before all of it was copied.
+    @Test func whatIsHandedOverAfterTheAppLeftGoesOutAtOnce() async throws {
+        let (session, list) = try await samplesInASession()
+        let composer = try await written("Lisbon", in: session)
+        session.isOnScreen(true)
         session.hear(.waiting(reason: "no network"))
-        await session.sendNow(try await scheduled("Lisbon", in: list))
-        try await until { list.toast?.text == "Queued, will send when online" }
+        let sending = Task.immediate { await session.send(composer) }
+        session.isOnScreen(false)
+        #expect(session.isFinishing, "it isn't handed over yet")
+        await sending.value
+        #expect(composer.isSent && list.toast?.leaves == nil)
+        // There is no password to send it with.
+        try await until { !session.isFinishing }
+        try await untilLeaving([composer.draft.id: .whenOnline], in: list)
     }
 
     @Test func newsOfOneMessageLeavesTheUndoOfAnother() async throws {
-        let (session, list) = try await session()
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
         session.handedOver(7, leaves: .now.addingTimeInterval(3_600))
         session.hear(.sent(draft: 8))
         #expect(list.toast?.draft == 7)
@@ -145,24 +259,25 @@ struct SendingTests {
     }
 
     @Test func leavingTheAppSendsWhatCouldBeUndoneAndKeepsTheTimeOfTheRest() async throws {
-        let (session, list) = try await session()
+        let (session, list) = try await samplesInASession()
         session.isOnScreen(true)
         let later = try await scheduled("Lisbon", in: list)
-        let composer = try await written("Porto", in: list)
-        await composer.send()
-        session.handedOver(composer.draft.id, leaves: .now.addingTimeInterval(3_600))
+        let composer = try await written("Porto", in: session)
+        await session.send(composer)
         session.isOnScreen(false)
         #expect(list.toast == nil)
-        var leaving: [UInt64: Leaving] = [:]
-        for _ in 0..<100 where leaving[composer.draft.id] == nil {
-            leaving = Dictionary(uniqueKeysWithValues: try await list.mail.scheduled().map { ($0.row.id, $0.leaving) })
-        }
-        #expect(leaving == [composer.draft.id: .whenOnline, later: .at(at: try await tomorrow())])
+        try await untilLeaving([composer.draft.id: .whenOnline, later: .at(at: try await tomorrow())], in: list)
+    }
+
+    /// The time to undo ends beside what the test does.
+    private func untilLeaving(_ expected: [UInt64: Leaving], in list: MailList) async throws {
+        for _ in 0..<100 where try await leaving(list) != expected { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try await leaving(list) == expected)
     }
 
     @Test func aChangeNobodyCanTakeBackHasNoUndo() async throws {
         let list = try await samples()
-        await list.move("Archived") { Lasting(noHandle: .init()) }
+        await list.attempt("Archived") { Lasting(noHandle: .init()) }
         #expect(list.toast?.text == "Archived" && list.toast?.canUndo(at: .now) == false)
     }
 

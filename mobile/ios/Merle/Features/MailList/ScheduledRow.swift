@@ -2,17 +2,15 @@ import SwiftUI
 
 /// A message that waits to be sent: it opens to be written on, and can go now, at another time or not at all.
 struct ScheduledRow: View {
-    let message: ScheduledMessage
-    let list: MailList
+    let message: ThreadSummary
+    let isLeaving: Bool
     let session: Session
     let open: () -> Void
     @State private var picksTime = false
     @State private var asksToDelete = false
 
-    private var isLeaving: Bool { message.leaving == .onItsWay }
-
     var body: some View {
-        Button(action: open) { ThreadRow(thread: message.row) }
+        Button(action: open) { ThreadRow(thread: message) }
             .buttonStyle(RowButtonStyle())
             .padding(.horizontal, 4)
             .disabled(isLeaving)
@@ -33,14 +31,14 @@ struct ScheduledRow: View {
                 if !isLeaving { Button("Send now", image: .send, action: send).tint(.swipe) }
             }
             .sheet(isPresented: $picksTime) {
-                SendLaterView { time in Task { await list.reschedule(message.row.id, at: time) } }
+                TimeSheet.sendLater { try await session.reschedule(message.id, at: $0) }
             }
             .confirmationDialog("Delete this message?", isPresented: $asksToDelete, titleVisibility: .visible) {
-                Button("Delete message", role: .destructive) { Task { await list.deleteScheduled(message.row.id) } }
+                Button("Delete message", role: .destructive) { Task { await session.deleteScheduled(message.id) } }
             } message: {
                 Text("It won't be sent, and it is deleted here and from the server's Drafts.")
             }
     }
 
-    private func send() { Task { await session.sendNow(message.row.id) } }
+    private func send() { Task { await session.sendNow(message.id) } }
 }

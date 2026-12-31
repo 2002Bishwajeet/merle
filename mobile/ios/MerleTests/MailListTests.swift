@@ -6,13 +6,7 @@ import Testing
 
 @MainActor
 struct MailListTests {
-    private func list() async throws -> MailList {
-        let mail = try Mail.forTests()
-        try await mail.addSamples(10_000)
-        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
-        await list.refresh()
-        return list
-    }
+    private func list() async throws -> MailList { try await samples(10_000) }
 
     private func thread(_ list: MailList, from name: String) async throws -> ThreadSummary {
         await list.show(0)

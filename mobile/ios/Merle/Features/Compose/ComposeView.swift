@@ -3,7 +3,7 @@ import SwiftUI
 /// Writing a message: who it goes to, what it says and what goes with it, on one white sheet.
 struct ComposeView: View {
     @Bindable var composer: Composer
-    let ended: (Composer.Ending) -> Void
+    let session: Session
     @FocusState private var focus: Composer.Field?
     @State private var showsCopies: Bool
     /// An answer shows who it goes to on one line until that is tapped.
@@ -17,16 +17,15 @@ struct ComposeView: View {
     @State private var height: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(composer: Composer, ended: @escaping (Composer.Ending) -> Void) {
+    init(composer: Composer, session: Session) {
         self.composer = composer
+        self.session = session
         let draft = composer.draft
         let isReply = draft.answers.map { $0.kind != .forward } ?? false
         _isShort = State(initialValue: isReply && !draft.fields.to.isEmpty)
         _showsCopies = State(initialValue: !(draft.fields.cc + draft.fields.bcc).isEmpty)
-        self.ended = ended
     }
 
     var body: some View {
@@ -45,26 +44,23 @@ struct ComposeView: View {
             .foregroundStyle(Color.ink)
             .background(Color.frame)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { ComposeToolbar(composer: composer) { picksTime = true } }
+            .toolbar { ComposeToolbar(composer: composer) { send() } sendLater: { picksTime = true } }
             .safeAreaBar(edge: .bottom) { bar }
         }
         .tint(.cta)
         .task { focus = focus ?? firstField }
         .onChange(of: scenePhase) { if scenePhase != .active { Task { await composer.keep() } } }
-        .onChange(of: composer.ending) { _, ending in
-            guard let ending else { return }
-            ended(ending)
-            dismiss()
-        }
-        .alert(composer.problem ?? "", isPresented: Binding { composer.problem != nil } set: { if !$0 { composer.problem = nil } }) {}
+        .telling(composer, unless: showsKeys || picksTime)
         .confirmationDialog("Send it like this?", isPresented: $composer.asks, titleVisibility: .visible) {
-            Button("Send anyway") { Task { await composer.send(at: composer.time, asItIs: true) } }
+            Button("Send anyway") { send(at: composer.time, asItIs: true) }
         } message: {
             Text(composer.state.question ?? "")
         }
-        .sheet(isPresented: $showsKeys) { EncryptionView(composer: composer) }
+        .sheet(isPresented: $showsKeys) { EncryptionView(composer: composer).telling(composer) }
         // Only then can what stops it be told.
-        .sheet(isPresented: $picksTime, onDismiss: sendPicked) { SendLaterView { picked = $0 } }
+        .sheet(isPresented: $picksTime, onDismiss: sendPicked) {
+            TimeSheet.sendLater { picked = $0 }.telling(composer)
+        }
         .confirmationDialog("Delete this draft?", isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { Task { await composer.discard() } }
         }
@@ -73,7 +69,11 @@ struct ComposeView: View {
     private func sendPicked() {
         guard let time = picked else { return }
         picked = nil
-        Task { await composer.send(at: time) }
+        send(at: time)
+    }
+
+    private func send(at time: Date? = nil, asItIs: Bool = false) {
+        Task { await session.send(composer, at: time, asItIs: asItIs) }
     }
 
     private var sheet: some View {
@@ -179,5 +179,12 @@ struct ComposeView: View {
     private var firstField: Composer.Field {
         let fields = composer.draft.fields
         return fields.to.isEmpty ? .to : fields.subject.isEmpty ? .subject : .body
+    }
+}
+
+private extension View {
+    /// Tells why what was asked of `composer` didn't happen, `unless` a sheet covers this: it tells it itself then.
+    func telling(_ composer: Composer, unless isCovered: Bool = false) -> some View {
+        alert(composer.problem ?? "", isPresented: Binding { !isCovered && composer.problem != nil } set: { if !$0 { composer.problem = nil } }) {}
     }
 }

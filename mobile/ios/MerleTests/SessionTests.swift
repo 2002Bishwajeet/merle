@@ -6,11 +6,7 @@ import Testing
 @MainActor
 struct SessionTests {
     private func signedIn() async throws -> Session {
-        let session = Session {
-            let mail = try Mail.forTests()
-            try await mail.addSamples(20)
-            return mail
-        }
+        let session = Session { try await Mail.withSamples(20) }
         await session.load()
         return session
     }

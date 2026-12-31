@@ -21,8 +21,8 @@ struct MailboxesView: View {
 
     private var scheduled: some View {
         MailboxRow(
-            title: String(localized: "Scheduled"), icon: .calendarClock, count: list.scheduled.count,
-            spokenCount: "\(list.scheduled.count) waiting", isSelected: list.isScheduledOpen
+            title: String(localized: "Scheduled"), icon: .calendarClock, count: list.scheduledCount,
+            spokenCount: "\(list.scheduledCount) waiting", isSelected: list.isScheduledOpen
         ) {
             dismiss()
             Task { await list.openScheduled() }

@@ -222,7 +222,7 @@ actor Mail {
 
     // MARK: What was handed over to be sent
 
-    func scheduled() throws -> [ScheduledMessage] { try store.scheduled() }
+    func scheduled() throws -> [ScheduledGroup] { try store.scheduled() }
 
     /// Sends the message `draft` at another time, or now without one.
     func send(_ draft: UInt64, at time: Date?) throws {
@@ -232,10 +232,8 @@ actor Mail {
 
     func deleteScheduled(_ draft: UInt64) throws {
         defer { running?.wake() }
-        try store.openDraft(id: draft).discard()
+        try store.deleteScheduled(draft: draft)
     }
-
-    func undoSeconds() throws -> UInt32 { try store.undoSeconds() }
 
     /// Ends the time to undo of what was sent.
     func sendUndoableNow() throws {
@@ -263,8 +261,8 @@ actor Mail {
     /// The drafts of `account` that only this phone has.
     func draftsHere(_ account: UInt64) throws -> [ThreadSummary] { try store.draftsHere(account: account) }
 
-    /// Asks online for a key of `email`, which can take half a minute; false when there is none.
-    nonisolated func findKey(_ email: String) async throws -> Bool {
+    /// Asks online for a key of `email`, which can take half a minute; what to say when nothing new came of it.
+    nonisolated func findKey(_ email: String) async throws -> String? {
         try await blocking { [store] in try store.findKey(email: email) }
     }
 

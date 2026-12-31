@@ -61,7 +61,7 @@ struct MailListView: View {
 
     private var status: String {
         guard list.isScheduledOpen else { return list.folder?.status ?? "" }
-        return list.scheduled.isEmpty ? "" : String(localized: "\(list.scheduled.count) waiting")
+        return list.scheduled.isEmpty ? "" : String(localized: "\(list.scheduledCount) waiting")
     }
 
     private var isSearching: Binding<Bool> {

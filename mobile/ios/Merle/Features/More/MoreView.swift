@@ -2,13 +2,13 @@ import SwiftUI
 
 /// The sheet behind More, with the times to snooze until and the folders to move to on pages of their own.
 struct MoreView: View {
-    private enum Page { case actions, snooze, date, move }
+    private enum Page { case actions, snooze, move }
 
     let reader: Reader
     let folders: [Folder]
+    let snooze: (Date) async throws -> Void
     let choose: (MoreChoice) -> Void
     @State private var page = Page.actions
-    @State private var times: [SnoozeTime] = []
 
     var body: some View {
         Group {
@@ -18,12 +18,9 @@ struct MoreView: View {
                     MoreActions(reader: reader, choose: choose, snooze: { page = .snooze }, move: { page = .move })
                 }
             case .snooze:
-                BottomSheet(title: "Snooze until…") {
-                    SnoozeTimes(times: times, choose: { choose(.snooze($0)) }, pickDate: { page = .date })
-                }
-            case .date:
-                BottomSheet(title: "Snooze until…", detents: [.large]) {
-                    SnoozeDate(action: "Snooze") { choose(.snooze($0)) }
+                TimeSheet(title: "Snooze until…", action: "Snooze") {
+                    try await snooze($0)
+                    choose(.snoozed)
                 }
             case .move:
                 BottomSheet(title: "Move to") {
@@ -33,9 +30,7 @@ struct MoreView: View {
                 }
             }
         }
-        // Over glass the times are hard to read in the dark, where a page of an email behind it is white.
         .presentationBackground(Color.sheet)
         .onChange(of: page) { AccessibilityNotification.ScreenChanged().post() }
-        .task { times = await SnoozeTime.toCome() }
     }
 }

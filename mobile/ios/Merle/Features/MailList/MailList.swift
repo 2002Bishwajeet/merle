@@ -22,7 +22,8 @@ final class MailList {
     private(set) var rows: [UInt64: ThreadSummary] = [:]
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
-    private(set) var scheduled: [ScheduledMessage] = []
+    private(set) var scheduled: [ScheduledGroup] = []
+    var scheduledCount: Int { scheduled.reduce(0) { $0 + $1.messages.count } }
     /// Whether Scheduled is shown in place of `folder`.
     private(set) var isScheduledOpen = false
     var toast: Toast?
@@ -130,28 +131,28 @@ final class MailList {
     }
 
     func archive(_ thread: UInt64, in folder: Folder) async {
-        await move(String(localized: "Archived")) { try await mail.archive(thread, in: folder) }
+        await attempt(String(localized: "Archived")) { try await mail.archive(thread, in: folder) }
     }
 
     func trash(_ thread: UInt64, in folder: Folder) async {
-        await move(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
+        await attempt(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
     }
 
     func move(_ thread: UInt64, in folder: Folder, to other: Folder) async {
-        await move(String(localized: "Moved to \(other.title)")) { try await mail.move(thread, in: folder, to: other) }
+        await attempt(String(localized: "Moved to \(other.title)")) { try await mail.move(thread, in: folder, to: other) }
     }
 
     func junk(_ thread: UInt64, in folder: Folder) async {
-        await move(String(localized: "Moved to Junk")) { try await mail.junk(thread, in: folder) }
+        await attempt(String(localized: "Moved to Junk")) { try await mail.junk(thread, in: folder) }
     }
 
     func notJunk(_ thread: UInt64, in folder: Folder) async {
         let done = folder.role == .junk ? String(localized: "Moved to Inbox") : String(localized: "Marked as not junk")
-        await move(done) { try await mail.notJunk(thread, in: folder) }
+        await attempt(done) { try await mail.notJunk(thread, in: folder) }
     }
 
-    func snooze(_ thread: UInt64, in folder: Folder, until: Date) async {
-        await move(String(localized: "Snoozed until \(until.inSentence)")) { try await mail.snooze(thread, in: folder, until: until) }
+    func snooze(_ thread: UInt64, in folder: Folder, until: Date) async throws {
+        try await change(String(localized: "Snoozed until \(until.inSentence)")) { try await mail.snooze(thread, in: folder, until: until) }
         wakeSnoozed()
     }
 
@@ -181,35 +182,21 @@ final class MailList {
         return next
     }
 
-    func move(_ done: String, _ move: () async throws -> Undoable) async {
-        do {
-            let change = try await move()
-            toast = Toast(text: done, change: change.canUndo() ? change : nil)
-        } catch {
-            toast = Toast(text: error.words)
-        }
+    /// Does `work`, then says that it is `done`, with Undo where it can be taken back.
+    func change(_ done: String, _ work: () async throws -> Undoable?) async throws {
+        let change = try await work()
+        toast = Toast(text: done, change: change?.canUndo() == true ? change : nil)
         await refresh()
     }
 
-    /// Sends a scheduled message at another time.
-    func reschedule(_ draft: UInt64, at time: Date) async {
+    /// The same, and says why when it can't be done.
+    func attempt(_ done: String, _ work: () async throws -> Undoable?) async {
         do {
-            try await mail.send(draft, at: time)
-            toast = Toast(text: String(localized: "Scheduled for \(time.inSentence)"))
+            try await change(done, work)
         } catch {
             toast = Toast(text: error.words)
+            await refresh()
         }
-        await refresh()
-    }
-
-    func deleteScheduled(_ draft: UInt64) async {
-        do {
-            try await mail.deleteScheduled(draft)
-            toast = Toast(text: String(localized: "Message deleted"))
-        } catch {
-            toast = Toast(text: error.words)
-        }
-        await refresh()
     }
 
     func undo(_ toast: Toast) async {

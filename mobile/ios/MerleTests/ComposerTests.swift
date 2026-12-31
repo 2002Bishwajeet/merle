@@ -258,7 +258,7 @@ struct ComposerTests {
     }
 }
 
-private extension Composer {
+extension Composer {
     var isSent: Bool { if case .sent = ending { true } else { false } }
 
     func choose(_ words: String) {

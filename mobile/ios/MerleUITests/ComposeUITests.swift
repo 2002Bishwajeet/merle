@@ -110,6 +110,18 @@ extension XCUIApplication {
         // One after the other: what the field holds is read too late to clear it in between.
         for person in people { textFields["To"].typeText("\(person)\n") }
     }
+
+    /// Writes a message about `subject` to go out at `time`.
+    func schedule(_ subject: String, for time: String) {
+        compose(to: ["nora@example.org"])
+        fill(textFields["Subject"], with: subject)
+        sendLater(time)
+    }
+
+    func sendLater(_ time: String) {
+        buttons["Send later"].tap()
+        choose(time)
+    }
 }
 
 private extension XCUIElement {

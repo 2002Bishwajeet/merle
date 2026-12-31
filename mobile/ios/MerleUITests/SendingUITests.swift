@@ -31,11 +31,7 @@ final class SendingUITests: XCTestCase {
 
     func testAMessageWaitsForItsTimeAndIsADraftAgainOnceItIsOpened() {
         let app = XCUIApplication.merle(samples: 50)
-        app.compose(to: ["nora@example.org"])
-        app.fill(app.textFields["Subject"], with: "Lisbon in March")
-        app.buttons["Send later"].tap()
-        XCTAssert(app.staticTexts["Merle has to be open on this iPhone to send it."].waitForExistence(timeout: 5))
-        app.row(from: "Tomorrow").tap()
+        app.schedule("Lisbon in March", for: "Tomorrow")
         let toast = app.text(containing: "Scheduled for tomorrow at ")
         XCTAssert(toast.waitForExistence(timeout: 5))
         // Right away it can be undone, and nothing needs saying.
@@ -44,8 +40,8 @@ final class SendingUITests: XCTestCase {
         let notice = app.staticTexts["It won't be sent until you send or schedule it again."]
         XCTAssertFalse(notice.exists)
         app.buttons["Send later"].tap()
-        XCTAssert(app.row(from: "Next week").waitForExistence(timeout: 5))
-        app.row(from: "Next week").tap()
+        XCTAssert(app.staticTexts["Merle has to be open on this iPhone to send it."].waitForExistence(timeout: 5))
+        app.choose("Next week")
 
         app.openMailbox("Scheduled")
         XCTAssert(app.staticTexts["1 waiting"].exists)
@@ -53,8 +49,7 @@ final class SendingUITests: XCTestCase {
         XCTAssert(message.waitForExistence(timeout: 5))
         message.press(forDuration: 1)
         app.buttons["Change time"].tap()
-        XCTAssert(app.row(from: "Tomorrow").waitForExistence(timeout: 5))
-        app.row(from: "Tomorrow").tap()
+        app.choose("Tomorrow")
         XCTAssert(app.text(containing: "Tomorrow, ").waitForExistence(timeout: 5))
 
         XCTAssert(message.wait(for: \.isHittable, toEqual: true, timeout: 5))
@@ -85,9 +80,7 @@ final class SendingUITests: XCTestCase {
         app.buttons["Undo"].tap()
         XCTAssert(app.textViews["Message"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.textViews["Message"].value as? String, "I will be there.")
-        app.buttons["Send later"].tap()
-        XCTAssert(app.row(from: "Tomorrow").waitForExistence(timeout: 5))
-        app.row(from: "Tomorrow").tap()
+        app.sendLater("Tomorrow")
 
         app.openMailbox("Scheduled")
         let message = app.row(from: "Thursday")
@@ -100,10 +93,7 @@ final class SendingUITests: XCTestCase {
 
     func testAScheduledMessageIsDeleted() {
         let app = XCUIApplication.merle(samples: 50)
-        app.compose(to: ["nora@example.org"])
-        app.fill(app.textFields["Subject"], with: "Lisbon in March")
-        app.buttons["Send later"].tap()
-        app.row(from: "Next week").tap()
+        app.schedule("Lisbon in March", for: "Next week")
         app.openMailbox("Scheduled")
         let message = app.row(from: "Lisbon in March")
         XCTAssert(message.waitForExistence(timeout: 5))

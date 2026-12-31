@@ -2,12 +2,9 @@ import SwiftUI
 
 /// The list, what is opened from it, the message being written, and the toast over the mail.
 struct MailView: View {
-    @Bindable var list: MailList
-    let session: Session
+    let list: MailList
+    @Bindable var session: Session
     @State private var path: [Place] = []
-    @State private var composer: Composer?
-    /// The message being written, to go on with after the app was ended.
-    @AppStorage("writing") private var unfinished: Int?
 
     private struct Place: Hashable {
         let thread: UInt64
@@ -32,11 +29,9 @@ struct MailView: View {
                 }
             }
         }
-        .toast($list.toast) { toast in
-            if let draft = toast.draft { takeBack(draft) } else { Task { await list.undo(toast) } }
-        }
-        .fullScreenCover(item: $composer) { composer in ComposeView(composer: composer) { ended(composer, $0) } }
-        .task { await goOn() }
+        .toast($session.toast) { toast in Task { await session.undo(toast) } }
+        .fullScreenCover(item: $session.composer) { ComposeView(composer: $0, session: session) }
+        .task { await session.goOn() }
     }
 
     private func open(_ found: FoundEmail) {
@@ -53,7 +48,7 @@ struct MailView: View {
         guard folder.role == .drafts else { return path.append(place) }
         Task {
             do {
-                try await show(list.mail.draft(thread, in: folder, at: message))
+                try await session.show(list.mail.draft(thread, in: folder, at: message))
             } catch {
                 // One that can't be edited here can still be read.
                 list.toast = Toast(text: error.words)
@@ -78,50 +73,6 @@ struct MailView: View {
     }
 
     private func write(_ begin: @escaping () async throws -> Writing) {
-        Task {
-            do { try await show(begin()) } catch { list.toast = Toast(text: error.words) }
-        }
-    }
-
-    /// Opens the message `draft`, which was just handed over: that it isn't sent any more goes without saying.
-    private func takeBack(_ draft: UInt64) {
-        list.toast = nil
-        Task {
-            do { try await show(list.mail.draft(draft), isUndone: true) } catch { list.toast = Toast(text: error.words) }
-        }
-    }
-
-    private func show(_ writing: Writing, isUndone: Bool = false) async throws {
-        let opened = try await Composer(writing, mail: list.mail)
-        // A forward that had to get its files comes late: it never takes the place of what is being written now.
-        guard composer == nil else { return }
-        opened.refusal = session.forget(opened.draft.id)
-        if isUndone { opened.isTakenBack = false }
-        list.toast = nil
-        unfinished = Int(clamping: opened.draft.id)
-        composer = opened
-    }
-
-    private func goOn() async {
-        guard let id = unfinished else { return }
-        unfinished = nil
-        // Gone when nothing had been written in it yet.
-        if let writing = try? await list.mail.draft(UInt64(clamping: id)) { try? await show(writing) }
-    }
-
-    private func ended(_ composer: Composer, _ ending: Composer.Ending) {
-        unfinished = nil
-        switch ending {
-        case .sent(let leaves): session.handedOver(composer.draft.id, leaves: leaves)
-        case .scheduled(let time):
-            list.toast = Toast(text: String(localized: "Scheduled for \(time.inSentence)"), draft: composer.draft.id)
-        case .inDrafts: list.toast = Toast(text: String(localized: "Saved in Drafts"))
-        case .gone: break
-        }
-        Task {
-            // Only now, so that its "Sent" comes after "Sending".
-            await list.mail.wake()
-            await list.refresh()
-        }
+        Task { await session.write(begin) }
     }
 }

@@ -54,6 +54,8 @@ struct ReaderView: View {
         // What was chosen waits for the sheet to go: nothing else can be shown until then.
         .sheet(isPresented: $showsMore, onDismiss: performChosen) {
             MoreView(reader: reader, folders: list.folders.filter { $0.account == reader.folder.account && $0.id != reader.folder.id }) {
+                try await list.snooze(reader.thread, in: reader.folder, until: $0)
+            } choose: {
                 chosen = $0
                 showsMore = false
             }
@@ -90,7 +92,7 @@ struct ReaderView: View {
         let (thread, folder) = (reader.thread, reader.folder)
         switch choice {
         case .answer(let kind): answerNewest(kind)
-        case .snooze(let until): leave { await list.snooze(thread, in: folder, until: until) }
+        case .snoozed: dismiss()
         case .move(let other): leave { await list.move(thread, in: folder, to: other) }
         case .markUnread:
             leave {

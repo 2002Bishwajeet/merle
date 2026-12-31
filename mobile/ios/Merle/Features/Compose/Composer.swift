@@ -49,6 +49,8 @@ final class Composer: Identifiable {
     /// Why no key came of looking, by address.
     private(set) var unfound: [String: String] = [:]
     private(set) var ending: Ending?
+    /// Told how the writing ended.
+    @ObservationIgnored var ended: (Ending) -> Void = { _ in }
     /// How many files are still being copied, some from iCloud. Send and Close wait for them.
     private(set) var attaching = 0
 
@@ -173,15 +175,8 @@ final class Composer: Identifiable {
         guard searched.insert(person.email).inserted else { return }
         defer { searched.remove(person.email) }
         unfound[person.email] = nil
-        do {
-            if try await !mail.findKey(person.email) { unfound[person.email] = String(localized: "No key found for \(person.email).") }
-        } catch {
-            unfound[person.email] = error.words
-        }
+        do { unfound[person.email] = try await mail.findKey(person.email) } catch { unfound[person.email] = error.words }
         await checkKeys()
-        if unfound[person.email] == nil, recipients.contains(where: { $0.person.email == person.email && $0.key == .missing }) {
-            unfound[person.email] = String(localized: "Found a key for \(person.email), but kept the one you already decided on.")
-        }
     }
 
     func decide(_ decision: KeyDecision, on key: SenderKey) async {
@@ -251,11 +246,8 @@ final class Composer: Identifiable {
             } else if !asItIs, state.question != nil {
                 asks = true
             } else {
-                let undo = try await TimeInterval(mail.undoSeconds())
-                // The time is kept in whole seconds.
-                let leaves = Date(timeIntervalSince1970: (Date.now.timeIntervalSince1970 + undo).rounded(.down))
-                try await mail.with(writing) { try $0.send(at: time) }
-                return time.map(Ending.scheduled) ?? .sent(leaves: leaves)
+                let leaves = try await mail.with(writing) { try $0.send(at: time) }
+                return time == nil ? .sent(leaves: leaves) : .scheduled(leaves)
             }
             return nil
         }
@@ -282,6 +274,7 @@ final class Composer: Identifiable {
         isEnding = true
         await attempt { ending = try await work() }
         isEnding = false
+        if let ending { ended(ending) }
     }
 
     /// Whether it can be thrown away unasked: nothing is in it that its writer put there.

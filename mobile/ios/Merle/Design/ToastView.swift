@@ -6,8 +6,8 @@ private struct ToastView: View {
     let undo: () -> Void
 
     var body: some View {
-        // Counts down to the second it leaves in; anything else stays as it is.
-        TimelineView(.periodic(from: (toast.leaves ?? .distantFuture).addingTimeInterval(-60), by: 1)) { time in
+        // Counts down just after each full second before it leaves; anything else stays as it is.
+        TimelineView(.periodic(from: (toast.leaves ?? .distantFuture).addingTimeInterval(-59.99), by: 1)) { time in
             HStack {
                 // VoiceOver heard the time once, and isn't told every second.
                 Text(toast.words(at: time.date)).monospacedDigit().accessibilityLabel(toast.text).font(.subheadline).padding(.vertical, 12)
