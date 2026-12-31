@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 ammonia = "4"
+# Works out the rule of a repeating event. Without default features: only iCalendar, no JSON formats or old charsets.
+calcard-next = { version = "4", default-features = false }
 engine = { path = "../engine" }
 html2text = { version = "0.17", features = ["css"] }
 html5ever = "0.40"

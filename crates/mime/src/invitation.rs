@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::time::SystemTime;
 
 use engine::{Address, Attendance, is_format_char, is_valid_email};
-use jiff::civil::{Date, DateTime, Weekday};
+use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{Span, SpanRelativeTo, Timestamp};
 
@@ -22,7 +22,7 @@ pub(crate) const MAX_CALENDAR_BYTES: usize = 1 << 20;
 /// The most characters shown of a title, a place or a name.
 const MAX_TEXT: usize = 500;
 /// The most bytes of an identifier: a longer one can't be answered under.
-const MAX_ID: usize = 1024;
+pub(crate) const MAX_ID: usize = 1024;
 /// The longest line written, in bytes, without its line end (RFC 5545 §3.1).
 const MAX_LINE: usize = 75;
 
@@ -197,7 +197,7 @@ impl Invitation {
     /// Content-Type names `method`. `None` for any other calendar, and for one without what an answer and a
     /// card need.
     pub(crate) fn read(text: &str, method: Option<&str>, part: Vec<u32>) -> Option<Invitation> {
-        let text = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
+        let text = unfolded(text);
         let Calendar {
             method: own,
             zones,
@@ -332,12 +332,101 @@ struct Event<'t> {
     repeats: bool,
 }
 
+/// A calendar's `text` with each property on one line.
+pub(crate) fn unfolded(text: &str) -> String {
+    text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "")
+}
+
+/// Hands each line of the unfolded `text` to `each`, after the component it is in, and returns the time zones
+/// described there. `BEGIN` is in the component around the one it opens, `END` in the one it closes.
+pub(crate) fn read_lines<'t>(text: &'t str, mut each: impl FnMut(&'t str, Property<'t>)) -> Vec<Zone<'t>> {
+    let mut zones: Vec<Zone> = Vec::new();
+    let mut open: Vec<&str> = Vec::new();
+    for property in text.lines().filter_map(Property::read) {
+        let inside = open.last().copied().unwrap_or_default();
+        if property.is("BEGIN") {
+            match property.value {
+                "VTIMEZONE" => zones.push(Zone::default()),
+                "STANDARD" | "DAYLIGHT" if inside == "VTIMEZONE" => {
+                    if let Some(zone) = zones.last_mut() {
+                        zone.observances.push(Observance::default());
+                    }
+                }
+                _ => {}
+            }
+            open.push(property.value);
+        } else if property.is("END") {
+            open.pop();
+        } else if let Some(zone) = zones.last_mut() {
+            match inside {
+                "VTIMEZONE" if property.is("TZID") => zone.id = Some(property.value),
+                "STANDARD" | "DAYLIGHT" => zone.take(property),
+                _ => {}
+            }
+        }
+        each(inside, property);
+    }
+    zones
+}
+
 /// One line of a calendar: `name;params:value`.
 #[derive(Clone, Copy)]
-struct Property<'t> {
-    name: &'t str,
-    params: &'t str,
-    value: &'t str,
+pub(crate) struct Property<'t> {
+    pub name: &'t str,
+    pub params: &'t str,
+    pub value: &'t str,
+}
+
+/// How a property tells the time.
+pub(crate) enum Clock<'c> {
+    /// Whole days.
+    Days,
+    Utc,
+    /// That of the zone named, which the time zone database has.
+    Known(TimeZone, &'c str),
+    /// That of the zone named, which the calendar describes.
+    Described(&'c Zone<'c>, &'c str),
+    /// That where the reader is, or in the zone named, which nobody here knows.
+    Local(Option<&'c str>),
+}
+
+impl Clock<'_> {
+    /// When it shows `at`.
+    pub fn moment(&self, at: DateTime) -> Option<Moment> {
+        let (known, zone) = match self {
+            Clock::Days => return Some(Moment::Day(at.date())),
+            Clock::Utc => return Some(Moment::At(Offset::UTC.to_timestamp(at).ok()?)),
+            Clock::Known(zone, id) => {
+                let at = at.to_zoned_datetime(zone.clone()).ok();
+                (at.map(|at| at.timestamp()), Some(*id))
+            }
+            Clock::Described(zone, id) => {
+                let offset = zone.offset(at);
+                (offset.and_then(|offset| offset.to_timestamp(at).ok()), Some(*id))
+            }
+            Clock::Local(zone) => (None, *zone),
+        };
+        Some(match known {
+            Some(at) => Moment::At(at),
+            None => Moment::Local {
+                at,
+                zone: zone.and_then(shown),
+            },
+        })
+    }
+
+    /// What it shows `at` that time, for one of a zone that is known here.
+    pub fn shows(&self, at: Timestamp) -> Option<DateTime> {
+        match self {
+            Clock::Utc => Some(Offset::UTC.to_datetime(at)),
+            Clock::Known(zone, _) => Some(at.to_zoned_datetime(zone.clone()).datetime()),
+            Clock::Described(zone, _) => {
+                let near = zone.offset(Offset::UTC.to_datetime(at))?.to_datetime(at);
+                Some(zone.offset(near)?.to_datetime(at))
+            }
+            Clock::Days | Clock::Local(_) => None,
+        }
+    }
 }
 
 impl<'t> Property<'t> {
@@ -356,11 +445,20 @@ impl<'t> Property<'t> {
         })
     }
 
-    fn is(&self, name: &str) -> bool {
+    /// Each date of a list of them.
+    pub fn each(&self) -> impl Iterator<Item = Property<'t>> + use<'t> {
+        let dates = *self;
+        dates.value.split(',').map(move |value| Property {
+            value: value.trim(),
+            ..dates
+        })
+    }
+
+    pub fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name)
     }
 
-    fn param(&self, name: &str) -> Option<&'t str> {
+    pub fn param(&self, name: &str) -> Option<&'t str> {
         let mut quoted = false;
         self.params
             .split(|c| {
@@ -373,54 +471,68 @@ impl<'t> Property<'t> {
     }
 
     /// When it says, in the zone it names, which one of `zones` may describe.
-    fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
-        if self
-            .param("VALUE")
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"))
-            || self.value.len() == 8
-        {
-            return Some(Moment::Day(Date::strptime("%Y%m%d", self.value).ok()?));
+    pub fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
+        let clock = self.clock(zones);
+        clock.moment(self.written(&clock)?)
+    }
+
+    /// The clock its time is told by.
+    pub fn clock<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
+    where
+        't: 'c,
+    {
+        let day = self.param("VALUE").is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"));
+        if day || self.value.len() == 8 {
+            Clock::Days
+        } else if self.value.ends_with('Z') {
+            Clock::Utc
+        } else {
+            self.zone(zones)
         }
-        if let Some(utc) = self.value.strip_suffix('Z') {
-            return Some(Moment::At(Offset::UTC.to_timestamp(civil(utc)?).ok()?));
-        }
-        let at = civil(self.value)?;
-        let zone = self.zone();
-        let known = zone.and_then(|id| match TimeZone::get(id) {
-            Ok(zone) => Some(at.to_zoned_datetime(zone).ok()?.timestamp()),
-            Err(_) => {
-                let zone = zones.iter().find(|zone| zone.id == Some(id))?;
-                zone.offset(at)?.to_timestamp(at).ok()
-            }
-        });
-        Some(match known {
-            Some(at) => Moment::At(at),
-            None => Moment::Local {
-                at,
-                zone: zone.and_then(shown),
+    }
+
+    /// The clock of the zone it names, which one of `zones` may describe.
+    pub fn zone<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
+    where
+        't: 'c,
+    {
+        let id = self
+            .param("TZID")
+            .filter(|id| !id.is_empty() && id.len() <= MAX_ID && !id.contains(char::is_control));
+        let Some(id) = id else {
+            return Clock::Local(None);
+        };
+        match TimeZone::get(id) {
+            Ok(zone) => Clock::Known(zone, id),
+            Err(_) => match zones.iter().find(|zone| zone.id == Some(id)) {
+                Some(zone) => Clock::Described(zone, id),
+                None => Clock::Local(Some(id)),
             },
-        })
-    }
-
-    fn zone(&self) -> Option<&'t str> {
-        self.param("TZID")
-            .filter(|zone| !zone.is_empty() && zone.len() <= MAX_ID && !zone.contains(char::is_control))
-    }
-
-    /// What a clock shows at `utc` in the zone it names, which one of `zones` may describe.
-    fn clock(&self, utc: DateTime, zones: &[Zone<'_>]) -> Option<DateTime> {
-        let id = self.zone()?;
-        let at = Offset::UTC.to_timestamp(utc).ok()?;
-        if let Ok(zone) = TimeZone::get(id) {
-            return Some(at.to_zoned_datetime(zone).datetime());
         }
-        let zone = zones.iter().find(|zone| zone.id == Some(id))?;
-        let near = zone.offset(utc)?.to_datetime(at);
-        Some(zone.offset(near)?.to_datetime(at))
+    }
+
+    /// What its `clock` shows, midnight for a day.
+    pub fn written(&self, clock: &Clock<'_>) -> Option<DateTime> {
+        match clock {
+            Clock::Days => {
+                let day = Date::strptime("%Y%m%d", self.value).ok()?;
+                Some(day.to_datetime(Time::midnight()))
+            }
+            Clock::Utc => civil(self.value.strip_suffix('Z')?),
+            _ => civil(self.value),
+        }
+    }
+
+    /// Who is invited, for someone and not a room or a thing.
+    pub fn guest(&self) -> Option<Address> {
+        let thing = self
+            .param("CUTYPE")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("ROOM") || kind.eq_ignore_ascii_case("RESOURCE"));
+        self.person().filter(|_| !thing)
     }
 
     /// The person a `mailto:` names.
-    fn person(&self) -> Option<Address> {
+    pub fn person(&self) -> Option<Address> {
         let mailto = self
             .value
             .get(..7)
@@ -441,7 +553,7 @@ impl<'t> Property<'t> {
     }
 }
 
-fn civil(text: &str) -> Option<DateTime> {
+pub(crate) fn civil(text: &str) -> Option<DateTime> {
     DateTime::strptime("%Y%m%dT%H%M%S", text).ok()
 }
 
@@ -449,25 +561,14 @@ impl<'t> Calendar<'t> {
     /// Reads the unfolded lines of `text`: the time zones, and the event of a whole series or else the first.
     fn of(text: &'t str) -> Calendar<'t> {
         let mut calendar = Calendar::default();
-        let mut open: Vec<&str> = Vec::new();
         let mut event = Event::default();
         let mut invited = HashSet::new();
-        for property in text.lines().filter_map(Property::read) {
-            let inside = open.last().copied().unwrap_or_default();
+        calendar.zones = read_lines(text, |inside, property| {
             if property.is("BEGIN") {
-                match property.value {
-                    "VEVENT" => (event, invited) = Default::default(),
-                    "VTIMEZONE" => calendar.zones.push(Zone::default()),
-                    "STANDARD" | "DAYLIGHT" if inside == "VTIMEZONE" => {
-                        if let Some(zone) = calendar.zones.last_mut() {
-                            zone.observances.push(Observance::default());
-                        }
-                    }
-                    _ => {}
+                if property.value == "VEVENT" {
+                    (event, invited) = Default::default();
                 }
-                open.push(property.value);
             } else if property.is("END") {
-                open.pop();
                 let better = calendar
                     .event
                     .as_ref()
@@ -475,24 +576,12 @@ impl<'t> Calendar<'t> {
                 if inside == "VEVENT" && better {
                     calendar.event = Some(std::mem::take(&mut event));
                 }
-            } else {
-                match inside {
-                    "VCALENDAR" if property.is("METHOD") => calendar.method = Some(property.value),
-                    "VEVENT" => event.take(property, &mut invited),
-                    "VTIMEZONE" if property.is("TZID") => {
-                        if let Some(zone) = calendar.zones.last_mut() {
-                            zone.id = Some(property.value);
-                        }
-                    }
-                    "STANDARD" | "DAYLIGHT" => {
-                        if let Some(zone) = calendar.zones.last_mut() {
-                            zone.take(property);
-                        }
-                    }
-                    _ => {}
-                }
+            } else if inside == "VEVENT" {
+                event.take(property, &mut invited);
+            } else if inside == "VCALENDAR" && property.is("METHOD") {
+                calendar.method = Some(property.value);
             }
-        }
+        });
         calendar
     }
 }
@@ -514,10 +603,7 @@ impl<'t> Event<'t> {
             "RRULE" => self.rule = Some(value),
             "RDATE" => self.repeats = true,
             "ATTENDEE" => {
-                let thing = property.param("CUTYPE").is_some_and(|kind| {
-                    kind.eq_ignore_ascii_case("ROOM") || kind.eq_ignore_ascii_case("RESOURCE")
-                });
-                let guest = property.person().filter(|_| !thing);
+                let guest = property.guest();
                 self.guests
                     .extend(guest.filter(|guest| invited.insert(guest.email.to_lowercase())));
             }
@@ -528,7 +614,7 @@ impl<'t> Event<'t> {
 
 /// A time zone the calendar describes itself (RFC 5545 §3.6.5), as Outlook's are, which it names as Windows does.
 #[derive(Default)]
-struct Zone<'t> {
+pub(crate) struct Zone<'t> {
     id: Option<&'t str>,
     observances: Vec<Observance>,
     /// It has a rule that isn't one of [`Yearly`]'s, so what time it is there isn't known.
@@ -677,7 +763,7 @@ impl<'t> Rule<'t> {
 }
 
 /// `TU`, or `-1SU` for the last Sunday.
-fn weekday(text: &str) -> Option<(Option<i8>, Weekday)> {
+pub(crate) fn weekday(text: &str) -> Option<(Option<i8>, Weekday)> {
     let (nth, day) = text.split_at_checked(text.len().checked_sub(2)?)?;
     let day = match day.to_ascii_uppercase().as_str() {
         "MO" => Weekday::Monday,
@@ -700,7 +786,8 @@ fn last_day(until: &str, starts: Option<&Property<'_>>, zones: &[Zone<'_>]) -> O
     let there = until
         .strip_suffix('Z')
         .and_then(civil)
-        .and_then(|utc| starts?.clock(utc, zones));
+        .and_then(|utc| Offset::UTC.to_timestamp(utc).ok())
+        .and_then(|until| starts?.zone(zones).shows(until));
     match there {
         Some(there) => Some(there.date()),
         None => Date::strptime("%Y%m%d", until.get(..8)?).ok(),
@@ -740,7 +827,7 @@ fn repeats(rule: &str, last_day: impl Fn(&str) -> Option<Date>) -> Repeats {
 }
 
 /// `text` as it is shown on one line, at most [`MAX_TEXT`] characters of it; `None` when nothing is left.
-fn shown(text: &str) -> Option<String> {
+pub(crate) fn shown(text: &str) -> Option<String> {
     let text = &text[..text.floor_char_boundary(8 * MAX_TEXT)];
     let text: String = unescaped(text).chars().filter(|&c| !is_format_char(c)).collect();
     let words: Vec<&str> = text
@@ -751,7 +838,7 @@ fn shown(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn unescaped(text: &str) -> String {
+pub(crate) fn unescaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {

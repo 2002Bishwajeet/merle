@@ -15,6 +15,7 @@ cargo-fuzz = true
 engine = { path = "../crates/engine" }
 html5ever = "0.40"
 imap = { path = "../crates/imap", features = ["fuzzing"] }
+jiff = { version = "1", default-features = false }
 libfuzzer-sys = "0.4"
 mail-mcp = { path = "../crates/mcp", features = ["fuzzing"] }
 mail-mime = { path = "../crates/mime" }
@@ -30,6 +31,13 @@ bench = false
 [[bin]]
 name = "authorization"
 path = "fuzz_targets/authorization.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "calendar"
+path = "fuzz_targets/calendar.rs"
 test = false
 doc = false
 bench = false

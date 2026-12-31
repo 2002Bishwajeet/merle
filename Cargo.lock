@@ -248,9 +248,9 @@ dependencies = [
 
 [[package]]
 name = "ahash"
-version = "0.8.16"
+version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
@@ -1500,6 +1500,19 @@ name = "c-enum"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd17eb909a8c6a894926bfcc3400a4bb0e732f5a57d37b1f14e8b29e329bace8"
+
+[[package]]
+name = "calcard-next"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75eaba1f9ad434667d88e9519f9d44a39a744761cc881a8a435b688e63709f81"
+dependencies = [
+ "ahash",
+ "encodify",
+ "hashify",
+ "jiff 1.1.1",
+ "thiserror 2.0.24",
+]
 
 [[package]]
 name = "calloop"
@@ -6010,6 +6023,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "js-sys",
  "log",
@@ -6647,6 +6661,7 @@ name = "mail-mime"
 version = "0.2.0-alpha.4"
 dependencies = [
  "ammonia",
+ "calcard-next",
  "criterion",
  "engine",
  "html2text",

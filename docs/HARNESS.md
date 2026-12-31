@@ -36,6 +36,7 @@ It writes its result to `.harness/gate.json`.
 `scripts/fuzz.sh [seconds] [target…]` fuzzes the parsers that read what strangers wrote, 60 seconds each by default:
 - `attachments`: a file through the readers agents are given attachments by: text, HTML, PDF, DOCX, ODT and images;
 - `authorization`: what an agent's client and a browser hand the sign-in of `merle-server`: an authorization request with the client's document, a token request, and a passkey's answer;
+- `calendar`: a calendar's text through the reading of its events and the expansion of its series;
 - `imap`: a server's bytes through the IMAP session, with literals, IDLE updates and reads cut anywhere;
 - `mime`: a raw message through `crates/mime`'s parser and decoders;
 - `oauth`: the address pasted to end a sign-in on a server;
