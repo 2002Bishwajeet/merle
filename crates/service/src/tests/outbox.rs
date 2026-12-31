@@ -240,7 +240,7 @@ fn a_send_the_server_does_not_confirm_is_not_told_as_sent() {
 #[test]
 fn a_send_changed_after_its_approval_is_refused() {
     let changes: [fn(&mut Store, &mut LocalDraft); 3] = [
-        |_, draft| draft.text.push('!'),
+        |_, draft| draft.text.replace(0..0, &"!".into()),
         |_, draft| draft.bcc = vec![person("eve@example.org")],
         |store, draft| {
             let other = store.keep_file("text/csv", &b"a,c"[..]).unwrap();
@@ -276,7 +276,7 @@ fn a_changed_send_that_can_not_go_back_in_the_drafts_is_still_refused() {
     let (directory, mut store, submission, send) = approved();
     let queued = |store: &Store| store.queued_send(send, SystemTime::now()).unwrap().unwrap();
     let mut draft = store.draft(queued(&store).draft).unwrap().unwrap();
-    draft.text.push('!');
+    draft.text.replace(0..0, &"!".into());
     store.put_draft(&draft).unwrap();
     store.hand_over(draft.id, None).unwrap();
     draft.account = engine::AccountId(99);

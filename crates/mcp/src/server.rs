@@ -1158,7 +1158,7 @@ impl<C: Connect> MailServer<C> {
             cc: plain_addresses(args.cc.as_deref().unwrap_or_default()),
             bcc: plain_addresses(args.bcc.as_deref().unwrap_or_default()),
             subject,
-            text,
+            text: text.into(),
             plain: html.is_none(),
             written_html: html.unwrap_or_default(),
             quoted: mime.quoted,
@@ -1394,7 +1394,7 @@ impl<C: Connect> MailServer<C> {
             }
             if args.body.is_some() || args.html.is_some() {
                 let (text, html) = written(args.body.as_deref(), args.format, args.html.as_deref())?;
-                draft.text = text;
+                draft.text = text.into();
                 draft.plain = html.is_none();
                 draft.written_html = html.unwrap_or_default();
             }

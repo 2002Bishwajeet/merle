@@ -1,3 +1,4 @@
+// Modified by Merle: text comes with the HTML it was copied with (third_party/README.md, #210).
 use std::{
     fs::File,
     io::{ErrorKind, Write},
@@ -10,6 +11,7 @@ use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
+use crate::linux::copied_html::{self, with_html};
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 
@@ -114,7 +116,11 @@ impl<T: ReceiveData> DataOffer<T> {
         // copying from eg: firefox inserts a lot of blank
         // lines, and that is super annoying.
         let result = text_content.replace("\r\n", "\n");
-        Some(ClipboardItem::new_string(result))
+        let html = self
+            .has_mime_type(copied_html::MIME_TYPE)
+            .then(|| self.read_bytes(connection, copied_html::MIME_TYPE))
+            .flatten();
+        Some(with_html(result, html))
     }
 
     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {

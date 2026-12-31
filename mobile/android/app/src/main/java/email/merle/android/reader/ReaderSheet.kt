@@ -3,12 +3,16 @@ package email.merle.android.reader
 import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.BottomSheet
@@ -18,9 +22,6 @@ import email.merle.android.list.icon
 import email.merle.android.list.title
 import email.merle.core.AnswerKind
 import email.merle.core.Body
-import email.merle.core.FactKind
-import email.merle.core.OpenedMessage
-import email.merle.core.TrustTone
 
 /** What the reader asks over the conversation. */
 enum class ReaderSheet { MORE, SNOOZE, MOVE, UNSUBSCRIBE, PRINT }
@@ -36,11 +37,11 @@ fun ReaderSheets(sheet: ReaderSheet?, state: ReaderUiState, show: (ReaderSheet?)
     when (sheet) {
         null -> Unit
         ReaderSheet.MORE -> MoreSheet(state, show, pick)
-        ReaderSheet.SNOOZE -> SnoozeSheet({ show(null) }) { until, shown -> pick(ReaderAction.Snooze(until, shown)) }
+        ReaderSheet.SNOOZE -> SnoozeSheet({ show(null) }) { pick(ReaderAction.Snooze(it)) }
         ReaderSheet.MOVE -> BottomSheet(stringResource(R.string.move_to), { show(null) }) {
             SheetItems(state.elsewhere.map { folder -> SheetItem(folder.icon, folder.title) { pick(ReaderAction.Move(folder)) } })
         }
-        ReaderSheet.UNSUBSCRIBE -> here?.wayOut?.let { offer ->
+        ReaderSheet.UNSUBSCRIBE -> here?.unsubscribe?.let { offer ->
             Question(stringResource(R.string.unsubscribe_from, here.sender.name), offer.question, offer.button, { show(null) }) { pick(ReaderAction.Unsubscribe(here)) }
         }
         ReaderSheet.PRINT -> newest?.let {
@@ -64,11 +65,11 @@ private fun MoreSheet(state: ReaderUiState, show: (ReaderSheet?) -> Unit, pick: 
         add(SheetItem(R.drawable.ic_mail, stringResource(R.string.mark_unread)) { pick(ReaderAction.MarkUnread) })
     }
     val rest = buildList {
-        if (here?.wayOut != null) add(SheetItem(R.drawable.ic_mail_x, stringResource(R.string.unsubscribe)) { show(ReaderSheet.UNSUBSCRIBE) })
+        if (here?.unsubscribe != null) add(SheetItem(R.drawable.ic_mail_x, stringResource(R.string.unsubscribe)) { show(ReaderSheet.UNSUBSCRIBE) })
         if (here?.canJunk == true) add(SheetItem(R.drawable.ic_octagon_alert, stringResource(R.string.junk)) { pick(ReaderAction.Junk) })
         if (here?.canUnjunk == true) add(SheetItem(R.drawable.ic_inbox, stringResource(R.string.not_junk)) { pick(ReaderAction.NotJunk) })
         if (newest != null && newest.body !is Body.NotDownloaded && canPrint) {
-            add(SheetItem(R.drawable.ic_printer, stringResource(R.string.print_more)) { if (newest.wasDecrypted) show(ReaderSheet.PRINT) else pick(ReaderAction.Print(newest)) })
+            add(SheetItem(R.drawable.ic_printer, stringResource(R.string.print_more)) { if (newest.decrypted) show(ReaderSheet.PRINT) else pick(ReaderAction.Print(newest)) })
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -76,13 +77,12 @@ private fun MoreSheet(state: ReaderUiState, show: (ReaderSheet?) -> Unit, pick: 
     }
 }
 
-private val OpenedMessage.wasDecrypted get() = protection?.facts?.any { it.kind == FactKind.ENCRYPTION && it.tone == TrustTone.GOOD } == true
-
+/** Asks before something is done. The title may hold a name as long as its sender likes, and leaves room for what is [text]. */
 @Composable
 private fun Question(title: String, text: String, button: String, close: () -> Unit, agree: () -> Unit) = AlertDialog(
     onDismissRequest = close,
-    title = { Text(title) },
-    text = { Text(text) },
+    title = { Text(title, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+    text = { Text(text, Modifier.verticalScroll(rememberScrollState())) },
     confirmButton = { TextButton(agree) { Text(button) } },
     dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },
 )

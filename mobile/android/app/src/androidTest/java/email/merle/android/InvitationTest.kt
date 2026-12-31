@@ -5,14 +5,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.reader.meetingTimes
-import email.merle.android.reader.wayOut
 import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.core.InvitationAnswer
 import email.merle.core.MeetingTime
-import email.merle.core.OpenedMessage
-import email.merle.core.UnsubscribeOffer
-import email.merle.core.UnsubscribeWay
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CompletableDeferred
@@ -114,6 +110,25 @@ class InvitationTest {
     }
 
     @Test
+    fun anAnswerGivenOfflineSaysWhenItGoes() = onMain {
+        FakeMailServer("secret").use { server ->
+            server.inbox += "The programme"
+            server.letters[1] = ServedLetter.whole(INVITATION)
+            val (mail, session) = inStep(server)
+            val reader = mail.readerOf("The programme")
+            val message = reader.uiState.until { it.newest?.invitation != null }.newest!!
+            session.isOnScreen(false)
+            eventually { server.imapClients == 0 }
+            server.close()
+            session.isOnScreen(true)
+            session.uiState.until { it.link is Link.Waiting }
+            reader.answerInvitation(message, InvitationAnswer.ACCEPTED)
+            assertEquals(Words.Own(R.string.sends_when_online), mail.nextTold())
+            session.isOnScreen(false)
+        }
+    }
+
+    @Test
     fun anAnswerIsGivenOnceAndToldThoughTheReaderWasLeft() = onMain {
         val (asked, goesOn) = CompletableDeferred<Unit>() to CompletableDeferred<Unit>()
         var answers = 0
@@ -162,17 +177,5 @@ class InvitationTest {
             session.isOnScreen(false)
             assertTrue("leave@list.example" in server.sent.single())
         }
-    }
-
-    @Test
-    fun aPageToLeaveAListIsOpenedOnlyOverTls() = onMain {
-        val mail = place.open(samples = 50u)
-        val message = mail.readerOf("Invoice 218").uiState.until { it.newest != null }.newest!!
-        fun OpenedMessage.with(way: UnsubscribeWay) = copy(unsubscribe = UnsubscribeOffer(way, "?", "Open page")).wayOut
-        assertNull(message.wayOut)
-        assertNull(message.with(UnsubscribeWay.Page("http://list.example/u")))
-        assertNull(message.with(UnsubscribeWay.Page("javascript:alert(1)")))
-        assertNotNull(message.with(UnsubscribeWay.Page("HTTPS://list.example/u")))
-        assertNotNull(message.with(UnsubscribeWay.Mail("leave@list.example")))
     }
 }

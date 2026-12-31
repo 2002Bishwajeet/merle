@@ -2,7 +2,7 @@
 //! out, and a digest of all of it that the approval is bound to.
 
 use engine::{Address, InlineImage, LocalDraft};
-use mail_mime::{Draft, NewAttachment};
+use mail_mime::{Draft, NewAttachment, document_to_html};
 use mail_store::{SendDigest, Store};
 
 use crate::outbox::{NotSent, build_draft};
@@ -42,7 +42,14 @@ pub fn digest(built: &Draft, draft: &LocalDraft) -> SendDigest {
         fields.people(people);
     }
     fields.people(reply_to.as_slice());
-    for text in [subject, text, signature, quoted, quoted_html, written_html] {
+    for text in [
+        subject,
+        text.as_str(),
+        signature,
+        quoted,
+        quoted_html,
+        written_html,
+    ] {
         fields.add(text.as_bytes());
     }
     fields.texts(in_reply_to.as_slice());
@@ -70,6 +77,9 @@ pub fn digest(built: &Draft, draft: &LocalDraft) -> SendDigest {
             fields.add(text.as_bytes());
         }
         fields.add(data);
+    }
+    if text.is_formatted() {
+        fields.add(document_to_html(text).as_bytes());
     }
     *fields.0.finalize().as_bytes()
 }
@@ -106,6 +116,7 @@ impl Fields {
 
 #[cfg(test)]
 mod tests {
+    use engine::document::Style;
     use engine::{AccountId, Identities, Identity};
 
     use super::*;
@@ -121,7 +132,7 @@ mod tests {
         let draft = LocalDraft {
             to: vec![person("bob@example.com")],
             subject: "Lunch".into(),
-            text: "Noon ![](cid:map@x)".into(),
+            text: mail_mime::markdown_to_document("Noon ![](cid:map@x)"),
             inline: vec![InlineImage {
                 content_id: "map@x".into(),
                 name: "map.png".into(),
@@ -154,7 +165,7 @@ mod tests {
 
     #[test]
     fn the_digest_covers_everything_that_is_sent() {
-        let changes: [Change; 24] = [
+        let changes: [Change; 25] = [
             |_, _, _| {},
             |draft, _, _| draft.account = AccountId(2),
             |draft, _, _| draft.from.name = Some("Ada".into()),
@@ -163,7 +174,8 @@ mod tests {
             |draft, _, _| draft.bcc.push(person("eve@example.com")),
             |draft, _, _| draft.cc.push(person("eve@example.com")),
             |draft, _, _| draft.subject = "Lunch!".into(),
-            |draft, _, _| draft.text.push('!'),
+            |draft, _, _| draft.text = "Noon".into(),
+            |draft, _, _| draft.text.toggle_style(&(0..4), Style::Bold),
             |draft, _, _| draft.quoted = "> quoted".into(),
             |draft, _, _| draft.quoted_html = "<p>quoted</p>".into(),
             |draft, _, _| draft.written_html = "<p>written</p>".into(),
@@ -187,7 +199,7 @@ mod tests {
         let mut digests: Vec<SendDigest> = changes.into_iter().map(digest_after).collect();
         digests.sort_unstable();
         digests.dedup();
-        assert_eq!(digests.len(), 24);
+        assert_eq!(digests.len(), 25);
     }
 
     #[test]

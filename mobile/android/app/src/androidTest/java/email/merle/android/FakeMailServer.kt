@@ -63,6 +63,11 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     /** From now on only the first chunk of a file is given, until that is counted down. */
     fun filesStall() = CountDownLatch(1).also { chunks = it }
 
+    private val chunksOfFiles = AtomicInteger()
+
+    /** How many chunks of a file were asked for. */
+    val chunksAsked: Int get() = chunksOfFiles.get()
+
     /** What was searched for. */
     val searched = CopyOnWriteArrayList<String>()
 
@@ -97,6 +102,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     private fun served(uid: Int, letter: ServedLetter, asked: String): String {
         val sections = SECTION.findAll(asked).map { found ->
             val (section, from, most) = found.destructured
+            if (from.isNotEmpty()) chunksOfFiles.incrementAndGet()
             if (from.isNotEmpty() && from != "0") chunks.await()
             val content = letter.sections.getValue(section).let { if (from.isEmpty()) it else it.drop(from.toInt()).take(most.toInt()) }
             " BODY[$section]${if (from.isEmpty()) "" else "<$from>"} {${content.length}}\r\n$content"

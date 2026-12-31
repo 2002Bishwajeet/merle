@@ -66,7 +66,7 @@ proptest! {
             to: vec![address],
             cc: Vec::new(),
             subject: String::new(),
-            text: String::new(),
+            text: Default::default(),
             signature: String::new(),
             quoted: String::new(),
             in_reply_to: None,

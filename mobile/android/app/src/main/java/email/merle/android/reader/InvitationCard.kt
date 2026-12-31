@@ -34,12 +34,13 @@ import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Mark
 import email.merle.android.design.isLargeText
+import email.merle.core.AttachedFile
 import email.merle.core.Invitation
 import email.merle.core.InvitationAnswer
 
 /** The meeting an email is about, and the answers to it while it can be answered. */
 @Composable
-fun InvitationCard(invitation: Invitation, isAnswering: Boolean, answer: (InvitationAnswer) -> Unit, openCalendar: (ULong) -> Unit) = Surface(
+fun InvitationCard(invitation: Invitation, isAnswering: Boolean, answer: (InvitationAnswer) -> Unit, openCalendar: (AttachedFile) -> Unit) = Surface(
     Modifier.padding(top = 12.dp).fillMaxWidth(),
     MaterialTheme.shapes.medium,
     MaterialTheme.colorScheme.surfaceContainerHigh,

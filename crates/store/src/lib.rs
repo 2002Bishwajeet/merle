@@ -232,6 +232,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0065_sender_photos.sql"),
     include_str!("../migrations/0066_photo_offer_declined.sql"),
     include_str!("../migrations/0067_subject_order.sql"),
+    include_str!("../migrations/0068_draft_formatting.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never
@@ -241,6 +242,8 @@ const CONTACTS_BACKFILLED: usize = 9;
 const SNIPPETS_BACKFILLED: usize = 27;
 /// Stores older than this schema version don't say when a contact last wrote.
 const WROTE_AT_BACKFILLED: usize = 63;
+/// Stores older than this schema version hold drafts written as Markdown.
+const FORMATTING_BACKFILLED: usize = 68;
 
 /// SQLite counts itself as ready before it runs SQLCipher's own set-up, so a second thread opening its
 /// first database in that gap would have its key refused. The first open of a process does both here.
@@ -405,6 +408,9 @@ impl Store {
         }
         if applied < SNIPPETS_BACKFILLED {
             messages::mark_snippets_owed(&tx)?;
+        }
+        if applied < FORMATTING_BACKFILLED {
+            drafts::backfill_formatting(&tx)?;
         }
         tx.commit()?;
         Ok(())

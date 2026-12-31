@@ -228,7 +228,7 @@ fn draft(from: (&str, &str), to: (&str, &str), subject: &str, text: &str) -> Dra
     Draft {
         to: vec![address(to)],
         subject: subject.to_owned(),
-        text: text.to_owned(),
+        text: text.into(),
         ..Draft::new(&identity(from))
     }
 }

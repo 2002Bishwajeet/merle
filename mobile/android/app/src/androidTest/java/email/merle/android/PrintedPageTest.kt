@@ -12,11 +12,11 @@ import androidx.core.graphics.get
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import email.merle.android.reader.printedPage
 import email.merle.core.AttachedFile
 import email.merle.core.Body
 import email.merle.core.FileKind
 import email.merle.core.OpenedMessage
+import email.merle.core.paperPage
 import java.io.ByteArrayInputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
@@ -28,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** The page an email prints on, as it is drawn: what is on it is for Rust to test. */
 @RunWith(AndroidJUnit4::class)
 class PrintedPageTest {
     @get:Rule val place = TestMail()
@@ -36,17 +37,7 @@ class PrintedPageTest {
 
     private val dp = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
 
-    private fun page(message: OpenedMessage) = printedPage(message, "Bread & <salt>", "Friday 1 January 2027", "Attachments")
-
-    /** Whether these are on [this] page, in this order. */
-    private fun String.shows(vararg parts: String) {
-        var from = 0
-        for (part in parts) {
-            val at = indexOf(part, from)
-            assertTrue("no $part after $from in\n$this", at >= from)
-            from = at + part.length
-        }
-    }
+    private fun page(message: OpenedMessage) = paperPage(message, "Bread & <salt>", "Friday 1 January 2027", message.attachments.map { it.name })!!
 
     /** [page] as a web view that holds nothing back draws it, and what it asked the network for. */
     private suspend fun drawn(page: String): Pair<Bitmap, List<String>> {
@@ -74,19 +65,6 @@ class PrintedPageTest {
             view.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
         }
         return withTimeout(30_000) { done.await() } to asked
-    }
-
-    @Test
-    fun aPlainEmailPrintsWithWhoAndWhenAndItsFiles() = onMain {
-        val message = place.open(samples = 50u).readerOf("Invoice 218").uiState.until { it.newest?.attachments?.isNotEmpty() == true }.newest!!
-        val page = page(message.copy(body = Body.Text(listOf("One <b>\n  two", "Three")), recipients = "To Ada & you"))
-        page.shows("<body>", "Bread &amp; &lt;salt&gt;", "Paola Conti", "To Ada &amp; you", "Friday 1 January 2027", "One &lt;b&gt;\n  two", "Three", "Attachments: Invoice 218.pdf", "</body>")
-    }
-
-    @Test
-    fun anHtmlEmailPrintsAsItIsUnderItsOwnPolicy() = onMain {
-        val message = place.open(samples = 50u).readerOf("Two proofs of the winter poster").uiState.until { it.newest?.body is Body.Html }.newest!!
-        page(message).shows("Content-Security-Policy", "<body>", "Bread &amp; &lt;salt&gt;", "Atelier Vasseur", "both proofs are ready", "12 quai de la P", "</body>")
     }
 
     @Test

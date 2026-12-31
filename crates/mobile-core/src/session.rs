@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use engine::{Account, AccountId, Error, LocalDraft, SyncEvent, Wake};
+use engine::{Account, AccountId, Error, SyncEvent, Wake};
 use mail_service::{Report, Sending, Status, Worker, runtime};
 use mail_store::Store;
 use tokio::runtime::Runtime;
@@ -160,13 +160,17 @@ impl Syncing {
     }
 }
 
-/// Queues saving to the server those of `owed`, written since they were last saved there, that are `account`'s.
-/// Whether any was.
-fn save_owed(store: &mut Store, account: &Account, owed: &[LocalDraft]) -> bool {
+/// Queues saving to the server those of the drafts `owed`, written since they were last saved there, that are
+/// `account`'s. Whether any was.
+pub(crate) fn save_owed(store: &mut Store, account: &Account, owed: &[u64]) -> bool {
     let mut saved = false;
-    for draft in owed.iter().filter(|draft| draft.account == account.id) {
-        // One whose file can't be read stays owed, and doesn't keep the others or the sync.
-        saved |= save_to_server(store, &account.identities, draft).is_ok();
+    for draft in owed {
+        // One that can't be read, or whose file can't be, stays owed, and doesn't keep the others or the sync.
+        if let Ok(Some(draft)) = store.draft(*draft)
+            && draft.account == account.id
+        {
+            saved |= save_to_server(store, &account.identities, &draft).is_ok();
+        }
     }
     saved
 }

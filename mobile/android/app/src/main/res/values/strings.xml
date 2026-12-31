@@ -216,9 +216,9 @@
     <string name="print_encrypted">This message was encrypted. The paper won\'t be: anyone who finds it can read it.</string>
 
     <!-- The files of an email, and its invitation -->
-    <string name="attachments">Attachments</string>
+    <string name="file">File</string>
     <string name="picture">Picture</string>
-    <string name="never_opened">A program, which Merle never opens</string>
+    <string name="never_opened">This is a program, so Merle doesn\'t open it.</string>
     <string name="save_file">Save %1$s</string>
     <string name="share_file">Share %1$s</string>
     <string name="stop_getting">Stop getting %1$s</string>

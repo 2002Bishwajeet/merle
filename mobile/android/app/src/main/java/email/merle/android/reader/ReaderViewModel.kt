@@ -37,9 +37,10 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
             val first = conversation.messages.indexOfFirst { it.id == found }
             val messages = conversation.messages.filterIndexed { position, message -> message.id == found || (position > first && message.id in conversation.opens) }
             for (message in messages) keep(mail.openMessage(message.id, false))
-            val folded = conversation.messages.lastOrNull { it.folder == folder }?.takeIf { it !in messages }?.let { mail.openMessage(it.id, false) }
             val elsewhere = folders.filter { it.account == its?.account && it.id != folder }
-            _uiState.update { it.copy(folder = its, conversation = conversation, foldedHere = folded, elsewhere = elsewhere) }
+            _uiState.update { it.copy(folder = its, conversation = conversation, elsewhere = elsewhere) }
+            val folded = _uiState.value.newestHere?.takeIf { it !in messages }?.let { mail.openMessage(it.id, false) }
+            _uiState.update { it.copy(foldedHere = folded) }
             markRead(messages)
             for (message in messages) fetch(message)
         }

@@ -12,19 +12,21 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** How often the bytes of a file on its way are looked at. One that is here sooner shows nothing of it. */
 private const val BETWEEN_LOOKS = 200L
 
-/** Gets the files of a conversation for other apps, as long as [scope] lasts. [reopen] is told of an email whose file is on this phone now. */
+/** Gets the files of a conversation for other apps, as long as [scope] lasts; one being saved goes on after that. [reopen] is told of an email whose file is on this phone now. */
 class AttachedFiles(
     private val mail: MailRepository,
     private val scope: CoroutineScope,
@@ -32,6 +34,7 @@ class AttachedFiles(
     private val reopen: suspend (ULong) -> Unit,
 ) {
     private val jobs = mutableMapOf<FileId, Job>()
+    private val saving = CoroutineScope(scope.coroutineContext + SupervisorJob())
 
     /** Gets [file] for the app that opens such files. A program would run, so it is never handed to one. */
     fun open(message: ULong, file: AttachedFile) {
@@ -48,7 +51,7 @@ class AttachedFiles(
     /** Fills [to], which goes again when the file can't be got. */
     fun save(message: ULong, file: AttachedFile, to: SavedFile) {
         var isSaved = false
-        get(message, file, { if (!isSaved) withContext(Dispatchers.IO) { to.delete() } }) { copy ->
+        get(message, file, saving, { if (!isSaved) withContext(Dispatchers.IO) { to.delete() } }) { copy ->
             withContext(Dispatchers.IO) { to.fill(copy) }
             isSaved = true
             mail.tell(Words.Own(R.string.saved, Words.Said(file.name)))
@@ -74,15 +77,15 @@ class AttachedFiles(
     }
 
     /** Gets a copy of [file] to [use], which says whether it kept it, unless one is on its way. Then does what is to be done once it [ended]. */
-    private fun get(message: ULong, file: AttachedFile, ended: suspend () -> Unit = {}, use: suspend (File) -> Boolean) {
+    private fun get(message: ULong, file: AttachedFile, within: CoroutineScope = scope, ended: suspend () -> Unit = {}, use: suspend (File) -> Boolean) {
         val id = FileId(message, file.id)
         val account = state.value.folder?.account
         if (account == null || jobs[id]?.isActive == true) {
-            scope.launch { ended() }
+            within.launch { ended() }
             return
         }
         show(id, null)
-        jobs[id] = scope.launch {
+        jobs[id] = within.launch {
             try {
                 val copy = mail.place(file)
                 var isKept = false
@@ -100,7 +103,7 @@ class AttachedFiles(
             } catch (error: Exception) {
                 // One that was stopped has nothing to say in a row that may be another's by now.
                 ensureActive()
-                show(id, FileState.Failed(error.words))
+                if (scope.isActive) show(id, FileState.Failed(error.words)) else mail.tell(error.words)
             }
         }
     }

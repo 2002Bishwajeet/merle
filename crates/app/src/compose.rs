@@ -5,6 +5,7 @@
 //! the store every few seconds and saved to the server's Drafts once typing pauses and when the pane
 //! closes.
 
+mod link;
 mod spelling;
 
 use std::collections::HashSet;
@@ -13,9 +14,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use engine::document::{Block, Style};
 use engine::{
-    AccountId, Answer, AttachedFile, INLINE_TYPES, Identities, Identity, InlineImage, LARGE_ATTACHMENTS,
-    LocalDraft, MessageId,
+    AccountId, Answer, AttachedFile, Document, INLINE_TYPES, Identities, Identity, InlineImage,
+    LARGE_ATTACHMENTS, LocalDraft, MessageId,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Selectable as _;
@@ -23,7 +25,7 @@ use gpui_kit::component::attachment::{
     Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle,
 };
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, Paste};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, FocusTrapElement as _, Icon, Sizable as _, WindowExt as _, h_flex,
@@ -31,7 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Action, AnyElement, App, AppContext as _, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement as _, PathPromptOptions, Pixels, Point, Render, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, actions,
     div, prelude::FluentBuilder as _,
@@ -44,9 +46,9 @@ use mail_store::Store;
 use crate::commands::FORMATS;
 use crate::components::{DraggedIn, Hint, Hinted as _, TakesFiles, on_files};
 use crate::compose_panel::{self, OpenDraft, StripEvent};
+use crate::editor::Editor;
 use crate::format;
 use crate::mail::{Mail, MailEvent};
-use crate::markup::{self, Format};
 use crate::openpgp::KeyStatus;
 use crate::reasons::said;
 use crate::recipients::{RecipientEvent, RecipientInput};
@@ -54,7 +56,7 @@ use crate::settings;
 use crate::spelling::Spelling;
 use crate::texts::paragraph;
 use crate::theme::{self, StyledText as _, TextRole};
-use spelling::{TextField, Typing};
+use spelling::Typing;
 
 actions!(
     compose,
@@ -121,7 +123,7 @@ fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
 }
 
 pub(crate) const KEY_CONTEXT: &str = "Compose";
-/// Formatting keys work in the message's text only: in the headers, Ctrl-K opens the palette.
+/// Formatting keys work in the message's text only.
 pub(crate) const BODY_CONTEXT: &str = "ComposeBody";
 
 fn format_label(format: Format) -> SharedString {
@@ -144,6 +146,16 @@ const PAUSE: u32 = 3;
 /// The quoted message is sent whole; the pane shows its beginning.
 const QUOTE_LINES_SHOWN: usize = 200;
 
+/// What the toolbar and the shortcuts do to the text of a rich draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Format {
+    Bold,
+    Italic,
+    Link,
+    Bullets,
+    Numbers,
+}
+
 fn format_action(format: Format) -> Box<dyn Action> {
     match format {
         Format::Bold => Box::new(Bold),
@@ -152,12 +164,6 @@ fn format_action(format: Format) -> Box<dyn Action> {
         Format::Bullets => Box::new(BulletedList),
         Format::Numbers => Box::new(NumberedList),
     }
-}
-
-/// The Markdown that shows `image` in a rich draft's text, its name without brackets.
-fn image_markdown(image: &InlineImage) -> String {
-    let name = image.name.replace(['[', ']'], "");
-    format!("![{name}](cid:{})", image.content_id)
 }
 
 fn fits_inline(bytes: usize) -> bool {
@@ -285,7 +291,7 @@ pub struct Compose {
     cc: Entity<RecipientInput>,
     bcc: Entity<RecipientInput>,
     subject: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<Editor>,
     spelling: Entity<Spelling>,
     /// Where the user is typing: the word there isn't finished.
     typing: Option<Typing>,
@@ -376,8 +382,14 @@ impl Compose {
             subject
         });
         let body = cx.new(|cx| {
-            let mut body = TextareaState::new(window, cx).placeholder(text!("compose.message"));
-            body.set_value(draft.text.clone(), window, cx);
+            let mut body = Editor::new(
+                draft.text.clone(),
+                draft.plain,
+                text!("compose.message"),
+                window,
+                cx,
+            );
+            body.show_images(&draft.inline, cx);
             body
         });
         let mut subscriptions = vec![settings::on_change(window, cx, |this: &mut Self, window, cx| {
@@ -385,7 +397,7 @@ impl Compose {
                 subject.set_placeholder(text!("mail.subject"), window, cx);
             });
             this.body.update(cx, |body, cx| {
-                body.set_placeholder(text!("compose.message"), window, cx);
+                body.set_placeholder(text!("compose.message"), cx);
             });
         })];
         for field in [&to, &cc, &bcc] {
@@ -419,8 +431,11 @@ impl Compose {
             cx.subscribe_in(
                 &body,
                 window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => this.typed(window, cx),
+                |this, body, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => {
+                        this.draft.plain = body.read(cx).is_plain();
+                        this.typed(window, cx);
+                    }
                     InputEvent::Focus => {
                         this.expanded = this.floats();
                         cx.notify();
@@ -519,7 +534,7 @@ impl Compose {
 
     /// The draft as its fields stand, with the images it still shows.
     pub fn draft(&self, cx: &App) -> LocalDraft {
-        let text = self.body.read(cx).value().to_string();
+        let text = self.body.read(cx).document().clone();
         let inline = self.shown_images(&text).cloned().collect();
         LocalDraft {
             quoted: self.draft.quoted.clone(),
@@ -533,8 +548,8 @@ impl Compose {
 
     /// The HTML an agent wrote, while `text` is still the plain text made from it: once the user
     /// changes that, their text is what goes.
-    fn written_html(&self, text: &str) -> &str {
-        if !self.draft.plain && text == self.draft.text {
+    fn written_html(&self, text: &Document) -> &str {
+        if !self.draft.plain && *text == self.draft.text {
             &self.draft.written_html
         } else {
             ""
@@ -543,7 +558,7 @@ impl Compose {
 
     /// The images the draft, with `text` typed, still shows: in the text or an agent's HTML, or
     /// in the quoted original it answers or forwards, which a plain draft quotes as text.
-    fn shown_images<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a InlineImage> {
+    fn shown_images<'a>(&'a self, text: &'a Document) -> impl Iterator<Item = &'a InlineImage> {
         let quoted_html = if self.draft.plain {
             ""
         } else {
@@ -564,7 +579,7 @@ impl Compose {
             cc: self.cc.read(cx).addresses(cx),
             bcc: self.bcc.read(cx).addresses(cx),
             subject: self.subject.read(cx).value().to_string(),
-            text: String::new(),
+            text: Document::default(),
             plain: draft.plain,
             quoted: String::new(),
             quoted_html: String::new(),
@@ -750,7 +765,7 @@ impl Compose {
     }
 
     #[cfg(test)]
-    pub(crate) fn body(&self) -> &Entity<TextareaState> {
+    pub(crate) fn body(&self) -> &Entity<Editor> {
         &self.body
     }
 
@@ -780,8 +795,7 @@ impl Compose {
             return;
         }
         self.body.update(cx, |body, cx| {
-            let end = body.value().len();
-            body.set_selected_range(end..end, cx);
+            body.move_to_end(cx);
             body.focus(window, cx);
         });
     }
@@ -1254,26 +1268,24 @@ impl Compose {
             return;
         }
         self.body.update(cx, |body, cx| {
-            let edit = markup::apply(&body.value(), body.selected_range(), format);
-            body.set_selected_range(edit.range, cx);
-            body.replace(edit.with, window, cx);
-            body.set_selected_range(edit.selection, cx);
-            body.focus(window, cx);
+            match format {
+                Format::Bold => body.toggle_style(Style::Bold, cx),
+                Format::Italic => body.toggle_style(Style::Italic, cx),
+                Format::Bullets => body.toggle_block(Block::Bullet, cx),
+                Format::Numbers => body.toggle_block(Block::Number, cx),
+                Format::Link => link::edit(&cx.entity(), body.link(), window, cx),
+            }
+            if format != Format::Link {
+                body.focus(window, cx);
+            }
         });
-        self.changed(cx);
     }
 
-    /// Switches between plain text and formatting. The text loses its formatting marks on the way
-    /// to plain text, which undo brings back.
-    fn toggle_plain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.draft.plain = !self.draft.plain;
-        if self.draft.plain {
-            self.body.update(cx, |body, cx| {
-                let plain = mail_mime::markdown_to_text(&body.value());
-                body.replace_all(plain, window, cx);
-            });
-        }
-        self.changed(cx);
+    /// Switches between plain text and formatting. The text loses its formatting on the way to plain text, which
+    /// undo brings back.
+    fn toggle_plain(&mut self, cx: &mut Context<Self>) {
+        let plain = !self.draft.plain;
+        self.body.update(cx, |body, cx| body.set_plain(plain, cx));
     }
 
     /// Puts pasted images into the text of a rich draft; whether there were any.
@@ -1382,13 +1394,22 @@ impl Compose {
         if images.is_empty() {
             return;
         }
-        let markdown: Vec<String> = images.iter().map(image_markdown).collect();
+        let mut shown = Document::default();
+        for image in &images {
+            let end = shown.as_str().len();
+            shown.replace(end..end, &Document::image(&image.content_id, &image.name));
+            let end = shown.as_str().len();
+            shown.replace(end..end, &"\n".into());
+        }
+        self.draft.inline.extend(images);
         self.body.update(cx, |body, cx| {
-            body.replace(format!("{}\n", markdown.join("\n")), window, cx);
+            body.insert(&shown, cx);
+            body.show_images(&self.draft.inline, cx);
             body.focus(window, cx);
         });
-        self.draft.inline.extend(images);
-        self.changed(cx);
+        // At once, rather than with the next autosave: closing or sending then has no image left to write, which
+        // it does on the UI thread.
+        self.keep(cx).detach();
     }
 
     fn title(&self) -> SharedString {
@@ -1740,7 +1761,7 @@ impl Compose {
                     .child(
                         Input::new(&self.subject)
                             .appearance(false)
-                            .context_menu(Self::text_menu(TextField::Subject, cx)),
+                            .context_menu(Self::subject_menu(cx)),
                     )
                     .into_any_element(),
             ))
@@ -1791,8 +1812,9 @@ impl Compose {
             .read(cx)
             .identities(self.draft.account)?
             .sending_from(&self.draft.from.email);
-        let signature =
-            SharedString::from(mail_mime::signature(&self.body.read(cx).value(), &identity).to_owned());
+        let signature = SharedString::from(
+            mail_mime::signature(self.body.read(cx).document().as_str(), &identity).to_owned(),
+        );
         if signature.is_empty() {
             return None;
         }
@@ -1852,7 +1874,7 @@ impl Compose {
                                 .beside_label(true),
                             cx,
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_plain(window, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_plain(cx))),
                 ),
         )
     }
@@ -1942,7 +1964,7 @@ impl Compose {
         if self.draft.written_html.is_empty() {
             return None;
         }
-        Some(if self.written_html(&self.body.read(cx).value()).is_empty() {
+        Some(if self.written_html(self.body.read(cx).document()).is_empty() {
             text!("compose.agent_formatting_dropped")
         } else {
             text!("compose.agent_formatting")
@@ -1993,20 +2015,13 @@ impl Compose {
     /// The note on what the message carries, counting only the images the text or quote still
     /// shows.
     fn size_note(&self, cx: &App) -> (SharedString, bool) {
-        let text = self.body.read(cx).value();
-        let (images, image_bytes) = self.shown_images(&text).fold((false, 0), |(_, total), image| {
-            (
-                true,
-                u64::saturating_add(total, u64::try_from(image.data.len()).unwrap_or(u64::MAX)),
-            )
-        });
-        let total = self
-            .draft
-            .attachments
-            .iter()
-            .map(|file| file.size)
-            .fold(image_bytes, u64::saturating_add);
-        attachments_note(self.draft.attachments.len(), images, total)
+        let shown = self.shown_images(self.body.read(cx).document());
+        let carries = LocalDraft {
+            inline: shown.cloned().collect(),
+            ..self.headers(cx)
+        };
+        let (files, images) = (carries.attachments.len(), !carries.inline.is_empty());
+        attachments_note(files, images, carries.attachments_size())
     }
 
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -2071,7 +2086,6 @@ impl Render for Compose {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_focus(window, cx);
         let space = cx.theme().spacing_tokens();
-        let this = cx.weak_entity();
         let content = v_flex()
             .flex_1()
             .min_h_0()
@@ -2093,16 +2107,15 @@ impl Render for Compose {
                     .on_drag_move(cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, _| {
                         this.over_text = event.bounds.contains(&event.event.position);
                     }))
-                    .child(
-                        Textarea::new(&self.body)
-                            .appearance(false)
-                            .h_full()
-                            .context_menu(Self::text_menu(TextField::Body, cx))
-                            .on_paste(move |item, window, cx| {
-                                this.update(cx, |this, cx| this.paste(item, window, cx))
-                                    .unwrap_or(false)
-                            }),
-                    ),
+                    .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                        if let Some(item) = cx.read_from_clipboard()
+                            && this.paste(&item, window, cx)
+                        {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::body_menu))
+                    .child(self.body.clone()),
             )
             .children(self.render_signature(cx))
             .children(self.render_quote(cx).map(|quote| div().px(space.xl).child(quote)))
@@ -2148,7 +2161,7 @@ impl Render for Compose {
             .on_action(cx.listener(Self::correct_word))
             .on_action(cx.listener(Self::add_to_dictionary))
             .on_action(cx.listener(Self::ignore_word))
-            .on_action(cx.listener(|this, _: &TogglePlainText, window, cx| this.toggle_plain(window, cx)))
+            .on_action(cx.listener(|this, _: &TogglePlainText, _, cx| this.toggle_plain(cx)))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .child(self.render_title(window, cx))
             .child(content);
@@ -2172,6 +2185,7 @@ mod tests {
     use gpui_kit::{AnyWindowHandle, Bounds, Pixels, TestAppContext, WindowOptions};
 
     use super::*;
+    use crate::editor::Drawn;
     use crate::keys::{self, PLAIN_TEXT as PLAIN_TEXT_KEY};
 
     const SELECT_ALL: &str = crate::keys::command!("a");
@@ -2179,7 +2193,7 @@ mod tests {
     /// The text of the new-message draft reopening finds.
     fn reopened_text(mail: &Entity<Mail>, account: AccountId, cx: &mut TestAppContext) -> Option<String> {
         mail.update(cx, |mail, _| mail.draft_for(account, None))
-            .map(|draft| draft.text)
+            .map(|draft| draft.text.as_str().to_owned())
     }
 
     #[gpui_kit::test]
@@ -2925,7 +2939,7 @@ mod tests {
     ) {
         let opened = opened(cx, |_, account, _| LocalDraft {
             account,
-            text: String::new(),
+            text: Document::default(),
             plain: false,
             ..draft()
         })
@@ -2954,30 +2968,155 @@ mod tests {
     }
 
     pub(super) fn written_text(compose: &Entity<Compose>, cx: &mut TestAppContext) -> String {
-        cx.update(|cx| compose.read(cx).draft(cx).text)
+        cx.update(|cx| compose.read(cx).draft(cx).text.as_str().to_owned())
     }
 
     #[gpui_kit::test]
-    async fn formatting_keys_mark_up_the_selected_text(cx: &mut TestAppContext) {
+    async fn formatting_keys_format_the_selected_text(cx: &mut TestAppContext) {
         let (_directory, _mail, _account, window, compose) = written("milk", cx).await;
-        let [bold, list, link] = [Format::Bold, Format::Bullets, Format::Link]
-            .map(|format| FORMATS.iter().find(|row| row.0 == format).map_or("", |row| row.1));
-        press(window, &[SELECT_ALL, bold, SELECT_ALL, list], cx);
-        let listed = written_text(&compose, cx);
-        press(window, &["end", "enter"], cx);
-        cx.update_window(window, |_, window, cx| window.input("notes", cx))
-            .unwrap();
-        press(window, &["shift-home", link], cx);
-        cx.update_window(window, |_, window, cx| window.input("https://example.org", cx))
-            .unwrap();
-        cx.run_until_parked();
+        let [bold, italic, list] = [Format::Bold, Format::Italic, Format::Bullets].map(key_of);
+        press(window, &[SELECT_ALL, bold, list, "end", "enter", italic], cx);
+        type_text(window, "eggs", cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!(draft.text.as_str(), "milk\neggs");
         assert_eq!(
-            (listed, written_text(&compose, cx)),
-            (
-                "- **milk**".to_owned(),
-                "- **milk**\n[notes](https://example.org)".to_owned()
-            )
+            mail_mime::document_to_html(&draft.text),
+            "<ul>\n<li><strong>milk</strong></li>\n<li><strong><em>eggs</em></strong></li>\n</ul>\n"
         );
+    }
+
+    fn key_of(format: Format) -> &'static str {
+        FORMATS.iter().find(|row| row.0 == format).map_or("", |row| row.1)
+    }
+
+    fn type_text(window: AnyWindowHandle, text: &str, cx: &mut TestAppContext) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// What the body draws.
+    fn drawn(window: AnyWindowHandle, compose: &Entity<Compose>, cx: &mut TestAppContext) -> Vec<Drawn> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            compose.read(cx).body.read(cx).drawn()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    async fn an_inserted_link_shows_its_text_as_a_link(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let link = key_of(Format::Link);
+        press(window, &[link], cx);
+        type_text(window, "the notes", cx);
+        press(window, &["tab"], cx);
+        type_text(window, "example.org/notes", cx);
+        press(window, &["enter"], cx);
+        let linked = |text: &str| Drawn::Text {
+            text: text.to_owned(),
+            bold: false,
+            italic: false,
+            link: true,
+        };
+        let shown = drawn(window, &compose, cx);
+        assert_eq!(shown.last(), Some(&linked("the notes")));
+        let html = |cx: &mut TestAppContext| {
+            let draft = cx.update(|cx| compose.read(cx).draft(cx));
+            mail_mime::document_to_html(&draft.text)
+        };
+        assert_eq!(
+            html(cx),
+            "<p>See <a href=\"https://example.org/notes\">the notes</a></p>\n"
+        );
+
+        // The same key on a link changes it, and no address takes it off. The question opens once the key was
+        // handled, so each key goes on its own.
+        for key in [link, SELECT_ALL, "backspace", "enter"] {
+            press(window, &[key], cx);
+        }
+        assert_eq!(html(cx), "<p>See the notes</p>\n");
+    }
+
+    #[gpui_kit::test]
+    async fn a_link_on_an_image_keeps_the_image(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png());
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+        press(window, &[crate::keys::command!("v"), "backspace", SELECT_ALL], cx);
+        press(window, &[key_of(Format::Link)], cx);
+        type_text(window, "example.org", cx);
+        press(window, &["enter"], cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert!(shows_its_image(&draft, "\u{fffc}"));
+        let linked = draft.text.link_at(0);
+        assert_eq!(linked, Some((0..3, "https://example.org")));
+    }
+
+    /// A PNG 40 pixels wide and 20 high.
+    fn png() -> Vec<u8> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(40, 20)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        png.into_inner()
+    }
+
+    #[gpui_kit::test]
+    async fn a_pasted_image_shows_in_the_text(cx: &mut TestAppContext) {
+        let (_directory, _mail, _account, window, compose) = written("See ", cx).await;
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png());
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&image)));
+        press(window, &[crate::keys::command!("v")], cx);
+        type_text(window, "below", cx);
+        let shown = drawn(window, &compose, cx);
+        let text = |text: &str| Drawn::Text {
+            text: text.to_owned(),
+            bold: false,
+            italic: false,
+            link: false,
+        };
+        let picture = Drawn::Image {
+            decoded: true,
+            size: gpui_kit::size(40., 20.).map(Pixels::from),
+        };
+        assert_eq!(shown, [text("See "), picture, text("below")]);
+    }
+
+    #[gpui_kit::test]
+    async fn an_image_is_written_off_the_ui_thread_as_it_is_pasted_and_as_undo_brings_it_back(
+        cx: &mut TestAppContext,
+    ) {
+        let (_directory, mail, _account, window, compose) = written("See ", cx).await;
+        let id = cx.update(|cx| compose.read(cx).draft_id());
+        // The draft and its images, as the store has them.
+        let kept = |cx: &mut TestAppContext| {
+            let draft = cx.update(|cx| mail.read(cx).store().draft(id).unwrap());
+            draft.map(|draft| (draft.text.images().count(), draft.inline.len()))
+        };
+        let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png());
+        cx.update_window(window, |_, window, cx| {
+            compose.update(cx, |compose, cx| {
+                compose.paste(&ClipboardItem::new_image(&image), window, cx)
+            });
+        })
+        .unwrap();
+        assert_eq!(kept(cx), None, "nothing is written on the UI thread");
+        cx.run_until_parked();
+        assert_eq!(kept(cx), Some((1, 1)));
+
+        press(window, &[SELECT_ALL, "backspace"], cx);
+        autosaved(cx, &compose);
+        assert_eq!(kept(cx), Some((0, 0)));
+        press(window, &[keys::UNDO], cx);
+        cx.update(|cx| compose.update(cx, Compose::autosave).detach());
+        assert_eq!(kept(cx), Some((0, 0)), "nothing is written on the UI thread");
+        cx.run_until_parked();
+        assert_eq!(kept(cx), Some((1, 1)));
+        assert!(cx.update(|cx| compose.read(cx).is_kept()));
     }
 
     #[gpui_kit::test]
@@ -3010,10 +3149,24 @@ mod tests {
 
     #[gpui_kit::test]
     async fn plain_text_drops_the_formatting_marks(cx: &mut TestAppContext) {
-        let (_directory, _mail, _account, window, compose) = written("Hi **Ada**", cx).await;
-        press(window, &[PLAIN_TEXT_KEY], cx);
+        let (_directory, _mail, _account, window, compose) = written("Hi Ada", cx).await;
+        press(window, &[SELECT_ALL, key_of(Format::Bold), PLAIN_TEXT_KEY], cx);
         let draft = cx.update(|cx| compose.read(cx).draft(cx));
-        assert_eq!((draft.text.as_str(), draft.plain), ("Hi Ada", true));
+        assert_eq!((draft.text, draft.plain), ("Hi Ada".into(), true));
+        press(window, &[crate::keys::UNDO], cx);
+        let draft = cx.update(|cx| compose.read(cx).draft(cx));
+        assert_eq!((draft.text.is_formatted(), draft.plain), (true, false));
+    }
+
+    /// Whether `draft` reads `text` and shows its one image there.
+    fn shows_its_image(draft: &LocalDraft, text: &str) -> bool {
+        let shown: Vec<&str> = draft.text.images().collect();
+        let carried: Vec<&str> = draft
+            .inline
+            .iter()
+            .map(|image| image.content_id.as_str())
+            .collect();
+        draft.text.as_str() == text && shown.len() == 1 && shown == carried
     }
 
     #[gpui_kit::test]
@@ -3035,8 +3188,7 @@ mod tests {
             let shared = std::sync::Arc::ptr_eq(&compose.draft.inline[0].data, &pasted.inline[0].data);
             (pasted, shared)
         });
-        let shown = pasted.inline.iter().map(image_markdown).collect::<Vec<_>>();
-        let text_shows_it = shown.len() == 1 && pasted.text == format!("See {}\n", shown[0]);
+        let text_shows_it = shows_its_image(&pasted, "See \u{fffc}\n");
         press(window, &[SELECT_ALL, "backspace"], cx);
         let deleted = cx.update(|cx| compose.read(cx).draft(cx));
         assert_eq!(
@@ -3242,7 +3394,7 @@ mod tests {
         });
         assert_eq!(
             (
-                draft.text.contains("Hi. "),
+                draft.text.as_str().contains("Hi. "),
                 draft.written_html.as_str(),
                 draft.inline.len(),
                 note.is_some_and(|note| note.contains("are dropped")),
@@ -3297,7 +3449,6 @@ mod tests {
         let over_text = drop(vec![small.clone()], true, cx);
         let elsewhere = drop(vec![small], false, cx);
         let too_large = drop(vec![large], true, cx);
-        let shown = over_text.inline.iter().map(image_markdown).collect::<Vec<_>>();
         let names = |draft: &LocalDraft| {
             draft
                 .attachments
@@ -3307,7 +3458,7 @@ mod tests {
         };
         assert_eq!(
             (
-                shown.len() == 1 && over_text.text == format!("See {}\n", shown[0]),
+                shows_its_image(&over_text, "See \u{fffc}\n"),
                 over_text.attachments.len(),
                 names(&elsewhere),
                 (names(&too_large), too_large.inline.len()),

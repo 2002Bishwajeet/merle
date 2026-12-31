@@ -46,16 +46,14 @@ fun longDay(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_DATE)
 fun weekdayAndTime(date: Instant): String = if (date.isToday) timeOf(date) else formatted(date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_TIME)
 
 /** "Friday 1 January, 08:00", or only "12:00" today. */
-@Composable
-fun momentOf(date: Instant): String =
-    if (date.isToday) timeOf(date) else formatted(date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
+fun momentOf(context: Context, date: Instant): String =
+    if (date.isToday) formatted(context, date, DateUtils.FORMAT_SHOW_TIME) else formatted(context, date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
 
 /** "Friday 1 January 2027, 08:00", which means the same on any day it is read. */
-fun fullMoment(context: Context, date: Instant): String = DateUtils.formatDateTime(
-    context,
-    date.toEpochMilli(),
-    DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
-)
+fun fullMoment(context: Context, date: Instant): String =
+    formatted(context, date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME)
 
 @Composable
-private fun formatted(date: Instant, flags: Int): String = DateUtils.formatDateTime(LocalContext.current, date.toEpochMilli(), flags)
+private fun formatted(date: Instant, flags: Int): String = formatted(LocalContext.current, date, flags)
+
+private fun formatted(context: Context, date: Instant, flags: Int): String = DateUtils.formatDateTime(context, date.toEpochMilli(), flags)

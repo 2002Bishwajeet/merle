@@ -1,0 +1,67 @@
+# The main screens in Hindi (#832), for which Merle brings no font: every letter comes from the system's, joined as
+# Hindi writes it ("क्ष" is one letter, and the sign of "कि" stands before its letter), at 1280x800 and at 900x700.
+# language-de.txt is the same walk in German.
+seed 30
+own-key backed-up
+wait-idle
+language hi
+appearance light
+wait-idle
+wait 500
+expect-label open-settings सेटिंग्ज़
+screenshot language-hi-01-list-light.png
+key k
+key enter
+wait-idle
+expect message-body
+screenshot language-hi-02-reader-light.png
+key c
+wait-idle
+click compose-formatting
+wait 300
+expect compose
+screenshot language-hi-03-compose-light.png
+key escape
+wait-idle
+click open-settings
+click settings/Appearance
+wait 300
+expect-label settings-title रंग-रूप
+scroll settings-view/Appearance 2000
+wait 300
+expect-label language-beta यह भाषा बोलने वाले किसी व्यक्ति ने अभी तक इसके टेक्स्ट नहीं जाँचे हैं।
+screenshot language-hi-04-appearance-light.png
+click language
+wait 300
+expect language-hi
+screenshot language-hi-05-languages-light.png
+key escape
+wait 300
+click settings/Encryption
+wait-idle
+screenshot language-hi-06-encryption-light.png
+click settings/Agents
+click agents-enabled
+wait 300
+appearance dark
+screenshot language-hi-07-agents-dark.png
+appearance light
+key escape
+wait-idle
+resize 900x700
+language hi
+wait 500
+screenshot language-hi-08-list-900x700-light.png
+agent-send
+wait-idle
+expect agent-send
+screenshot language-hi-09-approval-900x700-light.png
+click reject-agent-send
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+screenshot language-hi-10-encryption-900x700-light.png
+click settings/Agents
+wait 300
+screenshot language-hi-11-agents-900x700-light.png
