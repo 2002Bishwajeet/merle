@@ -1381,7 +1381,10 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         let front = opened.front(cx).expect("a new message is open");
-        assert!(![first, second].contains(&front), "the neighbour isn't put over it");
+        assert!(
+            ![first, second].contains(&front),
+            "the neighbour isn't put over it"
+        );
         assert_eq!(opened.open(cx), [second, front]);
     }
 
