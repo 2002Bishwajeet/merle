@@ -247,7 +247,7 @@
     <string name="saved_at">Saved %1$s</string>
     <string name="send">Send</string>
     <string name="send_later">Send later</string>
-    <string name="send_later_note">Merle has to be open on this phone to send it. If it isn\'t, it goes out when Merle is next opened.</string>
+    <string name="send_later_note">If Merle is closed then, it can go out later: when Merle is next opened at the latest.</string>
     <string name="taken_back">It won\'t be sent until you send or schedule it again.</string>
     <string name="wont_be_sent">“%1$s” won\'t be sent. It\'s in Drafts.</string>
     <string name="to">To</string>
@@ -319,7 +319,7 @@
     <string name="quiet_snoozed">Nothing set for later.</string>
     <string name="quiet_snoozed_line">Snooze a letter and it waits here until its time.</string>
     <string name="quiet_scheduled">Nothing due to leave.</string>
-    <string name="quiet_scheduled_line">Mail sent later or while offline waits here. Merle has to be open to send it.</string>
+    <string name="quiet_scheduled_line">Mail sent later or while offline waits here until it leaves.</string>
 
     <!-- The reader -->
     <string name="back_to">Back to %1$s</string>
