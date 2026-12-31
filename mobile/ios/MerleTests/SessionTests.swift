@@ -118,6 +118,19 @@ struct SessionTests {
         #expect(time.ended == 1)
     }
 
+    @Test func aCheckIsPlannedEvenWithoutTimeInTheBackground() async throws {
+        let session = try await signedIn()
+        let time = FakeTime()
+        time.isRefused = true
+        session.background = time
+        session.notices = FakeNotices()
+        session.isOnScreen(true)
+        var next: [Date?] = []
+        session.schedule = { next.append($0) }
+        session.isOnScreen(false)
+        #expect(next.count == 1 && next[0] != nil, "nothing would look for new mail")
+    }
+
     @Test func theLinkFollowsTheSyncsNews() async throws {
         let session = try await signedIn()
         session.hear(.inbox(stored: 200, total: 5_040))

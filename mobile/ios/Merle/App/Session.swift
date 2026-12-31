@@ -162,6 +162,7 @@ final class Session {
                 held.insert(finishing)
                 return finishOnceSent()
             }
+            schedule(soon)
         }
         restart()
     }
