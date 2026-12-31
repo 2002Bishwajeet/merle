@@ -12,6 +12,8 @@ extension Session {
         let id = opened.draft.id
         // A forward that had to get its files comes late: it never takes the place of what is being written now.
         if let composer {
+            // Undo was tapped twice.
+            if composer.draft.id == id { return }
             guard isUndone || opened.isTakenBack else { return }
             forget(id)
             let subject = opened.subject.isEmpty ? String(localized: "No subject") : opened.subject

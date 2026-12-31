@@ -486,7 +486,8 @@ fn a_sent_message_waits_for_undo_and_leaving_the_app_ends_the_wait() {
     assert_eq!(scheduled(&store), [], "it can still be undone");
     let back = store.clone().open_draft(undone).unwrap();
     assert_eq!(back.draft().unwrap().fields.subject, "Undone");
-    assert_eq!(back.taken_back(), None, "undo is what the user asked for");
+    assert!(back.taken_back(), "it may have been opened from Drafts");
+    assert!(!store.clone().open_draft(undone).unwrap().taken_back());
     assert_eq!(store.send_undoable_now().unwrap(), 0, "it isn't being sent");
 
     let sent = handed_over(&store, "Sent", None);
@@ -516,7 +517,7 @@ fn a_scheduled_message_can_be_changed_moved_or_sent_now() {
 
     let writing = store.clone().open_draft(draft).unwrap();
     assert_eq!(scheduled(&store), [], "it is being written again");
-    assert_eq!(writing.taken_back(), Some(Leaving::At { at: later }));
+    assert!(writing.taken_back());
     assert!(matches!(store.send_at(draft, None), Err(MailError::Gone)));
     writing.send(Some(at)).unwrap();
 

@@ -123,10 +123,17 @@ final class Session {
 
     /// Hands what is written in `composer` over to be sent, now or at `time`. The app has time for it in the background.
     func send(_ composer: Composer, at time: Date? = nil, asItIs: Bool = false) async {
+        await handOver { await composer.send(at: time, asItIs: asItIs) }
+    }
+
+    /// Does `work`, which hands a message over to be sent. Until it has, the app isn't done in the background.
+    private func handOver(_ work: () async throws -> Void) async rethrows {
         sending += 1
-        await composer.send(at: time, asItIs: asItIs)
-        sending -= 1
-        if !isSending { finish() }
+        defer {
+            sending -= 1
+            if !isSending { finish() }
+        }
+        try await work()
     }
 
     /// The message `draft` waits to be sent, which goes on when the app leaves the screen. It can be undone before it
@@ -154,8 +161,10 @@ final class Session {
     func sendNow(_ draft: UInt64) async {
         guard let list else { return }
         do {
-            try await list.mail.send(draft, at: nil)
-            handedOver(draft)
+            try await handOver {
+                try await list.mail.send(draft, at: nil)
+                handedOver(draft)
+            }
         } catch {
             toast = Toast(text: error.words)
         }
@@ -182,7 +191,11 @@ final class Session {
     /// Answers the invitation in `message`. How it goes is said over the mail, as the reader can close meanwhile.
     func answer(_ message: UInt64, _ answer: InvitationAnswer) async {
         guard let list else { return }
-        do { handedOver(try await list.mail.respond(to: message, answer)) } catch { toast = Toast(text: error.words) }
+        do {
+            try await handOver { handedOver(try await list.mail.respond(to: message, answer)) }
+        } catch {
+            toast = Toast(text: error.words)
+        }
     }
 
     /// Leaves the list `message` came from, and says how it went over the mail as well.
@@ -223,13 +236,14 @@ final class Session {
         await list.refresh()
     }
 
-    /// Ends the running sync, then starts another while the app is on screen: two never write at once.
+    /// Ends the running sync, then starts another while the app is on screen or still has to send: two never write
+    /// at once.
     private func restart() {
         let last = syncing
         last?.cancel()
         syncing = Task {
             await last?.value
-            guard isOnScreen, !Task.isCancelled, let list else { return }
+            guard isOnScreen || isFinishing, !Task.isCancelled, let list else { return }
             link = .connecting
             do {
                 try await list.mail.sync(list.account.id, hear: hear)
@@ -274,6 +288,7 @@ final class Session {
     @discardableResult
     func forget(_ draft: UInt64) -> String? {
         handed[draft] = nil
+        if !isSending { finish() }
         guard let place = unsent.firstIndex(where: { $0.id == draft }) else { return nil }
         return unsent.remove(at: place).reason
     }

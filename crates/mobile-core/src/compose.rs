@@ -15,7 +15,7 @@ use mail_service::{draft_save, runtime, stream_part};
 use mail_store::Store;
 
 use crate::protection::sender_key;
-use crate::sending::{Leaving, to_come};
+use crate::sending::to_come;
 use crate::sync::{WHOLE_MESSAGE_MAX, explain};
 use crate::{MailError, MailStore, Person, RichText, SenderKey, ThreadSummary, count, place_of};
 
@@ -212,8 +212,8 @@ struct Written {
     /// A change to it couldn't be kept there, so the next one is, even when it changes nothing more.
     behind: bool,
     saved: Option<SystemTime>,
-    /// When it was to go out, until it was opened.
-    taken_back: Option<Leaving>,
+    /// It waited to be sent until it was opened.
+    taken_back: bool,
     /// It was sent, closed or discarded: a change that comes after is late.
     over: bool,
 }
@@ -267,19 +267,14 @@ impl MailStore {
 
     /// Goes on with the message being written that has this `id`. One that waits to be sent is taken back first.
     pub fn open_draft(self: Arc<Self>, id: u64) -> Result<Arc<Writing>, MailError> {
-        let (mut draft, scheduled) = {
-            let store = self.lock();
-            let draft = store.draft(id)?.ok_or(MailError::Gone)?;
-            let mut scheduled = store.scheduled_drafts()?.into_iter();
-            (draft, scheduled.find(|(draft, _)| draft.id == id))
-        };
+        let mut draft = self.lock().draft(id)?.ok_or(MailError::Gone)?;
         let sending = std::mem::take(&mut draft.sending);
         let writing = self.clone().writing(draft, true)?;
         // Last, so that it still goes out if it can't be shown.
         if sending && !self.lock().unsend(id)? {
             return Err(MailError::BeingSent);
         }
-        writing.lock().taken_back = scheduled.map(|(_, departure)| departure.into());
+        writing.lock().taken_back = sending;
         Ok(writing)
     }
 
@@ -347,7 +342,7 @@ impl MailStore {
             kept,
             behind: false,
             saved: None,
-            taken_back: None,
+            taken_back: false,
             over: false,
         };
         written.check_keys(&mut self.lock())?;
@@ -615,9 +610,9 @@ impl Writing {
         written.going_to().iter().map(recipient).collect()
     }
 
-    /// When the message was to go out, if it was under Scheduled until it was opened here: it isn't sent any more
-    /// until it is handed over again, which the user has to be told.
-    pub fn taken_back(&self) -> Option<Leaving> {
+    /// Whether the message waited to be sent until it was opened here: it isn't sent any more until it is handed
+    /// over again. The user has to be told, unless they tapped Undo.
+    pub fn taken_back(&self) -> bool {
         self.lock().taken_back
     }
 

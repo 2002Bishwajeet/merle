@@ -66,7 +66,7 @@ final class Composer: Identifiable {
     init(_ writing: Writing, mail: Mail) async throws {
         self.writing = writing
         self.mail = mail
-        (draft, state, isTakenBack) = try await mail.with(writing) { (try $0.draft(), $0.state(), $0.takenBack() != nil) }
+        (draft, state, isTakenBack) = try await mail.with(writing) { (try $0.draft(), $0.state(), $0.takenBack()) }
         people = [.to: draft.fields.to, .cc: draft.fields.cc, .bcc: draft.fields.bcc]
         subject = draft.fields.subject
         body = AttributedString(draft.fields.body)

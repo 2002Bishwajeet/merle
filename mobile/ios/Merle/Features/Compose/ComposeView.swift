@@ -50,8 +50,8 @@ struct ComposeView: View {
         .tint(.cta)
         .task { focus = focus ?? firstField }
         .onChange(of: scenePhase) { if scenePhase != .active { Task { await composer.keep() } } }
-        .telling(composer, unless: showsKeys || picksTime)
-        .confirmationDialog("Send it like this?", isPresented: $composer.asks, titleVisibility: .visible) {
+        .telling(composer, unless: isCovered)
+        .confirmationDialog("Send it like this?", isPresented: asks, titleVisibility: .visible) {
             Button("Send anyway") { send(at: composer.time, asItIs: true) }
         } message: {
             Text(composer.state.question ?? "")
@@ -65,6 +65,11 @@ struct ComposeView: View {
             Button("Delete draft", role: .destructive) { Task { await composer.discard() } }
         }
     }
+
+    private var isCovered: Bool { showsKeys || picksTime }
+
+    /// Asked once no sheet covers it.
+    private var asks: Binding<Bool> { Binding { composer.asks && !isCovered } set: { composer.asks = $0 } }
 
     private func sendPicked() {
         guard let time = picked else { return }

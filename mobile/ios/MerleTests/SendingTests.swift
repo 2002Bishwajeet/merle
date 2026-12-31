@@ -244,6 +244,55 @@ struct SendingTests {
         try await untilLeaving([composer.draft.id: .whenOnline], in: list)
     }
 
+    /// The sync that is to send it had not begun when the app left.
+    @Test func whatIsSentRightAfterTheAppCameBackStillGoesOut() async throws {
+        let (session, list) = try await samplesInASession()
+        let composer = try await written("Lisbon", in: session)
+        session.isOnScreen(true)
+        let sending = Task.immediate { await session.send(composer) }
+        session.isOnScreen(false)
+        await sending.value
+        try await until { !session.isFinishing }
+        guard case .refused = session.link else {
+            Issue.record("no sync tried to send it: \(session.link)")
+            return
+        }
+        try await untilLeaving([composer.draft.id: .whenOnline], in: list)
+    }
+
+    @Test func aScheduledMessageSentNowHasTimeInTheBackground() async throws {
+        let (session, list) = try await samplesInASession()
+        let id = try await scheduled("Lisbon", in: list)
+        session.isOnScreen(true)
+        let sending = Task.immediate { await session.sendNow(id) }
+        session.isOnScreen(false)
+        #expect(session.isFinishing, "it isn't handed over yet")
+        await sending.value
+        try await until { !session.isFinishing }
+        try await untilLeaving([id: .whenOnline], in: list)
+    }
+
+    /// Its row in Drafts, in place of Undo.
+    @Test func aMessageOpenedWhileItCanBeUndoneIsSaidToBeTakenBack() async throws {
+        let (session, list) = try await samplesInASession()
+        session.isOnScreen(true)
+        let id = try await written("Lisbon", in: session).draft.id
+        await session.send(try #require(session.composer))
+        await session.write { try await list.mail.draft(id) }
+        let again = try #require(session.composer)
+        #expect(again.isTakenBack && again.draft.id == id)
+        await session.send(again)
+
+        let writing = try await written("Porto", in: session)
+        await session.write { try await list.mail.draft(id) }
+        #expect(writing.problem == "“Lisbon” won't be sent. It's in Drafts.")
+        writing.problem = nil
+        await session.write(isUndone: true) { try await list.mail.draft(writing.draft.id) }
+        #expect(session.composer === writing && writing.problem == nil, "it is open already")
+        await writing.discard()
+        #expect(session.toast == nil, "nothing is being sent")
+    }
+
     @Test func newsOfOneMessageLeavesTheUndoOfAnother() async throws {
         let (session, list) = try await samplesInASession()
         session.isOnScreen(true)

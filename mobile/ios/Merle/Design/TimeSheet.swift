@@ -15,7 +15,7 @@ struct TimeSheet: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        BottomSheet(title: title, detents: picksDate ? [.large] : [.medium, .large]) {
+        BottomSheet(title: title, detents: picksDate ? [.large] : [.medium, .large], isBusy: isChoosing) {
             if let refusal { FailureLine(words: refusal).padding(.vertical, 8) }
             if picksDate {
                 SnoozeDate(action: action, choose: finish)
