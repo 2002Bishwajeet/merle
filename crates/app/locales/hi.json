@@ -940,7 +940,7 @@
   "link.add": "लिंक जोड़ें",
   "link.add_button": "जोड़ें",
   "link.address": "पता",
-  "link.edit": "लिंक संपादित करें",
+  "link.edit": "लिंक बदलें",
   "link.not_an_address": "“%{typed}” वेब या ईमेल पता नहीं है।",
   "link.text": "टेक्स्ट",
   "list.all_read": "सब पढ़ा हुआ",

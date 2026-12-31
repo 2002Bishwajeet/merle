@@ -395,7 +395,7 @@
   "compose.attached.images_total": "Imágenes, %{size} en total.",
   "compose.attached.refused": "Muchos servidores de correo rechazan mensajes de más de %{size}.",
   "compose.back_to_panel": "Volver al panel",
-  "compose.cant_open": "El borrador no se puede abrir: %{error}",
+  "compose.cant_open": "No se puede abrir el borrador: %{error}",
   "compose.choose_from": "Enviar desde otra dirección",
   "compose.close": "Cerrar y conservar el borrador",
   "compose.discard": "Descartar borrador",
