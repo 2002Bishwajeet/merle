@@ -1,0 +1,3 @@
+ts	phase	decision	why	evidence	result
+2026-12-31T15:07:30+05:30	start	branch existed at a commit of main with no work	nothing to continue	318b6188	merged origin/main
+2026-12-31T15:07:30+05:30	design	calcard-next only expands the rule on the series' own clock; zones, EXDATE, RDATE and overrides are ours	its TzResolver maps Outlook names and unknown zones differently from invitations; its casts truncate BYHOUR=257 and INTERVAL=65537	calcard-next-4.0.0 src/icalendar/timezone.rs:28, parser.rs:749	one private function touches it
