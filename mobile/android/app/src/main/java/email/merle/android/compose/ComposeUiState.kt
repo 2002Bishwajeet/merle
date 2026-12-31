@@ -35,8 +35,8 @@ data class ComposeUiState(
     val searched: Set<String> = emptySet(),
     /** Why no key came of looking, by address. */
     val unfound: Map<String, Words> = emptyMap(),
-    /** Whether to send it as it is was asked. */
-    val asks: Boolean = false,
+    /** What is asked before it is sent as it is. */
+    val question: String? = null,
     /** It is being handed over, which waits for its files. */
     val isSending: Boolean = false,
     val ending: Ending? = null,

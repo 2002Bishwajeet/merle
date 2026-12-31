@@ -10,6 +10,7 @@ use engine::Address;
 use mail_mime::{
     Draft, NewAttachment, Pgp, ProtectedPart, build_encrypted, build_message, build_signed, parse,
 };
+use mail_pgp::testing::TestKey;
 use mail_pgp::{
     Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
     protect, public_keys,
@@ -77,6 +78,32 @@ fn signed_message_verifies() {
         (false, Some(signed_by(&ann)), Some("Meet at noon.\r\n"))
     );
     assert!(!opened.subject_signed, "no protected headers name the subject");
+}
+
+/// P-384 takes no digest shorter than the curve, as SHA-256 is.
+#[test]
+fn a_message_is_signed_with_the_hash_its_key_takes_and_names_it() {
+    let bob = person("Bob");
+    let kinds = [
+        (TestKey::new as fn(&[&str]) -> TestKey, "micalg=\"pgp-sha256\""),
+        (TestKey::p384, "micalg=\"pgp-sha384\""),
+    ];
+    for (kind, named) in kinds {
+        let mut store = MemoryStore::default();
+        let key = kind(&["ann@example.org"]).save(&mut store);
+        let message = draft(address("Ann", "ann@example.org"), bob.address.clone());
+        for protection in [Protection::Sign, Protection::SignAndEncrypt] {
+            let raw = protect(&message, protection, &[bob.kept()], &store).unwrap();
+            let valid = SignatureCheck {
+                status: SignatureStatus::Valid,
+                signer: Some(key.fingerprint()),
+            };
+            let opened = open(&raw, slice::from_ref(&key), &bob.store).unwrap();
+            assert_eq!(opened.signature, Some(valid), "{named} {protection:?}");
+            let is_named = String::from_utf8_lossy(&raw).contains(named);
+            assert_eq!(is_named, protection == Protection::Sign, "{named} {protection:?}");
+        }
+    }
 }
 
 #[test]
@@ -245,7 +272,7 @@ fn signed_with_protected_headers(ann: &Person, subject: &str, signed_subject: &s
     let mut message = draft(ann.address.clone(), address("Bob", "bob@example.org"));
     message.subject = subject.into();
     let armored = signature.to_armored_string(ArmorOptions::default()).unwrap();
-    build_signed(&message, entity.as_bytes(), &armored)
+    build_signed(&message, entity.as_bytes(), &armored, "SHA256")
 }
 
 #[test]

@@ -79,4 +79,18 @@ struct AccountsTests {
         await list.refresh()
         #expect(rows(of: id, in: list).count == 1)
     }
+
+    /// What stops one account doesn't keep the mail of the other here.
+    @Test func sendingHasStoppedOnlyOnceNoAccountCanSend() async throws {
+        let mail = try await twoAccounts().mail
+        let session = Session { mail }
+        await session.load()
+        let accounts = try #require(session.shownList).accounts.map(\.id)
+        session.hear(.ended(reason: "no"), of: accounts[0])
+        #expect(session.stopped == nil)
+        session.hear(.ended(reason: "broken"), of: accounts[1])
+        #expect(session.stopped == "no")
+        session.hear(.waiting(reason: "no network"), of: accounts[1])
+        #expect(session.stopped == nil, "it tries again by itself")
+    }
 }

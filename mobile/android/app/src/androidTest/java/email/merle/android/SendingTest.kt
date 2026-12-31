@@ -1,18 +1,21 @@
 package email.merle.android
 
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import email.merle.android.compose.ComposeAction
 import email.merle.android.compose.ComposeUiState.Ending
 import email.merle.android.compose.ComposeViewModel
+import email.merle.android.compose.Recipients
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Notice
 import email.merle.android.data.Words
 import email.merle.android.list.MailListViewModel
 import email.merle.android.navigation.DraftRoute
 import email.merle.android.session.Link
+import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionViewModel
 import email.merle.core.Leaving
 import email.merle.core.NoHandle
@@ -239,7 +242,7 @@ class SendingTest {
         assertTrue(model.uiState.value.isSending)
         model.on(ComposeAction.Send(tomorrow))
         comes.countDown()
-        assertFalse(model.uiState.until { it.asks }.isSending)
+        assertFalse(model.uiState.until { it.question != null }.isSending)
         model.on(ComposeAction.SendAnyway)
         assertEquals(Ending.Sent, model.ending())
         assertTrue(mail.leaving().isEmpty())
@@ -253,7 +256,7 @@ class SendingTest {
         model.subject.clearText()
         val soon = Instant.now().plusSeconds(2)
         model.on(ComposeAction.Send(soon))
-        model.uiState.until { it.asks }
+        model.uiState.until { it.question != null }
         eventually { Instant.now() > soon }
         model.on(ComposeAction.SendAnyway)
         assertEquals(Words.Said("Pick a time that hasn't passed yet."), mail.nextTold())
@@ -261,7 +264,7 @@ class SendingTest {
         assertTrue(mail.leaving().isEmpty())
 
         model.on(ComposeAction.Send(tomorrow))
-        model.uiState.until { it.asks }
+        model.uiState.until { it.question != null }
         model.on(ComposeAction.SendAnyway)
         assertEquals(Ending.Scheduled(model.id, tomorrow), model.ending())
     }
@@ -424,6 +427,43 @@ class SendingTest {
         assertEquals(Words.Said("news"), list.uiState.value.notice?.words)
     }
 
+    /** Whoever is typed last is only looked at once Send was tapped. */
+    @Test
+    fun aMessageThatWasToBeEncryptedIsNotSentInTheClearUnasked() = onMain {
+        val mail = place.open(samples = 50u)
+        val model = mail.writing()
+        model.type("ines@example.org")
+        model.subject.setTextAndPlaceCursorAtEnd("Lisbon")
+        val without = "Everyone needs a key before Merle can encrypt. nora@example.org has none that Merle knows."
+        val asked = listOf(Triple(null, "nora@example.org", without), Triple(tomorrow, "carol@example.net", "Bcc recipients can't read encrypted mail."))
+        for ((at, address, why) in asked) {
+            model.uiState.until { it.state?.encrypted == true }
+            model.type(address, Recipients.Bcc)
+            model.on(ComposeAction.Send(at))
+            val state = model.uiState.until { it.question != null }
+            assertEquals("It won't be encrypted. $why", state.question)
+            assertTrue(state.state?.encrypted == false && mail.leaving().isEmpty() && mail.sending.value.isEmpty())
+            model.on(ComposeAction.DontSend)
+            if (at == null) model.on(ComposeAction.Remove(state.people.getValue(Recipients.Bcc).single(), Recipients.Bcc))
+        }
+        // Said to be fine, and shown as it is, it goes.
+        model.on(ComposeAction.SendAnyway)
+        assertEquals(Ending.Scheduled(model.id, tomorrow), model.ending())
+    }
+
+    /** It came over the list, and Compose was tapped before it was read. */
+    @Test
+    fun whatHasToBeAnsweredIsStillThereOverAMessage() = onMain {
+        val mail = place.open(samples = 20u)
+        val list = mail.list()
+        mail.tell(Notice(Words.Said("won't be sent"), interrupts = true))
+        val notice = list.until(Words.Said("won't be sent"))
+        list.isWriting(true)
+        assertEquals(notice, list.uiState.value.notice)
+        list.heard(notice)
+        assertNull(list.uiState.value.notice)
+    }
+
     /** Send was tapped, and the phone locked before all of it was copied. */
     @Test
     fun whatIsHandedOverAfterTheAppLeftGoesOutAtOnce() = onMain {
@@ -467,6 +507,102 @@ class SendingTest {
             assertTrue("Porto" in server.sent.single())
             assertEquals(mapOf<ULong, Leaving>(later to Leaving.At(tomorrow)), mail.leaving())
         }
+    }
+
+    /** To pick a file, say: the user comes back from there, and still finds Undo. */
+    @Test
+    fun theTimeToUndoGoesOnWhileMerleOpenedAnotherApp() = onMain {
+        FakeMailServer("secret").use { server ->
+            val mail = place.open()
+            mail.signIn("bea@example.org", "secret", server.servers)
+            mail.read { it.setUndoSeconds(6u) }
+            val session = SessionViewModel(mail)
+            session.isOnScreen(true)
+            session.uiState.until { it.link == Link.InStep }
+            val list = mail.list()
+            val id = mail.sent("Lisbon")
+            session.isOnScreen(false, forAnother = true)
+            delay(1_000)
+            session.isOnScreen(true)
+            assertTrue(list.until(Words.Own(R.string.sending)).run { draft == id && canUndo(Instant.now()) })
+            val again = mail.reopened(id, isUndone = true)
+
+            again.on(ComposeAction.Send())
+            again.ending()
+            val leaves = mail.sending.value.getValue(id)
+            session.isOnScreen(false, forAnother = true)
+            eventually { server.sent.isNotEmpty() }
+            assertTrue("nobody came back in time", Instant.now() >= leaves)
+            eventually { server.imapClients == 0 }
+            assertEquals(1, server.sent.size)
+        }
+    }
+
+    /** It was handed over by an earlier run of the app, which this one knows only from the store. */
+    @Test
+    fun aMessageGoesOutAtItsTimeAndIsNotCutOffWhenTheAppIsLeft() = onMain {
+        FakeMailServer("secret").use { server ->
+            val before = place.open()
+            before.signIn("bea@example.org", "secret", server.servers)
+            val soon = Instant.now().plusSeconds(4)
+            val id = before.letterToNora("Lisbon").run {
+                on(ComposeAction.Send(soon))
+                ending()
+                id
+            }
+            val goesOn = server.stalls()
+            val mail = place.open()
+            val session = SessionViewModel(mail)
+            session.isOnScreen(true)
+            eventually { mail.leaving()[id] is Leaving.OnItsWay }
+            assertTrue(Instant.now() >= soon.truncatedTo(ChronoUnit.SECONDS))
+            session.isOnScreen(false)
+            delay(500)
+            // Not even when the sync itself can't get through just then.
+            session.hear(SyncNews.Waiting("no network"))
+            delay(500)
+            assertTrue("it is still being sent", server.imapClients > 0)
+            goesOn.countDown()
+            eventually { server.imapClients == 0 }
+            assertEquals(1, server.sent.size)
+
+            session.isOnScreen(true)
+            eventually { server.imapClients > 0 }
+            delay(500)
+            assertTrue(mail.leaving().isEmpty() && mail.unsent.value.isEmpty() && mail.draftsHere().isEmpty())
+            assertEquals("it isn't sent again", 1, server.sent.size)
+            session.isOnScreen(false)
+        }
+    }
+
+    @Test
+    fun whatAnEarlierRunOfTheAppSentGoesOutWhenItIsLeftToo() = onMain {
+        FakeMailServer("secret").use { server ->
+            val before = place.open()
+            before.signIn("bea@example.org", "secret", server.servers)
+            before.read { it.setUndoSeconds(30u) }
+            before.sent("Porto")
+            val session = SessionViewModel(place.open())
+            session.isOnScreen(true)
+            session.uiState.until { it.link == Link.InStep }
+            session.isOnScreen(false)
+            eventually { server.sent.size == 1 && server.imapClients == 0 }
+        }
+    }
+
+    @Test
+    fun withoutAPasswordItIsSaidWhyNothingGoesOut() = onMain {
+        val mail = place.open(samples = 20u)
+        mail.read { it.setUndoSeconds(5u) }
+        val list = mail.list()
+        val session = SessionViewModel(mail)
+        session.uiState.until { it.phase != Phase.Opening }
+        session.isOnScreen(true)
+        val id = mail.sent("Lisbon")
+        val leaves = list.until(Words.Own(R.string.sending)).leaves
+        val said = list.until(Words.Said("This phone no longer has the password of bea@example.org."))
+        assertTrue(said.newsOf == id && Instant.now() >= leaves)
+        session.isOnScreen(false)
     }
 
     /** It is on its way: Undo comes too late, and says so. */

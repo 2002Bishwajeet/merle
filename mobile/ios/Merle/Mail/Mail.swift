@@ -325,6 +325,9 @@ actor Mail {
         try store.deleteScheduled(draft: draft)
     }
 
+    /// Whether a message is on its way, or due while the server `isReachable`.
+    func isSending(isReachable: Bool) throws -> Bool { try store.isSending(online: isReachable) }
+
     /// Ends the time to undo of what was sent.
     func sendUndoableNow() throws {
         defer { wake() }

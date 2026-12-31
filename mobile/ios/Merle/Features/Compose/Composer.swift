@@ -39,8 +39,8 @@ final class Composer: Identifiable {
     private(set) var failure: String?
     /// Why what was just asked for didn't happen, to tell once.
     var problem: String?
-    /// Whether to send it as it is was asked.
-    var asks = false
+    /// What is asked before it is sent as it is.
+    var question: String?
     /// When to send it, if not now.
     private(set) var time: Date?
     /// Whether it is on its way out, which may wait for files. No other time can be chosen meanwhile.
@@ -239,6 +239,8 @@ final class Composer: Identifiable {
         isSending = true
         defer { isSending = false }
         self.time = time
+        // As the user saw it, whatever comes of the files and the people taken in below.
+        let isEncrypted = state.encrypted
         await attached()
         // A file that couldn't be attached is told first.
         guard problem == nil else { return }
@@ -248,8 +250,8 @@ final class Composer: Identifiable {
             guard failure == nil else { return nil }
             if let problem = state.problem {
                 self.problem = problem
-            } else if !asItIs, state.question != nil {
-                asks = true
+            } else if let question = try await mail.with(writing, { $0.question(encrypted: isEncrypted, asItIs: asItIs) }) {
+                self.question = question
             } else {
                 let leaves = try await mail.with(writing) { try $0.send(at: time) }
                 return time == nil ? .sent(leaves: leaves) : .scheduled(leaves)

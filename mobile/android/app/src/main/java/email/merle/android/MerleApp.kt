@@ -25,7 +25,9 @@ fun MerleApp(mail: MailRepository, session: SessionViewModel = viewModel { Sessi
     LifecycleStartEffect(session) {
         session.isOnScreen(true)
         // Turning the phone makes the activity anew, which is no reason to connect again.
-        onStopOrDispose { if (activity?.isChangingConfigurations != true) session.isOnScreen(false) }
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true) session.isOnScreen(false, forAnother = (activity as? MainActivity)?.hasOpenedAnother == true)
+        }
     }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer, contentColor = MaterialTheme.colorScheme.onSurface) {
         when (val phase = state.phase) {

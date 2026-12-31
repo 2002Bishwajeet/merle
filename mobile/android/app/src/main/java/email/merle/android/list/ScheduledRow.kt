@@ -1,6 +1,5 @@
 package email.merle.android.list
 
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -24,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Mark
 import email.merle.android.design.SendLaterSheet
+import email.merle.android.design.SheetItem
 import email.merle.core.ThreadSummary
 
 /** A message that waits to be sent: it opens to be written on, and can go now, at another time or not at all, unless it [isLeaving]. */
@@ -33,9 +33,9 @@ fun ScheduledRow(message: ThreadSummary, isLeaving: Boolean, shapes: ListItemSha
     var picksTime by rememberSaveable { mutableStateOf(false) }
     var asksToDelete by rememberSaveable { mutableStateOf(false) }
     val choices = if (isLeaving) emptyList() else listOf(
-        Choice(R.drawable.ic_send, stringResource(R.string.send_now)) { onAction(MailListAction.SendNow(message.id)) },
-        Choice(R.drawable.ic_calendar_clock, stringResource(R.string.change_time)) { picksTime = true },
-        Choice(R.drawable.ic_trash, stringResource(R.string.delete)) { asksToDelete = true },
+        SheetItem(R.drawable.ic_send, stringResource(R.string.send_now)) { onAction(MailListAction.SendNow(message.id)) },
+        SheetItem(R.drawable.ic_calendar_clock, stringResource(R.string.change_time)) { picksTime = true },
+        SheetItem(R.drawable.ic_trash, stringResource(R.string.delete)) { asksToDelete = true },
     )
     ThreadRow(
         message,
@@ -43,13 +43,13 @@ fun ScheduledRow(message: ThreadSummary, isLeaving: Boolean, shapes: ListItemSha
         archive = null,
         isEnabled = !isLeaving,
         more = { isOpen = true },
-        actions = choices.map { CustomAccessibilityAction(it.words) { it.choose(); true } },
+        actions = choices.map { CustomAccessibilityAction(it.text) { it.pick(); true } },
     ) { onAction(MailListAction.OpenDraft(message.id)) }
     DropdownMenu(isOpen && !isLeaving, { isOpen = false }, offset = DpOffset(16.dp, 0.dp), shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         for (choice in choices) {
-            DropdownMenuItem({ Text(choice.words) }, {
+            DropdownMenuItem({ Text(choice.text) }, {
                 isOpen = false
-                choice.choose()
+                choice.pick()
             }, leadingIcon = { Mark(choice.icon, MaterialTheme.colorScheme.onSurfaceVariant) })
         }
     }
@@ -74,5 +74,3 @@ fun ScheduledRow(message: ThreadSummary, isLeaving: Boolean, shapes: ListItemSha
         )
     }
 }
-
-private class Choice(@param:DrawableRes val icon: Int, val words: String, val choose: () -> Unit)

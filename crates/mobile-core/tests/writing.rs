@@ -261,6 +261,42 @@ fn a_message_goes_encrypted_when_everyone_has_a_key_until_the_user_says_otherwis
 }
 
 #[test]
+fn a_message_the_screen_calls_encrypted_is_not_sent_in_the_clear_unasked() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    let state = changed(&writing, |fields| {
+        fields.to = people("ines@example.org");
+        fields.subject = "The keys".to_owned();
+    });
+    assert_eq!(writing.question(state.encrypted, false), None);
+
+    changed(&writing, |fields| {
+        fields.cc = people("Nora Lindqvist <nora@example.org>");
+    });
+    let why = "It won't be encrypted. Everyone needs a key before Merle can encrypt. Nora has none that Merle knows.";
+    for as_it_is in [false, true] {
+        assert_eq!(
+            writing.question(state.encrypted, as_it_is).as_deref(),
+            Some(why),
+            "said to send it as it is: {as_it_is}"
+        );
+    }
+    assert_eq!(writing.question(false, false), None, "the screen says so already");
+
+    changed(&writing, |fields| {
+        fields.bcc = std::mem::take(&mut fields.to);
+        fields.cc = people("carol@example.net");
+        fields.subject.clear();
+    });
+    assert_eq!(
+        writing.question(true, false).unwrap(),
+        "It won't be encrypted. Bcc recipients can't read encrypted mail. It has no subject."
+    );
+    writing.set_encrypted(false).unwrap();
+    assert_eq!(writing.question(true, true), None, "the user turned it off");
+}
+
+#[test]
 fn the_answer_to_an_encrypted_email_is_encrypted_and_stays_on_the_phone() {
     let (_directory, store) = samples();
     let reply = answer(&store, "Keys to the flat", AnswerKind::Reply);
@@ -284,10 +320,11 @@ fn a_message_that_cannot_go_says_why_and_one_handed_over_can_be_taken_back() {
     let state = changed(&writing, |fields| fields.to = people("nobody@example.org"));
     assert_eq!(state.problem, None);
     assert_eq!(
-        state.question.unwrap(),
+        writing.question(state.encrypted, false).unwrap(),
         "It has no subject. It mentions an attachment, and no file is attached."
     );
 
+    assert_eq!(writing.question(state.encrypted, true), None);
     writing.send(None).unwrap();
     assert!(store.drafts_here(account).unwrap().is_empty(), "it is being sent");
     assert!(matches!(writing.send(None), Err(MailError::Gone)));
@@ -498,6 +535,31 @@ fn a_sent_message_waits_for_undo_and_leaving_the_app_ends_the_wait() {
         scheduled(&store),
         [(sent, Leaving::WhenOnline), (kept, Leaving::At { at: later })]
     );
+}
+
+#[test]
+fn a_message_that_is_due_counts_as_being_sent_until_it_is_gone() {
+    let (directory, store) = samples();
+    // Whether it is being sent while the server can be reached, and while it can't.
+    let sending = || [true, false].map(|online| store.is_sending(online).unwrap());
+    handed_over(&store, "Tomorrow", Some(tomorrow()));
+    let draft = handed_over(&store, "Now", None);
+    assert_eq!(sending(), [false, false], "one can be undone, one has its time");
+    store.send_undoable_now().unwrap();
+    assert_eq!(sending(), [true, false]);
+
+    let account = engine::AccountId(account(&store));
+    let mut sync = beside(&directory);
+    let taken = sync.take_drafts_due(account, SystemTime::now()).unwrap();
+    assert_eq!(taken.iter().map(|taken| taken.id).collect::<Vec<_>>(), [draft]);
+    assert_eq!(sending(), [true, true]);
+    sync.set_uncertain(draft, true).unwrap();
+    assert_eq!(sending(), [true, true], "the server is being given it");
+    sync.set_uncertain(draft, false).unwrap();
+    sync.leave_waiting(account).unwrap();
+    assert_eq!(sending(), [true, false], "it is tried again");
+    sync.remove_draft(draft).unwrap();
+    assert_eq!(sending(), [false, false]);
 }
 
 #[test]

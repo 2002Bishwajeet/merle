@@ -20,8 +20,9 @@ struct ToolsBar: View {
                 Icon(.paperclip).foregroundStyle(Color.ink).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
             .accessibilityLabel("Attach")
-            if !composer.draft.plain { BarButton(title: "Formatting", icon: .type, action: format) }
-            encryption
+            .disabled(composer.isSending)
+            if !composer.draft.plain { BarButton(title: "Formatting", icon: .type, action: format).disabled(composer.isSending) }
+            encryption.disabled(composer.isSending)
             Spacer(minLength: 0)
             BarButton(title: "Delete draft", icon: .trash, action: discard)
         }

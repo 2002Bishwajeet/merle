@@ -123,7 +123,7 @@
     <string name="saved_at">Saved %1$s</string>
     <string name="send">Send</string>
     <string name="send_later">Send later</string>
-    <string name="send_later_note">Merle has to be open on this phone to send it.</string>
+    <string name="send_later_note">Merle has to be open on this phone to send it. If it isn\'t, it goes out when Merle is next opened.</string>
     <string name="taken_back">It won\'t be sent until you send or schedule it again.</string>
     <string name="wont_be_sent">“%1$s” won\'t be sent. It\'s in Drafts.</string>
     <string name="to">To</string>

@@ -288,9 +288,11 @@ open class MailRepository(
         store.scheduled().any { group -> group.messages.any { it.id == draft } }
     }
 
-    /** Ends the time to undo of what was sent. */
+    /** Whether a message is on its way, or due while the server [isReachable]: one of an earlier run of the app too. */
+    suspend fun isSending(isReachable: Boolean): Boolean = read { it.isSending(isReachable) }
+
+    /** Ends the time to undo of what was sent, also by an earlier run of the app. */
     suspend fun sendUndoableNow() {
-        if (handedOver.value.isEmpty()) return
         val now = Instant.now()
         handedOver.update { all -> all.mapValues { (_, leaves) -> minOf(leaves, now) } }
         change(MailStore::sendUndoableNow)

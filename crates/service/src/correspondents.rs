@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use mail_smime::Certificate;
 use mail_store::Store;
 
-use crate::keyring::{ContactKey, contact_keys};
+use crate::keyring::{ContactKey, contact_keys, read_contact_key};
 use crate::openpgp::key_status;
 use crate::smime;
 
@@ -94,6 +94,19 @@ pub fn correspondents(store: &mut Store) -> mail_store::Result<Vec<Correspondent
     }
     listed.sort_by_key(|person| (!person.sent_new_key(), Reverse(person.wrote_at)));
     Ok(listed)
+}
+
+/// What is kept to encrypt to `email` and check their mail with, if anything is. Reads and checks it: call
+/// it off the UI thread.
+pub fn of(store: &Store, email: &str) -> Option<Correspondent> {
+    let kept = store.public_key(email).ok().flatten();
+    let certificate = store.smime_certificate(email).ok().flatten();
+    let person = Correspondent {
+        key: kept.and_then(|kept| read_contact_key(email.to_owned(), kept, SystemTime::now())),
+        certificate: certificate.and_then(|der| Certificate::from_der(&der).ok()),
+        ..Correspondent::new(email.to_owned())
+    };
+    (person.key.is_some() || person.certificate.is_some()).then_some(person)
 }
 
 /// Whether an address of the user's encrypts its mail with OpenPGP, and whether one does with S/MIME.
