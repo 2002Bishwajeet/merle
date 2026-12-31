@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs texts.py against a made-up crate: one with all its texts in the catalogue, then with each mistake the check is for.
+# Runs texts.py against a made-up crate: one with all its texts in the catalogue, then with each mistake the check is
+# for, and the same for its French.
 set -uo pipefail
 script=$(cd "$(dirname "$0")" && pwd)/texts.py
 tmp=$(mktemp -d)
@@ -61,4 +62,30 @@ expect "a word without a note" 1 "say what day.1 ('Monday') means" "$screen" "$t
 expect "two words without a note" 1 "say what mail.sent_to ('Sent to %{name}') means" "$screen" "$texts" "${notes/, \"mail\": \"About mail.\"/}"
 expect "a placeholder without a note" 1 "say what %{name} stands for" "$screen" "$texts" "${notes/, \"name\": \"A person.\"/}"
 expect "a note without a text" 1 "there is no text night" "$screen" "$texts" "${notes/\"day\": /\"night\": \"A night.\", \"day\": }"
+french='{
+  "day.1": "lundi",
+  "language.fr": "français",
+  "mail.count.many": "%{count} messages",
+  "mail.count.one": "%{count} message",
+  "mail.count.other": "%{count} messages",
+  "mail.sent_to": "Envoyé à %{name}"
+}'
+# expect_french <name> <exit> <words the output must contain> <catalogue> [<tag>]
+expect_french() {
+  local tag=${5:-fr}
+  mkdir -p "$tmp/locales"
+  printf '%s\n' "$4" > "$tmp/locales/$tag.json"
+  expect "$1" "$2" "$3" "$screen" "$texts" "$notes"
+  rm "$tmp/locales/$tag.json"
+}
+expect_french "a language with every text" 0 "every text comes from the catalogue" "$french"
+expect_french "a language without a text" 1 "locales/fr.json: no text for day.1 ('Monday')" "$(grep -v day.1 <<<"$french")"
+expect_french "a language without a form of a count" 1 "locales/fr.json: no text for mail.count.many" "$(grep -v count.many <<<"$french")"
+expect_french "a text English doesn't have" 1 "locales/fr.json: English has no text day.2" "${french/$'\n'  \"language/$'\n'  \"day.2\": \"mardi\",$'\n'  \"language}"
+expect_french "an empty text" 1 "locales/fr.json: day.1 is empty" "${french/lundi/}"
+expect_french "another placeholder" 1 "locales/fr.json: mail.sent_to has the placeholders %{nom}, the English text %{name}" "$(sed 's/%{name/%{nom/' <<<"$french")"
+expect_french "a count without its number" 1 "locales/fr.json: mail.count.one has the placeholders none" "$(sed 's/%{count} message"/un message"/' <<<"$french")"
+expect_french "an escape" 1 "locales/fr.json: a text has an escape" "${french/lundi/\\\"lundi\\\"}"
+expect_french "a catalogue that isn't JSON" 1 "locales/fr.json:3: this isn't JSON" "${french/\"lundi\",/\"lundi\"}"
+expect_french "a language whose counts nobody described" 1 "locales/xx.json: say in COUNTS" "$french" xx
 exit $fail

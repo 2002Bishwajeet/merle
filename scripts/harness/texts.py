@@ -6,6 +6,9 @@ placeholders than its text has, when the catalogue holds a text nothing asks for
 could take two ways has no note in notes.json. A note stands for all keys under its own ("date.month" for
 "date.month.3"), and a placeholder's for its name.
 
+Every other catalogue of locales/ is a language: it needs all the English texts and no others, each with the
+placeholders of the English one, and a count in every form the language has for it (#832).
+
   scripts/harness/texts.py [<crate directory>]
 """
 
@@ -54,7 +57,6 @@ NOT_SHOWN = {
     "settings/own_keys.rs": {"-----BEGIN PGP PRIVATE KEY BLOCK-----"},
     "spelling/linux.rs": {"SET "},
     "tab_editor.rs": {"TabRow && !Input"},
-    "texts.rs": {"English"},
     "theme/mod.rs": {"rust-mail Light", "rust-mail Dark", "rust-mail Dusk"},
     "update.rs": {
         "{manifest} offers {}, which isn't for the {} channel",
@@ -69,6 +71,8 @@ QUIET_CALL = re.compile(
     # What the ids of a view name something by.
     r"|\bfn (?:\w+_)?key\([^)]*\) -> &'static str \{$"
 )
+# What a language calls itself, which every language shows as it is.
+LANGUAGE_NAME = re.compile(r"\bLanguage \{\s*tag: \"[\w-]+\",\s*name:\s*$")
 KEY_CONTEXT = re.compile(r"\bconst \w*CONTEXT\w*: &str\s*=\s*$")
 MARKUP = re.compile(r"<\w+>")
 # The calls that put on the screen what they are given, and those that do after the id they take first.
@@ -86,6 +90,17 @@ ASKED = re.compile(r"\b(text|plural)!\s*\($")
 NUMBERED = re.compile(r"\b(?:numbered|weekday)\($")
 KNOWN = re.compile(r"\bknown\(\s*&format!\($")
 FORMS = ("zero", "one", "two", "few", "many", "other")
+# The forms a count takes in each language, by https://cldr.unicode.org/index/cldr-spec/plural-rules. A test of
+# crates/app/src/texts.rs holds them against the library Merle counts with.
+COUNTS = {
+    "de": {"one", "other"},
+    "es": {"one", "many", "other"},
+    "fr": {"one", "many", "other"},
+    "hi": {"one", "other"},
+    "pt-BR": {"one", "many", "other"},
+}
+# What GPUI Kit's controls ask for by themselves.
+LIBRARY = "component."
 TOKEN = re.compile(
     r"""(?P<skip>//[^\n]*|/\*.*?\*/|'(?:\\[^']+|[^\\'])')
     |(?P<raw>\b[bc]?r(?P<hashes>\#*)"(?P<inner>.*?)"(?P=hashes))
@@ -201,15 +216,53 @@ def needs_note(text):
     return len(re.findall(r"[^\W\d_][\w'’-]*", text)) <= 2 or text[0].islower()
 
 
+def read(path, problems):
+    """The texts of the catalogue at `path`, after what is wrong with how it is written."""
+    raw = path.read_text()
+    try:
+        texts = json.loads(raw)
+    except json.JSONDecodeError as error:
+        problems.append(f"locales/{path.name}:{error.lineno}: this isn't JSON: {error.msg}")
+        return {}
+    if raw != json.dumps(dict(sorted(texts.items())), ensure_ascii=False, indent=2) + "\n":
+        problems.append(f"locales/{path.name}: sort it by key, one text a line")
+    if "\\" in raw:
+        problems.append(f"locales/{path.name}: a text has an escape; it is read in place")
+    return texts
+
+
+def check_language(path, english, problems):
+    """Whether the language at `path` has all the `english` texts, each saying as much."""
+    if path.stem not in COUNTS:
+        problems.append(f"locales/{path.name}: say in COUNTS of scripts/harness/texts.py which forms its counts take")
+        return
+    texts = read(path, problems)
+    wanted = {}
+    for key, text in english.items():
+        if stem(key) == key:
+            wanted[key] = text
+            continue
+        for form in COUNTS[path.stem]:
+            wanted[f"{stem(key)}.{form}"] = english.get(f"{stem(key)}.{'one' if form == 'one' else 'other'}", text)
+    for key in sorted(wanted.keys() - texts.keys()):
+        problems.append(f"locales/{path.name}: no text for {key} ({wanted[key]!r})")
+    for key in sorted(texts.keys() - wanted.keys()):
+        problems.append(f"locales/{path.name}: English has no text {key}")
+    for key in sorted(texts.keys() & wanted.keys()):
+        if not texts[key]:
+            problems.append(f"locales/{path.name}: {key} is empty")
+        elif (has := placeholders(texts[key])) != (needs := placeholders(wanted[key])):
+            named = lambda names: ", ".join(f"%{{{name}}}" for name in sorted(names)) or "none"
+            problems.append(f"locales/{path.name}: {key} has the placeholders {named(has)}, the English text {named(needs)}")
+
+
 def check(crate):
     problems = []
-    raw = (crate / "locales/en.json").read_text()
-    texts = json.loads(raw)
+    texts = read(crate / "locales/en.json", problems)
     notes = json.loads((crate / "locales/notes.json").read_text())
-    if raw != json.dumps(dict(sorted(texts.items())), ensure_ascii=False, indent=2) + "\n":
-        problems.append("locales/en.json: sort it by key, one text a line")
-    if "\\" in raw:
-        problems.append("locales/en.json: a text has an escape; it is read in place")
+    for path in sorted((crate / "locales").glob("*.json")):
+        if path.name not in ("en.json", "notes.json"):
+            check_language(path, texts, problems)
 
     asked, numbered = set(), set()
     for path in sorted((crate / "src").rglob("*.rs")):
@@ -233,7 +286,7 @@ def check(crate):
                 numbered.add(literal)
             elif KNOWN.search(before):
                 numbered.add(literal.rpartition(".")[0])
-            elif not quiet and not KEY_CONTEXT.search(before):
+            elif not quiet and not KEY_CONTEXT.search(before) and not LANGUAGE_NAME.search(before):
                 text = plain(literal)
                 kept = text in IN_EVERY_LANGUAGE or (not shown and text in NOT_SHOWN.get(file, set()))
                 if not kept and is_words(text, shown):
@@ -242,7 +295,8 @@ def check(crate):
     names = set()
     for key, text in texts.items():
         names |= placeholders(text)
-        if stem(key) not in asked and key not in asked and key.rpartition(".")[0] not in numbered:
+        used = stem(key) in asked or key in asked or key.rpartition(".")[0] in numbered or key.startswith(LIBRARY)
+        if not used:
             problems.append(f"locales/en.json: nothing asks for {key}")
         if needs_note(text) and not noted(key, notes["texts"]):
             problems.append(f"locales/notes.json: say what {key} ({text!r}) means")

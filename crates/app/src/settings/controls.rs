@@ -775,6 +775,24 @@ pub(crate) fn choice_menu(
     })
 }
 
+/// A link in a line of [`TextRole::Chrome`] to the page at `url`, which opens in the browser.
+pub(super) fn link_out(id: &'static str, label: SharedString, url: &'static str, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .link()
+        .h(TextRole::Chrome.line_height())
+        .text_color(theme.foreground)
+        .accessibility_label(label.clone())
+        .child(
+            h_flex()
+                .gap(theme.spacing_tokens().xs)
+                .text_role(TextRole::Chrome)
+                .child(div().underline().child(label))
+                .child(Icon::new(IconName::ExternalLink).size(TextRole::Meta.size())),
+        )
+        .on_click(move |_, _, cx| cx.open_url(url))
+}
+
 /// One option of a segmented control: the chosen one on `selected` in `ink`, the others on
 /// `sheet` in `mute`.
 pub(crate) fn segment(id: impl Into<SharedString>, label: SharedString, chosen: bool, cx: &App) -> Button {
