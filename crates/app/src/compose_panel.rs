@@ -756,7 +756,7 @@ mod tests {
     use super::*;
     use crate::inbox::{COPY_KEY, ImportMail, Inbox, LocalView, OpenSettings, Place};
     use crate::keys;
-    use crate::mail::Mail;
+    use crate::mail::{Mail, MailEvent};
 
     /// A page taller than any window here, whose first line can be dragged across.
     const PAGE: &str = "From: Nora <nora@example.net>\r\nSubject: Lisbon\r\nContent-Type: text/html\r\n\r\n\
@@ -1187,11 +1187,37 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_window_700_px_high_keeps_200_px_of_the_message_over_the_reply(cx: &mut TestAppContext) {
-        for size in [SIZES[1], SIZES[2]] {
+        for size in [SIZES[1], SIZES[2], (1000., 600.)] {
             let opened = replying(cx, size).await;
             let message = opened.bounds(cx, "compose-original").expect("the message");
             assert!(message.size.height >= px(200.), "{size:?}: {message:?}");
+            let reply = px(size.1) - message.bottom();
+            assert!(reply >= px(300.), "{size:?}: {reply:?}");
         }
+        let opened = replying(cx, (1000., 450.)).await;
+        let send = opened.bounds(cx, "compose-send").expect("Send");
+        assert!(send.bottom() <= px(450.), "in the window: {send:?}");
+    }
+
+    #[gpui_kit::test]
+    async fn an_original_removed_under_the_writer_moves_the_reply_to_the_panel(cx: &mut TestAppContext) {
+        let opened = replying(cx, SIZES[0]).await;
+        opened.write(cx, "Hello ");
+        let original = opened.shown(cx).expect("the original");
+        opened.act(cx, |_, cx| {
+            let mail = opened.inbox.read(cx).mail().clone();
+            mail.update(cx, |mail, cx| {
+                mail.store_mut().remove_message(original).unwrap();
+                cx.emit(MailEvent::Changed);
+            });
+        });
+        opened.settle(cx);
+        assert_ne!(opened.shown(cx), Some(original));
+        opened.write(cx, "Nora");
+        assert_eq!(
+            (opened.is_open(cx), opened.focus(cx), opened.text(cx).as_deref()),
+            (true, "panel", Some("Hello Nora"))
+        );
     }
 
     #[gpui_kit::test]

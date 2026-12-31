@@ -975,12 +975,8 @@ pub fn compose_body_min_height() -> Rems {
     rems(88. / REM_SIZE)
 }
 
-/// The least of the message that stays in view over the reply to it.
-pub fn original_min_height() -> Rems {
-    rems(200. / REM_SIZE)
-}
-
-/// The least a reply under its message takes (docs/DESIGN.md, "Compose").
+/// The least a reply under its message takes (docs/DESIGN.md, "Compose"). The message over it gives way
+/// first, so that the reply's Send stays in a short window.
 pub fn reply_min_height() -> Rems {
     rems(300. / REM_SIZE)
 }

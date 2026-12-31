@@ -4301,12 +4301,28 @@ impl Inbox {
         if original == Some(shown) {
             self.reply_under = Some(id);
         } else if self.reply_under == Some(id) && self.leaving.is_none() {
-            self.minimise_reply(window, cx, |_, _, cx| cx.notify());
+            // Changed from elsewhere under the writer: what is typed next must not act on mail.
+            if self
+                .compose
+                .as_ref()
+                .is_some_and(|open| open.focus_handle(cx).contains_focused(window, cx))
+            {
+                self.move_to_panel(window, cx);
+            } else {
+                self.minimise_reply(window, cx, |_, _, cx| cx.notify());
+            }
+        }
+    }
+
+    fn pop_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reply) = self.reply_in_reader(cx).cloned() {
+            reply.update(cx, |reply, cx| reply.focus_text(window, cx));
+            self.move_to_panel(window, cx);
         }
     }
 
     /// Moves the reply under its message to the panel, editor and all.
-    fn pop_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_to_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(reply) = self.reply_in_reader(cx).cloned() else {
             return;
         };
@@ -4314,7 +4330,6 @@ impl Inbox {
         self.reading |= self.one_pane && !self.reader_hidden(cx);
         reply.update(cx, |reply, cx| {
             reply.stand(Stands::Panel(corner));
-            reply.focus_text(window, cx);
             cx.notify();
         });
         self.open_drafts.bring(reply.read(cx).as_open(cx));
@@ -4704,7 +4719,7 @@ impl Inbox {
                         .id("compose-original")
                         .test_support()
                         .flex_1()
-                        .min_h(theme::original_min_height())
+                        .min_h_0()
                         .child(self.reader.clone()),
                 )
             })
@@ -8491,6 +8506,7 @@ pub(crate) mod tests {
             demo.run(cx, &|inbox, window, cx| {
                 inbox.compose_events.clear();
                 inbox.compose = None;
+                inbox.open_drafts = Default::default();
                 let draft = engine::LocalDraft {
                     answers,
                     ..kept_draft(41, AccountId(999), "Lunch")
