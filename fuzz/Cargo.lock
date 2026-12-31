@@ -77,6 +77,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahash"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.4",
+ "once_cell",
+ "serde",
+ "version_check",
+ "zerocopy",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -641,6 +655,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
 dependencies = [
  "libbz2-rs-sys",
+]
+
+[[package]]
+name = "calcard-next"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75eaba1f9ad434667d88e9519f9d44a39a744761cc881a8a435b688e63709f81"
+dependencies = [
+ "ahash",
+ "encodify",
+ "hashify",
+ "jiff",
+ "thiserror",
 ]
 
 [[package]]
@@ -1906,6 +1933,7 @@ dependencies = [
  "engine",
  "html5ever",
  "imap",
+ "jiff",
  "libfuzzer-sys",
  "mail-mcp",
  "mail-mime",
@@ -2583,6 +2611,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -2934,6 +2963,7 @@ name = "mail-mime"
 version = "0.2.0-alpha.4"
 dependencies = [
  "ammonia",
+ "calcard-next",
  "engine",
  "html2text",
  "html5ever",
@@ -3041,6 +3071,7 @@ dependencies = [
  "engine",
  "lettre",
  "mail-mime",
+ "rustls",
  "tokio",
 ]
 

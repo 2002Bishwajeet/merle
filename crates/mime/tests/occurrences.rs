@@ -8,7 +8,7 @@ use engine::{Address, Attendance};
 use jiff::civil::date;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
-use mail_mime::{Alarm, Event, EventState, Guest, Moment, Occurrences, occurrences, parse};
+use mail_mime::{Alarm, Event, EventState, Guest, Moment, Occurrence, Occurrences, occurrences, parse};
 use proptest::prelude::*;
 
 const LIMIT: usize = 1000;
@@ -25,7 +25,12 @@ fn at(text: &str) -> Moment {
 fn calendar(events: &[&str]) -> String {
     let events: String = events
         .iter()
-        .map(|lines| format!("BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n", lines.replace('\n', "\r\n")))
+        .map(|lines| {
+            format!(
+                "BEGIN:VEVENT\r\n{}\r\nEND:VEVENT\r\n",
+                lines.replace('\n', "\r\n")
+            )
+        })
         .collect();
     format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
 }
@@ -35,7 +40,10 @@ fn on(text: &str, from: &str, to: &str) -> Occurrences {
     let paris = TimeZone::get("Europe/Paris").unwrap();
     let midnight = |day: &str| {
         let day: jiff::civil::Date = day.parse().unwrap();
-        day.at(0, 0, 0, 0).to_zoned_datetime(paris.clone()).unwrap().timestamp()
+        day.at(0, 0, 0, 0)
+            .to_zoned_datetime(paris.clone())
+            .unwrap()
+            .timestamp()
     };
     occurrences(text, midnight(from), midnight(to), &paris, LIMIT)
 }
@@ -54,13 +62,12 @@ fn titled(found: &Occurrences) -> Vec<(&str, String)> {
         .collect()
 }
 
-/// The days and times of `listed` as RFC 5545 lists them, a year and month before its days: `1997-09 2-4 9`. They are at
-/// `time`, or at the times in `listed` on the one day before them.
-fn listed(listed: &str, time: &str) -> Vec<String> {
-    let mut month = "";
-    let mut day = String::new();
+/// The days and times `listed` in rfc5545.tsv.
+fn times(listed: &str) -> Vec<String> {
+    let (mut month, mut day) = ("", String::new());
     let mut found = Vec::new();
-    for word in listed.split_whitespace() {
+    let mut words = listed.split(' ').peekable();
+    while let Some(word) = words.next() {
         if word.len() == 7 {
             month = word;
         } else if word.contains(':') {
@@ -69,8 +76,8 @@ fn listed(listed: &str, time: &str) -> Vec<String> {
             let (first, last) = word.split_once('-').unwrap_or((word, word));
             for number in first.parse::<u8>().unwrap()..=last.parse().unwrap() {
                 day = format!("{month}-{number:02}");
-                if !time.is_empty() {
-                    found.push(format!("{day}T{time}"));
+                if !words.peek().is_some_and(|next| next.contains(':')) {
+                    found.push(format!("{day}T09:00"));
                 }
             }
         }
@@ -78,116 +85,39 @@ fn listed(listed: &str, time: &str) -> Vec<String> {
     found
 }
 
-/// Each example's first time, its lines, and the times listed; `forever` when the list only begins it.
+/// When what is `found` starts, as the clocks of `zone` and `form` tell it.
+fn clocks(found: &Occurrences, zone: &str, form: &str) -> Vec<String> {
+    let there = TimeZone::get(zone).unwrap();
+    let start = |on: &Occurrence| match on.starts {
+        Moment::At(at) => at.to_zoned_datetime(there.clone()).strftime(form).to_string(),
+        _ => panic!("{zone} is known"),
+    };
+    found.list.iter().map(start).collect()
+}
+
 #[test]
 fn the_examples_of_rfc_5545_give_the_listed_dates() {
-    const NINE: &str = "09:00";
-    let new_york = TimeZone::get("America/New_York").unwrap();
-    let every_20_minutes = (9..=16)
-        .flat_map(|hour| [0, 20, 40].map(|minute| format!("{hour:02}:{minute:02}")))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let every_20_minutes = format!("1997-09 2 {every_20_minutes} 3 {every_20_minutes}");
-    let (ends, forever) = (false, true);
-    for (first, lines, times, expected, goes_on) in [
-        ("19970902", "RRULE:FREQ=DAILY;COUNT=10", NINE, "1997-09 2-11", ends),
-        ("19970902", "RRULE:FREQ=DAILY;UNTIL=19971224T000000Z", NINE,
-            "1997-09 2-30 1997-10 1-31 1997-11 1-30 1997-12 1-23", ends),
-        ("19970902", "RRULE:FREQ=DAILY;INTERVAL=2", NINE,
-            "1997-09 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 1997-10 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 \
-             1997-11 1 3 5 7 9 11 13 15 17 19 21 23 25 27 29 1997-12 1 3", forever),
-        ("19970902", "RRULE:FREQ=DAILY;INTERVAL=10;COUNT=5", NINE, "1997-09 2 12 22 1997-10 2 12", ends),
-        ("19980101", "RRULE:FREQ=YEARLY;UNTIL=20000131T140000Z;BYMONTH=1;BYDAY=SU,MO,TU,WE,TH,FR,SA", NINE,
-            "1998-01 1-31 1999-01 1-31 2000-01 1-31", ends),
-        ("19980101", "RRULE:FREQ=DAILY;UNTIL=20000131T140000Z;BYMONTH=1", NINE,
-            "1998-01 1-31 1999-01 1-31 2000-01 1-31", ends),
-        ("19970902", "RRULE:FREQ=WEEKLY;COUNT=10", NINE, "1997-09 2 9 16 23 30 1997-10 7 14 21 28 1997-11 4", ends),
-        ("19970902", "RRULE:FREQ=WEEKLY;UNTIL=19971224T000000Z", NINE,
-            "1997-09 2 9 16 23 30 1997-10 7 14 21 28 1997-11 4 11 18 25 1997-12 2 9 16 23", ends),
-        ("19970902", "RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=SU", NINE,
-            "1997-09 2 16 30 1997-10 14 28 1997-11 11 25 1997-12 9 23 1998-01 6 20 1998-02 3 17", forever),
-        ("19970902", "RRULE:FREQ=WEEKLY;UNTIL=19971007T000000Z;WKST=SU;BYDAY=TU,TH", NINE,
-            "1997-09 2 4 9 11 16 18 23 25 30 1997-10 2", ends),
-        ("19970902", "RRULE:FREQ=WEEKLY;COUNT=10;WKST=SU;BYDAY=TU,TH", NINE,
-            "1997-09 2 4 9 11 16 18 23 25 30 1997-10 2", ends),
-        ("19970901", "RRULE:FREQ=WEEKLY;INTERVAL=2;UNTIL=19971224T000000Z;WKST=SU;BYDAY=MO,WE,FR", NINE,
-            "1997-09 1 3 5 15 17 19 29 1997-10 1 3 13 15 17 27 29 31 1997-11 10 12 14 24 26 28 1997-12 8 10 12 22", ends),
-        ("19970902", "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=8;WKST=SU;BYDAY=TU,TH", NINE,
-            "1997-09 2 4 16 18 30 1997-10 2 14 16", ends),
-        ("19970905", "RRULE:FREQ=MONTHLY;COUNT=10;BYDAY=1FR", NINE,
-            "1997-09 5 1997-10 3 1997-11 7 1997-12 5 1998-01 2 1998-02 6 1998-03 6 1998-04 3 1998-05 1 1998-06 5", ends),
-        ("19970905", "RRULE:FREQ=MONTHLY;UNTIL=19971224T000000Z;BYDAY=1FR", NINE,
-            "1997-09 5 1997-10 3 1997-11 7 1997-12 5", ends),
-        ("19970907", "RRULE:FREQ=MONTHLY;INTERVAL=2;COUNT=10;BYDAY=1SU,-1SU", NINE,
-            "1997-09 7 28 1997-11 2 30 1998-01 4 25 1998-03 1 29 1998-05 3 31", ends),
-        ("19970922", "RRULE:FREQ=MONTHLY;COUNT=6;BYDAY=-2MO", NINE,
-            "1997-09 22 1997-10 20 1997-11 17 1997-12 22 1998-01 19 1998-02 16", ends),
-        ("19970928", "RRULE:FREQ=MONTHLY;BYMONTHDAY=-3", NINE,
-            "1997-09 28 1997-10 29 1997-11 28 1997-12 29 1998-01 29 1998-02 26", forever),
-        ("19970902", "RRULE:FREQ=MONTHLY;COUNT=10;BYMONTHDAY=2,15", NINE,
-            "1997-09 2 15 1997-10 2 15 1997-11 2 15 1997-12 2 15 1998-01 2 15", ends),
-        ("19970930", "RRULE:FREQ=MONTHLY;COUNT=10;BYMONTHDAY=1,-1", NINE,
-            "1997-09 30 1997-10 1 31 1997-11 1 30 1997-12 1 31 1998-01 1 31 1998-02 1", ends),
-        ("19970910", "RRULE:FREQ=MONTHLY;INTERVAL=18;COUNT=10;BYMONTHDAY=10,11,12,13,14,15", NINE,
-            "1997-09 10-15 1999-03 10-13", ends),
-        ("19970902", "RRULE:FREQ=MONTHLY;INTERVAL=2;BYDAY=TU", NINE,
-            "1997-09 2 9 16 23 30 1997-11 4 11 18 25 1998-01 6 13 20 27 1998-03 3 10 17 24 31", forever),
-        ("19970610", "RRULE:FREQ=YEARLY;COUNT=10;BYMONTH=6,7", NINE,
-            "1997-06 10 1997-07 10 1998-06 10 1998-07 10 1999-06 10 1999-07 10 2000-06 10 2000-07 10 2001-06 10 \
-             2001-07 10", ends),
-        ("19970310", "RRULE:FREQ=YEARLY;INTERVAL=2;COUNT=10;BYMONTH=1,2,3", NINE,
-            "1997-03 10 1999-01 10 1999-02 10 1999-03 10 2001-01 10 2001-02 10 2001-03 10 2003-01 10 2003-02 10 \
-             2003-03 10", ends),
-        ("19970101", "RRULE:FREQ=YEARLY;INTERVAL=3;COUNT=10;BYYEARDAY=1,100,200", NINE,
-            "1997-01 1 1997-04 10 1997-07 19 2000-01 1 2000-04 9 2000-07 18 2003-01 1 2003-04 10 2003-07 19 \
-             2006-01 1", ends),
-        ("19970519", "RRULE:FREQ=YEARLY;BYDAY=20MO", NINE, "1997-05 19 1998-05 18 1999-05 17", forever),
-        ("19970512", "RRULE:FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO", NINE, "1997-05 12 1998-05 11 1999-05 17", forever),
-        ("19970313", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=TH", NINE,
-            "1997-03 13 20 27 1998-03 5 12 19 26 1999-03 4 11 18 25", forever),
-        ("19970605", "RRULE:FREQ=YEARLY;BYDAY=TH;BYMONTH=6,7,8", NINE,
-            "1997-06 5 12 19 26 1997-07 3 10 17 24 31 1997-08 7 14 21 28 1998-06 4 11 18 25 1998-07 2 9 16 23 30 \
-             1998-08 6 13 20 27 1999-06 3 10 17 24 1999-07 1 8 15 22 29 1999-08 5 12 19 26", forever),
-        ("19970902", "EXDATE;TZID=America/New_York:19970902T090000\nRRULE:FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13", NINE,
-            "1998-02 13 1998-03 13 1998-11 13 1999-08 13 2000-10 13", forever),
-        ("19970913", "RRULE:FREQ=MONTHLY;BYDAY=SA;BYMONTHDAY=7,8,9,10,11,12,13", NINE,
-            "1997-09 13 1997-10 11 1997-11 8 1997-12 13 1998-01 10 1998-02 7 1998-03 7 1998-04 11 1998-05 9 \
-             1998-06 13", forever),
-        ("19961105", "RRULE:FREQ=YEARLY;INTERVAL=4;BYMONTH=11;BYDAY=TU;BYMONTHDAY=2,3,4,5,6,7,8", NINE,
-            "1996-11 5 2000-11 7 2004-11 2", forever),
-        ("19970904", "RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=TU,WE,TH;BYSETPOS=3", NINE,
-            "1997-09 4 1997-10 7 1997-11 6", ends),
-        ("19970929", "RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-2", NINE,
-            "1997-09 29 1997-10 30 1997-11 27 1997-12 30 1998-01 29 1998-02 26 1998-03 30", forever),
-        // The RFC says 17:00 UTC, which is 13:00 there and too early for what it lists (erratum).
-        ("19970902", "RRULE:FREQ=HOURLY;INTERVAL=3;UNTIL=19970902T210000Z", "", "1997-09 2 09:00 12:00 15:00", ends),
-        ("19970902", "RRULE:FREQ=MINUTELY;INTERVAL=15;COUNT=6", "",
-            "1997-09 2 09:00 09:15 09:30 09:45 10:00 10:15", ends),
-        ("19970902", "RRULE:FREQ=MINUTELY;INTERVAL=90;COUNT=4", "", "1997-09 2 09:00 10:30 12:00 13:30", ends),
-        ("19970902", "RRULE:FREQ=DAILY;BYHOUR=9,10,11,12,13,14,15,16;BYMINUTE=0,20,40", "", &every_20_minutes, forever),
-        ("19970902", "RRULE:FREQ=MINUTELY;INTERVAL=20;BYHOUR=9,10,11,12,13,14,15,16", "", &every_20_minutes, forever),
-        ("19970805", "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO", NINE, "1997-08 5 10 19 24", ends),
-        ("19970805", "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU", NINE, "1997-08 5 17 19 31", ends),
-        ("20070115", "RRULE:FREQ=MONTHLY;BYMONTHDAY=15,30;COUNT=5", NINE, "2007-01 15 30 2007-02 15 2007-03 15 30", ends),
-    ] {
-        let text = calendar(&[&format!("UID:a\nDTSTART;TZID=America/New_York:{first}T090000\n{lines}")]);
-        let expected = listed(expected, times);
-        let limit = if goes_on { expected.len() } else { LIMIT };
-        let to = if goes_on || lines.contains("COUNT") { "2010-01-01T00:00:00Z" } else { "2001-01-01T00:00:00Z" };
-        let found = occurrences(&text, ts("1996-01-01T00:00:00Z"), ts(to), &TimeZone::UTC, limit);
-        let there: Vec<String> = found
-            .list
-            .iter()
-            .map(|on| match on.starts {
-                Moment::At(at) => {
-                    let there = at.to_zoned_datetime(new_york.clone());
-                    there.strftime("%Y-%m-%dT%H:%M").to_string()
-                }
-                _ => panic!("New York is known"),
-            })
-            .collect();
-        assert_eq!(there, expected, "{first} {lines}");
+    let examples = include_str!("recurrence/rfc5545.tsv");
+    let mut read = 0;
+    for example in examples.lines().filter(|line| !line.starts_with('#')) {
+        let [first, lines, listed] = example.split('\t').collect::<Vec<_>>()[..] else {
+            panic!("three columns: {example}");
+        };
+        let event = format!(
+            "DTSTART;TZID=America/New_York:{first}T090000\n{}",
+            lines.replace(' ', "\n")
+        );
+        let (expected, limit) = match listed.strip_suffix(" ...") {
+            Some(begun) => (times(begun), times(begun).len()),
+            None => (times(listed), LIMIT),
+        };
+        let window = (ts("1996-01-01T00:00:00Z"), ts("2010-01-01T00:00:00Z"));
+        let found = occurrences(&calendar(&[&event]), window.0, window.1, &TimeZone::UTC, limit);
+        let starts = clocks(&found, "America/New_York", "%Y-%m-%dT%H:%M");
+        assert_eq!(starts, expected, "{first} {lines}");
+        read += 1;
     }
+    assert_eq!(read, 42);
 }
 
 #[test]
@@ -198,14 +128,10 @@ fn cases_made_with_dateutil_agree() {
         let [title, zone, start, rule, from, to, expected] = case.split('\t').collect::<Vec<_>>()[..] else {
             panic!("seven columns: {case}");
         };
-        let there = TimeZone::get(zone).unwrap();
         let text = calendar(&[&format!("DTSTART;TZID={zone}:{start}\nRRULE:{rule}")]);
         let found = occurrences(&text, ts(from), ts(to), &TimeZone::UTC, LIMIT);
-        let starts = found.list.iter().map(|on| match on.starts {
-            Moment::At(at) => at.to_zoned_datetime(there.clone()).strftime("%Y-%m-%dT%H:%M%:z").to_string(),
-            _ => panic!("{zone} is known"),
-        });
-        assert_eq!(starts.collect::<Vec<_>>().join(" "), expected, "{title}");
+        let starts = clocks(&found, zone, "%Y-%m-%dT%H:%M%:z").join(" ");
+        assert_eq!(starts, expected, "{title}");
         read += 1;
     }
     assert!(read > 20, "{read} cases");
@@ -219,7 +145,11 @@ fn excluded_dates_are_left_out_by_date_and_by_time() {
         )]);
         starts(&on(&text, "2027-01-01", "2027-02-01"))
     };
-    let left = ["2027-01-12T14:00:00Z", "2027-01-14T14:00:00Z", "2027-01-16T14:00:00Z"];
+    let left = [
+        "2027-01-12T14:00:00Z",
+        "2027-01-14T14:00:00Z",
+        "2027-01-16T14:00:00Z",
+    ];
     for excluded in [
         "EXDATE;TZID=Europe/Paris:20270113T150000,20270115T150000",
         "EXDATE:20270113T140000Z\nEXDATE;TZID=America/New_York:20270115T090000",
@@ -261,7 +191,12 @@ fn added_dates_join_the_series() {
         ("2027-01-19T14:00:00Z", "2027-01-19T15:00:00Z"),
     ];
     assert_eq!(times, expected.map(|(starts, ends)| (starts.into(), ends.into())));
-    assert!(found.list.iter().all(|on| on.planned.as_ref() == Some(&on.starts)));
+    assert!(
+        found
+            .list
+            .iter()
+            .all(|on| on.planned.as_ref() == Some(&on.starts))
+    );
 }
 
 #[test]
@@ -299,7 +234,10 @@ fn a_moved_and_a_cancelled_occurrence_say_so() {
         "UID:a\nSUMMARY:Moved\nRECURRENCE-ID:20270113T000000Z\nDTSTART;VALUE=DATE:20270120",
     ]);
     let found = on(&days, "2027-01-01", "2027-02-01");
-    assert_eq!(titled(&found), [("", "2027-01-12".to_owned()), ("Moved", "2027-01-20".to_owned())]);
+    assert_eq!(
+        titled(&found),
+        [("", "2027-01-12".to_owned()), ("Moved", "2027-01-20".to_owned())]
+    );
 }
 
 #[test]
@@ -307,8 +245,10 @@ fn this_and_future_changes_the_rest_of_the_series() {
     let series = "UID:a\nSUMMARY:Early\nDTSTART;TZID=Europe/Paris:20270322T090000\nDURATION:PT1H\n\
          RRULE:FREQ=WEEKLY;COUNT=5";
     let from = |lines: &str| {
-        let later = format!("UID:a\nRECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Paris:20270329T090000\n{lines}");
-        let one = "UID:a\nSUMMARY:Once\nRECURRENCE-ID;TZID=Europe/Paris:20270412T090000\nDTSTART:20270412T120000Z";
+        let later =
+            format!("UID:a\nRECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Paris:20270329T090000\n{lines}");
+        let one =
+            "UID:a\nSUMMARY:Once\nRECURRENCE-ID;TZID=Europe/Paris:20270412T090000\nDTSTART:20270412T120000Z";
         calendar(&[one, &later, series])
     };
     let expected = [
@@ -318,18 +258,33 @@ fn this_and_future_changes_the_rest_of_the_series() {
         ("Once", "2027-04-12T12:00:00Z"),
         ("Late", "2027-04-20T09:30:00Z"),
     ];
-    for start in ["DTSTART;TZID=Europe/Paris:20270330T113000", "DTSTART:20270330T093000Z"] {
+    for start in [
+        "DTSTART;TZID=Europe/Paris:20270330T113000",
+        "DTSTART:20270330T093000Z",
+    ] {
         let text = from(&format!("SUMMARY:Late\n{start}\nDURATION:PT2H"));
         let found = on(&text, "2027-03-01", "2027-06-01");
-        assert_eq!(titled(&found), expected.map(|(title, at)| (title, at.to_owned())), "{start}");
+        assert_eq!(
+            titled(&found),
+            expected.map(|(title, at)| (title, at.to_owned())),
+            "{start}"
+        );
         assert_eq!(found.list[4].ends, at("2027-04-20T11:30:00Z"));
         assert_eq!(found.list[4].planned, Some(at("2027-04-19T07:00:00Z")));
 
         // The window has neither the time that was changed nor the planned one.
         let found = on(&text, "2027-04-20", "2027-04-21");
-        assert_eq!(titled(&found), [("Late", "2027-04-20T09:30:00Z".to_owned())], "{start}");
+        assert_eq!(
+            titled(&found),
+            [("Late", "2027-04-20T09:30:00Z".to_owned())],
+            "{start}"
+        );
     }
-    let found = on(&from("SUMMARY:Off site\nDTSTART;VALUE=DATE:20270330"), "2027-04-13", "2027-06-01");
+    let found = on(
+        &from("SUMMARY:Off site\nDTSTART;VALUE=DATE:20270330"),
+        "2027-04-13",
+        "2027-06-01",
+    );
     assert_eq!(titled(&found), [("Off site", "2027-04-20".to_owned())]);
 }
 
@@ -367,11 +322,36 @@ fn zones_resolve_as_an_invitations_do() {
     let outlook = "W. Europe Standard Time";
     let apple = "/apple.com/20050126_1/Europe/Berlin";
     for (zone, id, first, second) in [
-        (String::new(), "Mars Standard Time", "2027-03-22T09:00:00 Mars Standard Time", "2027-03-29T09:00:00 Mars Standard Time"),
-        (String::new(), outlook, "2027-03-22T09:00:00 W. Europe Standard Time", "2027-03-29T09:00:00 W. Europe Standard Time"),
-        (described(outlook), outlook, "2027-03-22T08:00:00Z", "2027-03-29T07:00:00Z"),
-        (described(apple), apple, "2027-03-22T08:00:00Z", "2027-03-29T07:00:00Z"),
-        (described("Asia/Tokyo"), "Asia/Tokyo", "2027-03-22T00:00:00Z", "2027-03-29T00:00:00Z"),
+        (
+            String::new(),
+            "Mars Standard Time",
+            "2027-03-22T09:00:00 Mars Standard Time",
+            "2027-03-29T09:00:00 Mars Standard Time",
+        ),
+        (
+            String::new(),
+            outlook,
+            "2027-03-22T09:00:00 W. Europe Standard Time",
+            "2027-03-29T09:00:00 W. Europe Standard Time",
+        ),
+        (
+            described(outlook),
+            outlook,
+            "2027-03-22T08:00:00Z",
+            "2027-03-29T07:00:00Z",
+        ),
+        (
+            described(apple),
+            apple,
+            "2027-03-22T08:00:00Z",
+            "2027-03-29T07:00:00Z",
+        ),
+        (
+            described("Asia/Tokyo"),
+            "Asia/Tokyo",
+            "2027-03-22T00:00:00Z",
+            "2027-03-29T00:00:00Z",
+        ),
     ] {
         let event = format!(
             "UID:a\nDTSTART;TZID=\"{id}\":20270322T090000\nDTEND;TZID=\"{id}\":20270322T100000\nRRULE:FREQ=WEEKLY;COUNT=2"
@@ -478,7 +458,11 @@ fn an_event_is_on_until_it_ends() {
 
 #[test]
 fn days_of_a_duration_keep_the_time_over_a_clock_change_and_hours_do_not() {
-    let text = |lasts: &str| calendar(&[&format!("DTSTART;TZID=Europe/Paris:20270327T120000\nDURATION:{lasts}\nRRULE:FREQ=DAILY;COUNT=1")]);
+    let text = |lasts: &str| {
+        calendar(&[&format!(
+            "DTSTART;TZID=Europe/Paris:20270327T120000\nDURATION:{lasts}\nRRULE:FREQ=DAILY;COUNT=1"
+        )])
+    };
     for (lasts, ends) in [("P1D", "2027-03-28T10:00:00Z"), ("PT24H", "2027-03-28T11:00:00Z")] {
         let found = on(&text(lasts), "2027-03-01", "2027-04-01");
         assert_eq!(found.list[0].ends, at(ends), "{lasts}");
@@ -495,7 +479,11 @@ fn a_rule_ends_on_the_day_it_says() {
         ("DTSTART;VALUE=DATE:20270112", "20270114T230000Z"),
     ] {
         let text = calendar(&[&format!("{start}\nRRULE:FREQ=DAILY;UNTIL={until}")]);
-        assert_eq!(on(&text, "2027-01-01", "2027-02-01").list.len(), 3, "{start} {until}");
+        assert_eq!(
+            on(&text, "2027-01-01", "2027-02-01").list.len(),
+            3,
+            "{start} {until}"
+        );
     }
 }
 
@@ -551,10 +539,18 @@ fn a_rule_with_too_many_steps_is_refused() {
     ] {
         let found = december(rule);
         assert_eq!(found.refused, [0], "{rule}");
-        let others = ["2026-12-02T00:00:00Z", "2026-12-03T00:00:00Z", "2026-12-10T00:00:00Z"];
+        let others = [
+            "2026-12-02T00:00:00Z",
+            "2026-12-03T00:00:00Z",
+            "2026-12-10T00:00:00Z",
+        ];
         assert_eq!(starts(&found), others, "{rule}");
     }
-    for rule in ["FREQ=SECONDLY;COUNT=3", "FREQ=SECONDLY;UNTIL=19700101T000002Z", "FREQ=HOURLY;UNTIL=20261201T000000Z"] {
+    for rule in [
+        "FREQ=SECONDLY;COUNT=3",
+        "FREQ=SECONDLY;UNTIL=19700101T000002Z",
+        "FREQ=HOURLY;UNTIL=20261201T000000Z",
+    ] {
         assert_eq!(december(rule).refused, [0; 0], "{rule}");
     }
 }
@@ -583,7 +579,13 @@ fn thirty_february_ends() {
 #[test]
 fn the_end_of_the_calendar_ends_a_series() {
     let text = calendar(&["DTSTART:99991230T000000Z\nDURATION:PT1H\nRRULE:FREQ=DAILY;INTERVAL=5"]);
-    let found = occurrences(&text, ts("9999-12-29T00:00:00Z"), Timestamp::MAX, &TimeZone::UTC, LIMIT);
+    let found = occurrences(
+        &text,
+        ts("9999-12-29T00:00:00Z"),
+        Timestamp::MAX,
+        &TimeZone::UTC,
+        LIMIT,
+    );
     assert_eq!(starts(&found), ["9999-12-30T00:00:00Z"]);
 }
 
@@ -593,30 +595,82 @@ fn a_daily_series_from_1900_gives_the_right_days() {
     let found = on(&text, "2027-03-26", "2027-03-30");
     assert_eq!(
         starts(&found),
-        ["2027-03-26T08:00:00Z", "2027-03-27T08:00:00Z", "2027-03-28T07:00:00Z", "2027-03-29T07:00:00Z"]
+        [
+            "2027-03-26T08:00:00Z",
+            "2027-03-27T08:00:00Z",
+            "2027-03-28T07:00:00Z",
+            "2027-03-29T07:00:00Z"
+        ]
     );
     let days = calendar(&["DTSTART;VALUE=DATE:19000101\nRRULE:FREQ=DAILY;INTERVAL=7"]);
-    assert_eq!(starts(&on(&days, "2027-03-26", "2027-04-07")), ["2027-03-29", "2027-04-05"]);
+    assert_eq!(
+        starts(&on(&days, "2027-03-26", "2027-04-07")),
+        ["2027-03-29", "2027-04-05"]
+    );
 }
 
 /// Lines and pieces of rules, so generated text reaches past the first of them.
 const LINES: &[&str] = &[
-    "BEGIN:VCALENDAR", "END:VCALENDAR", "BEGIN:VEVENT", "END:VEVENT", "BEGIN:VALARM", "END:VALARM", "BEGIN:VTIMEZONE",
-    "END:VTIMEZONE", "BEGIN:STANDARD", "END:STANDARD", "TZID:Here", "TZOFFSETTO:+0100", "UID:a",
-    "DTSTART:20260101T090000Z", "DTSTART;TZID=Here:20260101T023000", "DTSTART;VALUE=DATE:20240229",
-    "DTSTART:99991231T235959", "DTSTART:-99990101T000000", "DTEND:20260101T100000Z", "DTEND;VALUE=DATE:20260104",
-    "DURATION:P1DT2H", "DURATION:-P9999999D", "RECURRENCE-ID:20260108T090000Z",
-    "RECURRENCE-ID;RANGE=THISANDFUTURE:20260115T090000Z", "EXDATE:20260102T090000Z", "EXDATE;VALUE=DATE:20260103",
-    "RDATE;VALUE=PERIOD:20260104T090000Z/PT1H", "TRIGGER:-PT15M", "ACTION:DISPLAY", "STATUS:CANCELLED",
+    "BEGIN:VCALENDAR",
+    "END:VCALENDAR",
+    "BEGIN:VEVENT",
+    "END:VEVENT",
+    "BEGIN:VALARM",
+    "END:VALARM",
+    "BEGIN:VTIMEZONE",
+    "END:VTIMEZONE",
+    "BEGIN:STANDARD",
+    "END:STANDARD",
+    "TZID:Here",
+    "TZOFFSETTO:+0100",
+    "UID:a",
+    "DTSTART:20260101T090000Z",
+    "DTSTART;TZID=Here:20260101T023000",
+    "DTSTART;VALUE=DATE:20240229",
+    "DTSTART:99991231T235959",
+    "DTSTART:-99990101T000000",
+    "DTEND:20260101T100000Z",
+    "DTEND;VALUE=DATE:20260104",
+    "DURATION:P1DT2H",
+    "DURATION:-P9999999D",
+    "RECURRENCE-ID:20260108T090000Z",
+    "RECURRENCE-ID;RANGE=THISANDFUTURE:20260115T090000Z",
+    "EXDATE:20260102T090000Z",
+    "EXDATE;VALUE=DATE:20260103",
+    "RDATE;VALUE=PERIOD:20260104T090000Z/PT1H",
+    "TRIGGER:-PT15M",
+    "ACTION:DISPLAY",
+    "STATUS:CANCELLED",
 ];
 const PARTS: &[&str] = &[
-    "INTERVAL=1", "INTERVAL=7", "INTERVAL=65535", "COUNT=3", "COUNT=4294967295", "UNTIL=20270101T000000Z", "UNTIL=20260201",
-    "BYDAY=MO,TU", "BYDAY=-1SU", "BYDAY=5MO", "BYDAY=53WE", "BYMONTHDAY=30,-1", "BYYEARDAY=366,-366", "BYWEEKNO=53,-53",
-    "BYMONTH=2", "BYSETPOS=-1,366", "BYHOUR=0,23", "BYMINUTE=59", "BYSECOND=0,59", "WKST=SU",
+    "INTERVAL=1",
+    "INTERVAL=7",
+    "INTERVAL=65535",
+    "COUNT=3",
+    "COUNT=4294967295",
+    "UNTIL=20270101T000000Z",
+    "UNTIL=20260201",
+    "BYDAY=MO,TU",
+    "BYDAY=-1SU",
+    "BYDAY=5MO",
+    "BYDAY=53WE",
+    "BYMONTHDAY=30,-1",
+    "BYYEARDAY=366,-366",
+    "BYWEEKNO=53,-53",
+    "BYMONTH=2",
+    "BYSETPOS=-1,366",
+    "BYHOUR=0,23",
+    "BYMINUTE=59",
+    "BYSECOND=0,59",
+    "WKST=SU",
 ];
 
 fn rule() -> impl Strategy<Value = String> {
-    let freq = prop::sample::select(&["SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY"][..]);
+    let freq = prop::sample::select(
+        &[
+            "SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY",
+        ][..],
+    );
     let parts = prop::collection::vec(prop::sample::select(PARTS), 0..4);
     (freq, parts).prop_map(|(freq, parts)| format!("RRULE:FREQ={freq};{}", parts.join(";")))
 }

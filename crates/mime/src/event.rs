@@ -12,7 +12,9 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::{Offset, TimeZone};
 use jiff::{SignedDuration, Span, SpanRelativeTo, Timestamp};
 
-use crate::invitation::{Clock, MAX_ID, Moment, Property, Zone, civil, read_lines, shown, unescaped, unfolded, weekday};
+use crate::invitation::{
+    Clock, MAX_ID, Moment, Property, Zone, civil, read_lines, shown, unescaped, unfolded, weekday,
+};
 
 /// The most days and times of day looked at for the series of one text. A daily series since 1900 takes 46,000.
 const MAX_STEPS: u64 = 500_000;
@@ -111,10 +113,11 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
             continue;
         }
         let uid = series.written.uid;
-        let later = calendar.later.get(uid).map(Vec::as_slice).unwrap_or_default();
+        let later = calendar.later.get(uid).map_or_default(Vec::as_slice);
         let excluded = Excluded::read(series, &zones, &window);
         let spare = limit.saturating_add(calendar.changed.len());
-        let Some(times) = series.times(later, &calendar.planned, &excluded, &window, spare, &mut steps) else {
+        let Some(times) = series.times(later, &calendar.planned, &excluded, &window, spare, &mut steps)
+        else {
             refused.push(index);
             continue;
         };
@@ -137,7 +140,12 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
             };
             if let Some((event, starts, ends)) = on {
                 let planned = repeats.then_some(time.planned);
-                found.extend(window.holds(Occurrence { event, planned, starts, ends }));
+                found.extend(window.holds(Occurrence {
+                    event,
+                    planned,
+                    starts,
+                    ends,
+                }));
             }
         }
     }
@@ -153,7 +161,11 @@ pub fn occurrences(text: &str, from: Timestamp, to: Timestamp, zone: &TimeZone, 
     found.sort_by_key(|(at, occurrence)| (*at, occurrence.event));
     found.truncate(limit);
     Occurrences {
-        events: calendar.planned.into_iter().map(|planned| planned.event).collect(),
+        events: calendar
+            .planned
+            .into_iter()
+            .map(|planned| planned.event)
+            .collect(),
         list: found.into_iter().map(|(_, occurrence)| occurrence).collect(),
         refused,
     }
@@ -196,8 +208,9 @@ struct Calendar<'c> {
 
 impl<'c> Calendar<'c> {
     fn read(written: Vec<Written<'c>>, zones: &'c [Zone<'c>], window: &Window<'_>) -> Calendar<'c> {
-        let (changes, series): (Vec<_>, Vec<_>) =
-            written.into_iter().partition(|written| written.occurrence.is_some());
+        let (changes, series): (Vec<_>, Vec<_>) = written
+            .into_iter()
+            .partition(|written| written.occurrence.is_some());
         let mut planned: Vec<Planned> = series
             .into_iter()
             .filter_map(|series| Planned::read(series, zones, window, None))
@@ -214,7 +227,12 @@ impl<'c> Calendar<'c> {
             let Some(change) = Planned::read(change, zones, window, series) else {
                 continue;
             };
-            let Some(since) = change.event.occurrence.as_ref().and_then(|at| window.position(at)) else {
+            let Some(since) = change
+                .event
+                .occurrence
+                .as_ref()
+                .and_then(|at| window.position(at))
+            else {
                 continue;
             };
             let index = planned.len();
@@ -354,7 +372,11 @@ impl<'c> Planned<'c> {
         if until.is_some_and(|until| until < self.at) {
             return Some(Vec::new());
         }
-        let furthest = later.iter().map(|later| later.shift.abs()).max().unwrap_or_default();
+        let furthest = later
+            .iter()
+            .map(|later| later.shift.abs())
+            .max()
+            .unwrap_or_default();
         let lengths = later.iter().map(|later| planned[later.event].length);
         let longest = lengths.chain([self.length]).map(Length::at_most).max()?;
         let after = furthest.saturating_add(MARGIN);
@@ -373,9 +395,16 @@ impl<'c> Planned<'c> {
             .min(cost);
 
         if let Some(until) = until {
-            rule.parts.push(format!("UNTIL={}", until.strftime("%Y%m%dT%H%M%S")));
+            rule.parts
+                .push(format!("UNTIL={}", until.strftime("%Y%m%dT%H%M%S")));
         }
-        let times = by_rule(self.at, &rule.parts.join(";"), from, to, usize::try_from(most).ok()?)?;
+        let times = by_rule(
+            self.at,
+            &rule.parts.join(";"),
+            from,
+            to,
+            usize::try_from(most).ok()?,
+        )?;
         let time = |at| {
             Some(Instance {
                 planned: self.clock.moment(at)?,
@@ -401,29 +430,33 @@ impl<'c> Planned<'c> {
 
     /// The times it has beside its rule.
     fn added<'a>(&'a self, zones: &'a [Zone<'a>]) -> impl Iterator<Item = Instance> + 'a {
-        self.written.added.iter().flat_map(|dates| dates.each()).filter_map(|date| {
-            let (start, end) = match date.value.split_once('/') {
-                Some((start, end)) => (Property { value: start, ..date }, Some(end)),
-                None => (date, None),
-            };
-            let at = self.shows(start, zones)?;
-            let ends = match end {
-                Some(lasts) if lasts.starts_with('P') => {
-                    let clock = start.clock(zones);
-                    Length::read(lasts)?.end(&clock, start.written(&clock)?)
-                }
-                Some(end) => Property { value: end, ..date }.moment(zones),
-                None => None,
-            };
-            Some(Instance {
-                planned: match self.clock {
-                    Clock::Days => Moment::Day(at.date()),
-                    _ => start.moment(zones)?,
-                },
-                at,
-                ends,
+        self.written
+            .added
+            .iter()
+            .flat_map(Property::each)
+            .filter_map(|date| {
+                let (start, end) = match date.value.split_once('/') {
+                    Some((start, end)) => (Property { value: start, ..date }, Some(end)),
+                    None => (date, None),
+                };
+                let at = self.shows(start, zones)?;
+                let ends = match end {
+                    Some(lasts) if lasts.starts_with('P') => {
+                        let clock = start.clock(zones);
+                        Length::read(lasts)?.end(&clock, start.written(&clock)?)
+                    }
+                    Some(end) => Property { value: end, ..date }.moment(zones),
+                    None => None,
+                };
+                Some(Instance {
+                    planned: match self.clock {
+                        Clock::Days => Moment::Day(at.date()),
+                        _ => start.moment(zones)?,
+                    },
+                    at,
+                    ends,
+                })
             })
-        })
     }
 }
 
@@ -460,7 +493,12 @@ impl Later {
     }
 
     /// The event, start and end that `time` of the `series` has by the `change`.
-    fn moved(&self, time: &Instance, series: &Planned<'_>, change: &Planned<'_>) -> Option<(usize, Moment, Moment)> {
+    fn moved(
+        &self,
+        time: &Instance,
+        series: &Planned<'_>,
+        change: &Planned<'_>,
+    ) -> Option<(usize, Moment, Moment)> {
         let clock = match self.same_clock {
             true => &series.clock,
             false => &change.clock,
@@ -484,7 +522,7 @@ impl Excluded {
             times: HashSet::new(),
             count: 0,
         };
-        for date in series.written.excluded.iter().flat_map(|dates| dates.each()) {
+        for date in series.written.excluded.iter().flat_map(Property::each) {
             let clock = date.clock(zones);
             let Some(written) = date.written(&clock) else {
                 continue;
@@ -695,7 +733,8 @@ impl<'t> Rule<'t> {
     /// The most steps it takes to work it out for `span` from its first day, and to find that the next one is after it.
     /// `None` for a rule that may look too long for that one.
     fn cost(&self, span: SignedDuration) -> Option<u64> {
-        let skips_days = self.interval > 1 && self.period * self.interval > DAY.as_secs() && self.period != WEEK;
+        let skips_days =
+            self.interval > 1 && self.period * self.interval > DAY.as_secs() && self.period != WEEK;
         let search = match self.filters {
             0 => 0,
             1 if !skips_days => self.steps(DAY * 366),
@@ -722,12 +761,20 @@ fn by_rule(at: DateTime, rule: &str, from: Timestamp, to: Timestamp, most: usize
     use calcard_next::icalendar::ICalendar;
 
     let at = at.strftime("%Y%m%dT%H%M%S");
-    let text = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:{at}\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n");
+    let text =
+        format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:{at}\nRRULE:{rule}\nEND:VEVENT\nEND:VCALENDAR\n");
     let series = ICalendar::parse(text).ok()?;
     let expanded = series.expand_dates_between(Tz::Floating, from, to, most);
     // One that isn't of a series is the first day of a rule it could not read.
-    let usable = expanded.errors.is_empty() && expanded.events.iter().all(|event| event.series_comp_id.is_some());
-    usable.then(|| expanded.events.iter().map(|event| event.start.datetime()).collect())
+    let usable =
+        expanded.errors.is_empty() && expanded.events.iter().all(|event| event.series_comp_id.is_some());
+    usable.then(|| {
+        expanded
+            .events
+            .iter()
+            .map(|event| event.start.datetime())
+            .collect()
+    })
 }
 
 /// The lines of an event that say something [`Event`] keeps or [`occurrences`] needs.
@@ -802,7 +849,11 @@ fn read_alarm((action, trigger): (Option<&str>, Option<Property<'_>>)) -> Option
         let from_end = trigger
             .param("RELATED")
             .is_some_and(|end| end.eq_ignore_ascii_case("END"));
-        return Some(if from_end { Alarm::End(after) } else { Alarm::Start(after) });
+        return Some(if from_end {
+            Alarm::End(after)
+        } else {
+            Alarm::Start(after)
+        });
     }
     match trigger.moment(&[])? {
         Moment::At(at) => Some(Alarm::At(at)),

@@ -481,7 +481,9 @@ impl<'t> Property<'t> {
     where
         't: 'c,
     {
-        let day = self.param("VALUE").is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"));
+        let day = self
+            .param("VALUE")
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("DATE"));
         if day || self.value.len() == 8 {
             Clock::Days
         } else if self.value.ends_with('Z') {

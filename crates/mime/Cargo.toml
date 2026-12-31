@@ -14,7 +14,7 @@ html2text = { version = "0.17", features = ["css"] }
 html5ever = "0.40"
 # Punycode for the domains whoever approves a send is shown.
 idna = "1"
-# When meetings are. Windows has no time zone database of its own, so only there one is built in.
+# When meetings are. The system's time zones come first; calcard-next builds a copy in for where there are none.
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 # Without default features: the generated Message-ID must not carry the local hostname.
 mail-builder = { version = "2", default-features = false }
