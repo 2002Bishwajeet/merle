@@ -18,6 +18,7 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 use jiff::tz::TimeZone;
+use mail_service::account::NotKept;
 
 use super::controls::{Group, Row, Standing, labelled, reveal, rows};
 use super::{Check, SettingsEvent, SettingsScreen};
@@ -25,7 +26,7 @@ use crate::account_trouble::Trouble;
 use crate::components::{Avatar, address_line, error_line, initial, muted_line, page_field, small_button};
 use crate::format;
 use crate::gravatar::Missing;
-use crate::mail::{AccountState, NotKept, Status};
+use crate::mail::{AccountState, Status};
 use crate::photo::Photo;
 use crate::photo_dialog;
 use crate::reasons::said;

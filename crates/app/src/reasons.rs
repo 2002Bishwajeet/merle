@@ -6,6 +6,7 @@ use engine::{Action, Error, KeyOrigin, Refusal, RuleRefused, StoreMode, TabRefus
 use gpui_kit::SharedString;
 use mail_mime::Uneditable;
 use mail_pgp::Unusable;
+use mail_service::account::NotKept;
 use mail_service::compose::{KeyFix, KeyLack, Note, Unsendable};
 use mail_service::meeting::NotAnswered;
 use mail_service::openpgp::{Found, Lookup, LookupFailed};
@@ -15,7 +16,6 @@ use mail_service::{NotSent, Stopped, Unprotected, homebase};
 use mail_store::{PasswordError, Place, Skipped, Unimportable};
 
 use crate::format;
-use crate::mail::NotKept;
 use crate::openpgp::origin_label;
 use crate::photo::NoPhoto;
 use crate::texts::{listed, paragraph};

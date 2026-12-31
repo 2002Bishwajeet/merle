@@ -32,15 +32,13 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use mail_render::{Bytes, Sheet};
+use mail_service::notice::{self, Body, Title};
 
-use crate::mail::AccountState;
 use crate::{Mail, format};
 
 /// More notifications than this on screen close the oldest: on Linux each one holds a D-Bus
 /// connection.
 const MAX_SHOWN: usize = 5;
-/// How many of a summary's messages, from the newest, are looked up for the senders it names.
-const SENDERS_AMONG: usize = 50;
 /// How often a quiet time looks whether it is over. A timer stands still while the computer sleeps, so
 /// one set for the end would come late.
 const CLOCK_CHECK: Duration = Duration::from_secs(60);
@@ -1018,93 +1016,44 @@ pub(crate) fn sample(
 }
 
 fn notice(alert: Alert, cx: &App) -> Notice {
-    let names_senders = alert.shows != NotifyShows::OnlyThatMailCame;
     let kept = crate::kept_mail(cx).map(|kept| kept.read(cx));
-    let account = |key: MailKey| {
-        kept.filter(|kept| names_senders || kept.accounts().len() > 1)
-            .and_then(|kept| account_of(key, kept))
-    };
-    let (title, body, opens) = match alert.kind {
-        AlertKind::Message { key, .. } if !names_senders => {
-            let title = match account(key) {
-                None => text!("notify.new_mail"),
-                Some(account) => text!("notify.new_mail_in", account = account),
-            };
-            (title.into(), String::new(), Request::Open(Some(key)))
-        }
-        AlertKind::Message {
-            key,
-            from,
-            subject,
-            encrypted,
-        } => {
-            let body = if alert.shows == NotifyShows::SenderOnly {
-                String::new()
-            } else if encrypted {
-                text!("notify.encrypted").into()
-            } else {
-                format::subject(subject.as_deref())
-            };
-            (format::sender(from.as_ref()), body, Request::Open(Some(key)))
-        }
-        AlertKind::Summary { mail } => {
-            let senders = kept
-                .filter(|_| names_senders)
-                .map_or_default(|kept| senders_of(&mail, kept));
-            (
-                summary_title(mail.len(), mail.first().and_then(|&key| account(key))),
-                summary_body(&senders),
-                Request::OpenNewest(mail),
-            )
-        }
-    };
+    let accounts: Vec<_> = kept
+        .into_iter()
+        .flat_map(|kept| kept.accounts().iter().map(|state| &state.account))
+        .collect();
+    let (title, body) = notice::words(&alert, &accounts, kept.map(Mail::store));
     Notice {
         id: alert.id,
-        title,
-        body,
+        title: title_text(title),
+        body: body_text(body),
         sound: alert.sound,
-        opens,
+        opens: match alert.kind {
+            AlertKind::Message { key, .. } => Request::Open(Some(key)),
+            AlertKind::Summary { mail } => Request::OpenNewest(mail),
+        },
     }
 }
 
-fn account_of(key: MailKey, kept: &Mail) -> Option<String> {
-    let mut accounts = kept.accounts().iter();
-    accounts
-        .find(|state| state.account.id == key.account)
-        .map(AccountState::label)
-}
-
-/// Up to three senders of `mail`, each once: two to name, and whether there are others.
-fn senders_of(mail: &[MailKey], kept: &Mail) -> Vec<String> {
-    let mut senders = Vec::new();
-    for key in mail.iter().take(SENDERS_AMONG) {
-        let message = kept.store().message_at(key.mailbox, key.uid).ok().flatten();
-        let Some(from) = message.and_then(|message| message.envelope.from.into_iter().next()) else {
-            continue;
-        };
-        let sender = format::sender(Some(&from));
-        if !senders.contains(&sender) {
-            senders.push(sender);
-        }
-        if senders.len() == 3 {
-            break;
-        }
-    }
-    senders
-}
-
-fn summary_title(count: usize, account: Option<String>) -> String {
-    match account {
-        None => plural!("notify.new", count),
-        Some(account) => plural!("notify.new_in", count, account = account),
+fn title_text(title: Title) -> String {
+    match title {
+        Title::From(from) => return format::sender(from.as_ref()),
+        Title::NewMail(None) => text!("notify.new_mail"),
+        Title::NewMail(Some(account)) => text!("notify.new_mail_in", account = account),
+        Title::NewMessages(count, None) => plural!("notify.new", count),
+        Title::NewMessages(count, Some(account)) => plural!("notify.new_in", count, account = account),
     }
     .into()
 }
 
-fn summary_body(senders: &[String]) -> String {
-    match senders {
-        [first, second, _, ..] => text!("notify.and_others", first = first, second = second).into(),
-        senders => senders.join(", "),
+fn body_text(body: Body) -> String {
+    match body {
+        Body::Nothing => String::new(),
+        Body::Encrypted => text!("notify.encrypted").into(),
+        Body::Subject(subject) => format::subject(subject.as_deref()),
+        Body::Senders(senders) => match senders.as_slice() {
+            [first, second, _, ..] => text!("notify.and_others", first = first, second = second).into(),
+            senders => senders.join(", "),
+        },
     }
 }
 
@@ -1488,9 +1437,9 @@ mod tests {
     fn a_summary_counts_its_messages_and_names_its_account() {
         assert_eq!(
             [
-                summary_title(1, Some("Work".into())),
-                summary_title(5, Some("Work".into())),
-                summary_title(3, None),
+                title_text(Title::NewMessages(1, Some("Work".into()))),
+                title_text(Title::NewMessages(5, Some("Work".into()))),
+                title_text(Title::NewMessages(3, None)),
             ],
             [
                 "1 new message in Work",

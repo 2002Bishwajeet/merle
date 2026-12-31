@@ -19,10 +19,12 @@ use tempfile::TempDir;
 use crate::outbox::Submission;
 use crate::{Login, runtime};
 
+mod account;
 mod download;
 mod fetch;
 mod inbox;
 mod meeting;
+mod notice;
 mod outbox;
 mod worker;
 
