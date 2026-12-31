@@ -558,7 +558,12 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn decode_a_senders_picture_and_report_growth() {
-        let small = [ImageFormat::Png, ImageFormat::Jpeg].map(|format| encoded(&wide(160, 16), format));
+        let mut small = vec![
+            encoded(&wide(160, 16), ImageFormat::Png),
+            encoded(&wide(160, 16), ImageFormat::Jpeg),
+            crate::thumbnail::tests::interlaced(&wide(16, 16).into_rgb8()),
+        ];
+        small.extend([1, 3, 4].map(|channels| with_profile_parts(&progressive(16, 16, channels), 1, 16)));
         crate::thumbnail::tests::report_growth(&small, |encoded| {
             sender_png(&encoded).map_or(0, |png| green_square(&png).0)
         });
