@@ -661,10 +661,10 @@ fn an_encrypted_message_opens_with_a_p384_key_and_with_a_curve25519_one() {
             protection.key.unwrap().fingerprint,
             alice.public_key().fingerprint().0
         );
-        let Body::Text { paragraphs } = arrived.body else {
+        let Body::Html { page } = arrived.body else {
             panic!("{kind}: {:?}", arrived.body);
         };
-        assert!(paragraphs.join("\n").contains("See you Thursday"));
+        assert!(page.contains("See you Thursday"), "{kind}: {page}");
     }
 }
 
