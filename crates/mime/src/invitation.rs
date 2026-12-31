@@ -426,6 +426,14 @@ impl Clock<'_> {
         }
     }
 
+    /// How much work it is to tell when it shows a time, for each of which a described zone goes through its rules.
+    pub(crate) fn steps(&self) -> usize {
+        match self {
+            Clock::Described(zone, _) if !zone.unclear => 1 + zone.each_year.len(),
+            _ => 1,
+        }
+    }
+
     /// When it shows `at`.
     pub(crate) fn moment(&self, at: DateTime) -> Option<Moment> {
         let (known, zone) = match self {

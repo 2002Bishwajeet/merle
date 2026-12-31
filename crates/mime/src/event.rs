@@ -386,7 +386,8 @@ impl<'c> Planned<'c> {
 
     /// The times its rule plans about the window, or its only one without a rule: all that can be on in it, when they
     /// take the time and length of one of `later`. `None` when the rule can't be read or takes too many steps, which
-    /// are taken from `steps`, those left for the text. `spare` is how many can be needed without counting those `excluded` or outside the window.
+    /// are taken from `steps`, those left for the text. `spare` is how many can be needed without counting those
+    /// `excluded` or outside the window.
     fn times(
         &self,
         later: &[Later],
@@ -412,8 +413,8 @@ impl<'c> Planned<'c> {
             .map(|later| later.shift.abs())
             .max()
             .unwrap_or_default();
-        let lengths = later.iter().map(|later| planned[later.event].length);
-        let longest = lengths.chain([self.length]).map(Length::at_most).max()?;
+        let changes = || later.iter().map(|later| &planned[later.event]).chain([self]);
+        let longest = changes().map(|event| event.length.at_most()).max()?;
         let after = furthest.saturating_add(MARGIN);
         let before = after.saturating_add(longest);
         let from = window.from.saturating_add(-before).ok()?;
@@ -436,7 +437,8 @@ impl<'c> Planned<'c> {
         }
         let most = spare.saturating_add(usize::try_from(about).ok()?);
         let times = by_rule(self.at, &rule.parts, until, (from, to), most)?;
-        *steps = steps.saturating_sub(u64::try_from(times.len()).ok()?);
+        let each = changes().map(|event| event.clock.steps()).max()?;
+        *steps = steps.checked_sub(u64::try_from(times.len().saturating_mul(each)).ok()?)?;
         Some(times)
     }
 

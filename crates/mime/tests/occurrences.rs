@@ -664,11 +664,11 @@ fn a_big_time_zone_ends() {
         days[1].join(",")
     );
     let event = "DTSTART;TZID=Here:20240101T120000\nRRULE:FREQ=HOURLY;COUNT=8000";
-    let read = |zone: &str| {
+    let read = |zone: &str, event: &str| {
         let text = calendar(&[event; 5]).replace("VERSION:2.0\r\n", zone);
         on(&text, "2024-01-01", "2025-01-01")
     };
-    let found = read(&zone);
+    let found = read(&zone, event);
     assert_eq!((found.list.len(), found.refused.len()), (LIMIT, 0));
     let times = starts(&found);
     let mut hours = times.iter().step_by(5).map(String::as_str);
@@ -685,8 +685,10 @@ fn a_big_time_zone_ends() {
             yearly.repeat(changes)
         )
     };
-    assert_eq!(starts(&read(&zone(20)))[0], "2024-01-01T11:00:00Z");
-    assert_eq!(starts(&read(&zone(5_000)))[0], "2024-01-01T12:00:00 Here");
+    assert_eq!(starts(&read(&zone(20), event))[0], "2024-01-01T11:00:00Z");
+    assert_eq!(starts(&read(&zone(5_000), event))[0], "2024-01-01T12:00:00 Here");
+    let seconds = "DTSTART;TZID=Here:20240101T120000\nRRULE:FREQ=SECONDLY;COUNT=40000";
+    assert_eq!(read(&zone(60), seconds).refused, [0, 1, 2, 3, 4]);
 }
 
 #[test]
