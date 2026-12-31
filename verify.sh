@@ -36,4 +36,4 @@ grep -Eq '^    calendar\) ' scripts/fuzz.sh
 # "No type of calcard-next is public." It is named only inside the body of one private function, so nothing else can
 # name its types.
 test "$(grep -rl calcard_next --include='*.rs' crates)" = crates/mime/src/event.rs
-! grep -nE '^\S.*calcard_next' crates/mime/src/event.rs
+if grep -nE '^\S.*calcard_next' crates/mime/src/event.rs; then exit 1; fi

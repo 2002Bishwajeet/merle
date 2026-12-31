@@ -1,3 +1,9 @@
 ts	phase	decision	why	evidence	result
 2026-12-31T15:07:30+05:30	start	branch existed at a commit of main with no work	nothing to continue	318b6188	merged origin/main
 2026-12-31T15:07:30+05:30	design	calcard-next only expands the rule on the series' own clock; zones, EXDATE, RDATE and overrides are ours	its TzResolver maps Outlook names and unknown zones differently from invitations; its casts truncate BYHOUR=257 and INTERVAL=65537	calcard-next-4.0.0 src/icalendar/timezone.rs:28, parser.rs:749	one private function touches it
+2026-12-31T15:58:47+05:30	implement	steps are bounded per text (500,000) with a flat charge for rules that may never match again	calcard-next searches to the year 9999 for a day that never comes: up to 66 ms a rule in a release build	crates/mime/src/event.rs Rule::cost	daily from 1900 takes 18 ms, every-second from 1970 is refused before the call
+2026-12-31T15:58:47+05:30	implement	a refused series is named in Occurrences::refused, the other events of the text still show	one bad series must not hide the rest	crates/mime/tests/occurrences.rs a_rule_with_too_many_steps_is_refused	pass
+2026-12-31T15:58:47+05:30	implement	cancelled occurrences are returned with their state, not dropped	the design shows them struck through	docs/design/calendar.md:94	pass
+2026-12-31T15:58:47+05:30	verify	3,000 random rules compared with python-dateutil	beyond the checked-in cases	scratch run, not committed	differ only in every-minute rules on some days, which are refused
+2026-12-31T15:58:47+05:30	verify	fuzzed the calendar target for 300 s from a package with only mail-mime	scripts/fuzz.sh builds every target's crates and was ended by the memory cap while compiling	14,518 runs	no crash, no unit over 1 s
+2026-12-31T15:58:47+05:30	verify	contract: the last check is an if, not a negated grep	set -e ignores a negated command	.harness/verify.sh	same criterion
