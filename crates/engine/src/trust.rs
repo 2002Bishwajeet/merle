@@ -317,7 +317,8 @@ pub fn can_be_known(email: &str) -> bool {
 }
 
 /// Whether mail from `from` may be signed for by `signer`: the same domain, or one under the other. Without a
-/// list of public suffixes, two domains under a third don't align, as they would in DMARC.
+/// list of public suffixes, two domains under a third don't align, as they would in DMARC, and a domain that
+/// others register names under is signed for by any of them.
 pub fn is_aligned(from: &str, signer: &str) -> bool {
     let holds = |domain: &str, above: &str| above.contains('.') && is_under(domain, above);
     holds(from, signer) || holds(signer, from)
