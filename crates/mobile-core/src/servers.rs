@@ -1,7 +1,8 @@
 //! Which servers an address gets and sends its mail at: looked up, or typed.
 
 use std::net::ToSocketAddrs;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use engine::autoconfig::{Found, Source, lookup};
 use engine::{Provider, TlsMode};
@@ -67,7 +68,16 @@ pub fn find_servers(email: &str) -> Result<FoundServers, MailError> {
 }
 
 pub(crate) fn offline() -> bool {
-    ("autoconfig.thunderbird.net", 443).to_socket_addrs().is_err()
+    answers_yes_within(Duration::from_secs(2), || {
+        ("autoconfig.thunderbird.net", 443).to_socket_addrs().is_err()
+    })
+}
+
+/// A name server that never answers can hold a look-up for a minute, and that isn't proof of being offline.
+fn answers_yes_within(limit: Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (answer, answered) = mpsc::channel();
+    std::thread::spawn(move || drop(answer.send(ask())));
+    answered.recv_timeout(limit).unwrap_or(false)
 }
 
 /// The address typed, without the spaces a keyboard adds around it.
@@ -223,6 +233,16 @@ mod tests {
 
     fn found(imap: (u16, &str), source: Source) -> FoundServers {
         found_at("imap.example.org", imap, source).unwrap()
+    }
+
+    #[test]
+    fn a_network_that_never_answers_does_not_hold_up_signing_in() {
+        let (_held, never) = mpsc::channel::<bool>();
+        assert!(!answers_yes_within(Duration::from_millis(10), move || {
+            never.recv().unwrap_or(true)
+        }));
+        assert!(answers_yes_within(Duration::from_secs(60), || true));
+        assert!(!answers_yes_within(Duration::from_secs(60), || false));
     }
 
     #[test]
