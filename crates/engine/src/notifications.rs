@@ -159,6 +159,12 @@ impl Notifier {
         self.raise(fresh, settings)
     }
 
+    /// All the mail it keeps: queued, on screen or not, and waiting to be filed.
+    pub fn mail(&self) -> Vec<MailKey> {
+        let queued = self.queue.iter().map(|q| q.key);
+        queued.chain(self.waiting.iter().copied()).collect()
+    }
+
     /// The mail that waits to be filed under a category, oldest first.
     pub fn waiting(&self) -> Vec<MailKey> {
         self.waiting.iter().copied().collect()
