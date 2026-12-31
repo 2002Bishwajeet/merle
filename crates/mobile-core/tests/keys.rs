@@ -3,12 +3,14 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use mail_pgp::testing::TestKey;
+use engine::{Envelope, Flags, MailboxId, MessageSummary, Uid};
+use mail_pgp::PublicKey;
+use mail_pgp::testing::{TestKey, encrypted_text};
 use mail_service::openpgp::Keys;
 use mail_store::{Key, Store};
 use mobile_core::{
-    EncryptionSettings, FolderRole, KeyDecision, KeyDeletion, MailError, MailStore, OwnKeyRow, OwnKeyState,
-    OwnKeyStep, TheirKeyState,
+    EncryptionSettings, FolderRole, KeyDecision, KeyDeletion, MailError, MailStore, NamedAddress, OtherKey,
+    OwnKeyRow, OwnKeyState, OwnKeyStep, TheirKeyState,
 };
 use tempfile::TempDir;
 
@@ -29,6 +31,25 @@ fn samples() -> (TempDir, Arc<MailStore>) {
 fn beside(directory: &TempDir) -> Store {
     let path = directory.path().join("mail.db");
     Store::open(&path, &Key::from_bytes([0x11; 32])).unwrap()
+}
+
+/// Has a sync store an email with `text` in the inbox, under the number `uid`.
+fn arrives(directory: &TempDir, store: &MailStore, uid: u32, text: &str) {
+    let mut folders = store.folders().unwrap().into_iter();
+    let inbox = folders.find(|folder| folder.role == FolderRole::Inbox).unwrap();
+    let summary = MessageSummary {
+        uid: Uid::new(uid).unwrap(),
+        flags: Flags::default(),
+        envelope: Envelope {
+            message_id: Some(format!("{uid}@example.org")),
+            ..Envelope::default()
+        },
+        modseq: None,
+    };
+    let mut beside = beside(directory);
+    let ids = beside.add_messages(MailboxId(inbox.id), &[summary]).unwrap();
+    let raw = format!("Content-Type: text/plain\n\n{text}").replace('\n', "\r\n");
+    beside.save_body(ids[0], raw.as_bytes()).unwrap();
 }
 
 fn beas(store: &MailStore) -> OwnKeyRow {
@@ -129,6 +150,11 @@ fn a_new_key_takes_over_and_one_can_be_put_first_extended_and_copied() {
     store.set_key_expiry(old.clone(), None).unwrap();
     assert_eq!(beas(&store).key.unwrap().expires, None);
 
+    assert_eq!(
+        why(store.set_key_expiry(old.clone(), Some(u32::MAX))),
+        "Pick an earlier day."
+    );
+
     let public = store.own_public_key(&old).unwrap();
     assert!(public.starts_with("-----BEGIN PGP PUBLIC KEY BLOCK-----"));
     assert_eq!(
@@ -138,13 +164,25 @@ fn a_new_key_takes_over_and_one_can_be_put_first_extended_and_copied() {
 }
 
 #[test]
-fn deleting_a_key_says_first_what_mail_is_lost_with_it() {
+fn an_older_copy_of_a_key_is_refused_in_words() {
     let (_directory, store) = samples();
+    let older = TestKey::new(&[BEA]);
+    let newer = older.clone().renew_encryption_subkey(1);
+    let import = |key: &TestKey| store.import_own_key(key.to_armored(), String::new());
+    import(&older).unwrap();
+    import(&newer).unwrap();
+    assert_eq!(why(import(&older)), "You already have a newer copy of this key.");
+}
+
+#[test]
+fn deleting_a_key_says_first_what_mail_is_lost_with_it() {
+    let (directory, store) = samples();
     let key = fingerprint(&beas(&store));
     let told = store.key_deletion(&key).unwrap();
     assert_eq!(
         told,
         KeyDeletion {
+            fingerprint: key.clone(),
             emails: 2,
             unsure: 0,
             backed_up: false,
@@ -161,13 +199,46 @@ fn deleting_a_key_says_first_what_mail_is_lost_with_it() {
         "{words}"
     );
 
-    let less = KeyDeletion {
-        emails: 1,
-        ..told.clone()
+    let refused = |told: &KeyDeletion| why(store.delete_own_key(&key, told));
+    let more = "More mail that needs this key has come since. Look again at what you would lose.";
+    let public = mail_service::openpgp::own_keys(&beside(&directory))
+        .unwrap()
+        .remove(0);
+    assert_eq!(public.fingerprint().0, key);
+    let hidden = || encrypted_text("Hi", &[], &[&public]);
+    arrives(&directory, &store, 9001, &hidden());
+    assert_eq!(refused(&told), more);
+    let told = store.key_deletion(&key).unwrap();
+    assert_eq!((told.emails, told.unsure), (2, 1));
+    assert!(
+        told.words.starts_with(
+            "2 emails on this phone can only be read with this key. 1 email doesn't say which key it needs. There may"
+        ),
+        "{}",
+        told.words
+    );
+    arrives(&directory, &store, 9002, &hidden());
+    let introduction = "Read this once you are home. ".repeat(10);
+    let block = encrypted_text("Hi", &[&public], &[]);
+    arrives(&directory, &store, 9003, &format!("{introduction}\n\n{block}"));
+    let latest = store.key_deletion(&key).unwrap();
+    assert_eq!((latest.emails, latest.unsure), (3, 2));
+    assert!(
+        latest.words.starts_with(
+            "3 emails on this phone can only be read with this key. 2 emails don't say which key they need. There may"
+        ),
+        "{}",
+        latest.words
+    );
+    let less = KeyDeletion { unsure: 2, ..told };
+    assert_eq!(refused(&less), more);
+    let other = KeyDeletion {
+        fingerprint: "AB12".to_owned(),
+        ..latest.clone()
     };
     assert_eq!(
-        why(store.delete_own_key(&key, &less)),
-        "More mail that needs this key has come since. Look again at what you would lose."
+        refused(&other),
+        "That was about another key. Look again at what you would lose."
     );
     let opens = || {
         let mut folders = store.folders().unwrap().into_iter();
@@ -186,7 +257,7 @@ fn deleting_a_key_says_first_what_mail_is_lost_with_it() {
             .decrypted
     };
     assert!(opens(), "a refused deletion deletes nothing");
-    store.delete_own_key(&key, &told).unwrap();
+    store.delete_own_key(&key, &latest).unwrap();
     assert!(!opens());
     assert_eq!(beas(&store).state, OwnKeyState::NoKey);
     assert_eq!(
@@ -303,7 +374,7 @@ fn a_contacts_key_is_copied_removed_and_imported_again() {
     store.remove_their_key(INES).unwrap();
     assert_eq!(why(store.their_key(INES)), "No key is kept for ines@example.org.");
     assert_eq!(
-        store.import_their_key(&armored).unwrap(),
+        store.import_their_key(&armored, vec![INES.to_owned()]).unwrap(),
         "Imported the key for ines@example.org."
     );
     let ines = store.their_key(INES).unwrap();
@@ -312,20 +383,80 @@ fn a_contacts_key_is_copied_removed_and_imported_again() {
         (TheirKeyState::Checked, "imported")
     );
 
-    let both = TestKey::new(&[INES, "ines@work.example"]).public_key();
-    assert_eq!(
-        store.import_their_key(&both.to_armored().unwrap()).unwrap(),
-        "Imported the key for ines@work.example. Kept the other keys of ines@example.org."
-    );
-    assert_eq!(
-        why(store.import_their_key("hello")),
-        "That isn't an armored public key."
-    );
     let secret = TestKey::new(&[INES]).to_armored();
+    let refused = |armored: &str| {
+        let importing = store.import_their_key(armored, vec![INES.to_owned()]);
+        [why(store.their_key_to_import(armored)), why(importing)]
+    };
+    assert_eq!(refused("hello"), ["That isn't an armored public key."; 2]);
     assert_eq!(
-        why(store.import_their_key(&secret)),
-        "That is a secret key. Import it with your own keys."
+        refused(&secret),
+        ["That is a secret key. Import it with your own keys."; 2]
     );
+}
+
+#[test]
+fn a_key_is_imported_only_for_the_addresses_that_were_confirmed() {
+    const NOOR: &str = "noor@example.org";
+    const OLGA: &str = "olga@example.org";
+    const PIA: &str = "pia@example.org";
+    let (_directory, store) = samples();
+    let import = |key: &PublicKey, confirmed: &[&str]| {
+        let confirmed = confirmed.iter().copied().map(str::to_owned).collect();
+        store.import_their_key(&key.to_armored().unwrap(), confirmed)
+    };
+    let olgas = TestKey::new(&[OLGA]).public_key();
+    import(&olgas, &[OLGA]).unwrap();
+
+    let named = TestKey::new(&[PIA, OLGA, NOOR]).public_key();
+    let asked = store.their_key_to_import(&named.to_armored().unwrap()).unwrap();
+    assert_eq!(asked.fingerprint, named.fingerprint().0);
+    assert_eq!(asked.groups.concat(), asked.fingerprint);
+    let address = |email: &str, other| NamedAddress {
+        email: email.to_owned(),
+        other,
+    };
+    let checked = OtherKey {
+        fingerprint: olgas.fingerprint().0,
+        state: TheirKeyState::Checked,
+        words: "Has another key, which you checked.".to_owned(),
+    };
+    assert_eq!(
+        asked.addresses,
+        [
+            address(NOOR, None),
+            address(OLGA, Some(checked)),
+            address(PIA, None)
+        ]
+    );
+    let kept = || {
+        [NOOR, OLGA, PIA].map(|email| {
+            let key = store.their_key(email).ok()?;
+            Some((key.in_use.fingerprint, key.row.state))
+        })
+    };
+    let checked = |key: &PublicKey| Some((key.fingerprint().0, TheirKeyState::Checked));
+    assert_eq!(kept(), [None, checked(&olgas), None], "asking keeps nothing");
+
+    assert_eq!(why(import(&named, &[])), "Choose whose key it is.");
+    assert_eq!(
+        why(import(&named, &[PIA, HUGO])),
+        "The key doesn't name hugo@example.org."
+    );
+    assert_eq!(kept(), [None, checked(&olgas), None], "all or none");
+
+    let told = import(&named, &[PIA]).unwrap();
+    assert_eq!(told, "Imported the key for pia@example.org.");
+    assert_eq!(kept(), [None, checked(&olgas), checked(&named)]);
+
+    let newer = TestKey::new(&[OLGA]).public_key();
+    let asked = store.their_key_to_import(&newer.to_armored().unwrap()).unwrap();
+    assert!(
+        asked.addresses[0].other.is_some(),
+        "a key for one address says so too"
+    );
+    import(&newer, &[OLGA]).unwrap();
+    assert_eq!(kept(), [None, checked(&newer), checked(&named)]);
 }
 
 #[test]

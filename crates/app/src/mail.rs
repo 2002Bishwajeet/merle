@@ -999,8 +999,12 @@ impl Mail {
         cx.background_spawn(async move {
             let _importing = importing;
             let mut store = Store::open(&database, &key).map_err(said)?;
-            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store))
-                .map_err(|_| text!("keys.secret_not_imported").into())
+            mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store)).map_err(|error| {
+                match error {
+                    mail_pgp::Error::OlderCopy => said(error),
+                    _ => text!("keys.secret_not_imported").into(),
+                }
+            })
         })
     }
 

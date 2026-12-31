@@ -653,22 +653,12 @@ impl Store {
         inflated_body(&self.conn, id)
     }
 
-    /// Up to `limit` messages after `after` whose body is stored, and which their header or the start of their
-    /// text says are encrypted.
-    pub fn encrypted_bodies(&self, after: MessageId, limit: usize) -> Result<Vec<MessageId>> {
-        let encrypted = mark_bits(HeaderMarks {
-            encrypted: true,
-            ..HeaderMarks::default()
-        });
+    /// Up to `limit` messages after `after` whose body is stored.
+    pub fn messages_with_body(&self, after: MessageId, limit: usize) -> Result<Vec<MessageId>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM messages m WHERE id > ?1
-                 AND (header_marks & ?2 OR snippet LIKE '%-----BEGIN PGP MESSAGE-----%')
-                 AND EXISTS (SELECT 1 FROM bodies WHERE message_id = m.id)
-             ORDER BY id LIMIT ?3",
+            "SELECT message_id FROM bodies WHERE message_id > ?1 ORDER BY message_id LIMIT ?2",
         )?;
-        let ids = stmt.query_map(params![after.0, encrypted, limit], |row| {
-            row.get(0).map(MessageId)
-        })?;
+        let ids = stmt.query_map(params![after.0, limit], |row| row.get(0).map(MessageId))?;
         Ok(ids.collect::<rusqlite::Result<_>>()?)
     }
 

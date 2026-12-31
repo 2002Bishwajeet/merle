@@ -8,8 +8,8 @@ use std::time::{Duration, SystemTime};
 use common::{MemoryStore, address, draft};
 use mail_pgp::testing::{Subkey, TestKey, day};
 use mail_pgp::{
-    Error, Fingerprint, Protection, PublicKey, SignatureStatus, Unusable, open, own_encryption_key,
-    own_signing_key, protect, public_keys, set_expiry,
+    Error, Fingerprint, Protection, PublicKey, SignatureStatus, Unusable, import_secret_key, open,
+    own_encryption_key, own_signing_key, protect, public_keys, set_expiry,
 };
 use pgp::composed::{Deserializable, SignedSecretKey};
 use pgp::ser::Serialize;
@@ -529,4 +529,22 @@ fn an_expiry_that_would_not_extend_the_key_is_refused() {
         ]
     );
     assert_eq!(store.0, before);
+}
+
+#[test]
+fn an_older_copy_of_a_key_does_not_replace_one_with_more_subkeys() {
+    let mut store = MemoryStore::default();
+    let older = ann();
+    let newer = older.clone().renew_encryption_subkey(1);
+    older.save(&mut store);
+    newer.save(&mut store);
+    let kept = store.0.clone();
+
+    let refused = import_secret_key(&older.to_armored(), "", &mut store);
+    assert_eq!(refused.unwrap_err(), Error::OlderCopy);
+    assert_eq!(store.0, kept);
+
+    newer.save(&mut store);
+    ann().save(&mut store);
+    assert_eq!(store.0.len(), 2, "the same copy and another key are taken");
 }

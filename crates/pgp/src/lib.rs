@@ -43,6 +43,9 @@ pub enum Error {
     OtherKey(String, String),
     #[error("two copies of the key {0} are too large to merge")]
     KeyTooLarge(String),
+    /// The key is kept with a secret subkey this copy lacks, and which would be gone with the mail only it opens.
+    #[error("You already have a newer copy of this key.")]
+    OlderCopy,
     #[error("key {0} cannot encrypt")]
     NoEncryptionSubkey(String),
     #[error("key store: {0}")]

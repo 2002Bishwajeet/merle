@@ -1,6 +1,6 @@
 use std::io::Read;
 
-use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, parse, pgp_payload};
+use mail_mime::{Attachment, ParsedMessage, Pgp, PgpPayload, html_to_text, parse, pgp_payload};
 use pgp::composed::{CleartextSignedMessage, Deserializable, DetachedSignature, Esk, Message};
 use pgp::packet::{PublicKeyEncryptedSessionKey, Signature};
 use pgp::types::{KeyDetails, Password};
@@ -127,19 +127,16 @@ pub struct EncryptedTo {
 }
 
 /// Which of `keys` the raw message is encrypted to, read without opening it. `None` when it isn't encrypted with
-/// OpenPGP, or says nothing that can be read.
+/// OpenPGP, or says nothing that can be read. An armored block in its HTML counts too, which [`open`] leaves as it is
+/// but another app can open.
 pub fn encrypted_to(raw: &[u8], keys: &[PublicKey]) -> Option<EncryptedTo> {
     let outer = parse(raw);
-    let data = match outer.pgp? {
-        Pgp::MimeEncrypted => match pgp_payload(raw)? {
-            PgpPayload::Encrypted(data) => data,
-            PgpPayload::Signed { .. } => return None,
-        },
-        Pgp::InlineEncrypted => {
-            let block = armored_block(outer.text.as_deref()?, MESSAGE_BEGIN, MESSAGE_END);
-            block.ok()?.as_bytes().to_vec()
-        }
-        Pgp::MimeSigned | Pgp::InlineSigned => return None,
+    let data = if let Some(PgpPayload::Encrypted(data)) = pgp_payload(raw) {
+        data
+    } else {
+        let texts = [outer.text, outer.html.as_deref().map(html_to_text)];
+        let block = |text: &String| Some(armored_block(text, MESSAGE_BEGIN, MESSAGE_END).ok()?.to_owned());
+        texts.iter().flatten().find_map(block)?.into_bytes()
     };
     let (message, _) = Message::from_reader(data.as_slice()).ok()?;
     let Message::Encrypted { esk, .. } = message else {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use engine::Address;
-use jiff::{ToSpan as _, ZonedDateTime};
+use jiff::{Span, ZonedDateTime};
 use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::keyring::{self, Backup, Certified, KeyState, KeyStep, OwnKey, OwnKeys, holds_secret_key};
 use mail_service::openpgp::{Keys, own_keys};
@@ -48,10 +48,11 @@ pub enum OwnKeyStep {
     Extend,
 }
 
-/// An account and the key its mail uses, or a key that only opens old mail.
+/// An account and the key of its default identity, or another key of the user's.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct OwnKeyRow {
-    /// None for a key no account's mail uses.
+    /// The default identity of the account. None for any other key, one that mail from another identity uses
+    /// included: `usage` says whether it is in use.
     pub owner: Option<Person>,
     pub key: Option<OwnKeyDetails>,
     pub state: OwnKeyState,
@@ -82,6 +83,8 @@ pub struct OwnKeyDetails {
 /// What is lost when a key of the user's is deleted.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct KeyDeletion {
+    /// The key it is about.
+    pub fingerprint: String,
     /// Emails on this phone that no other key of the user's opens.
     pub emails: u64,
     /// Emails on this phone that don't say which key they need.
@@ -181,8 +184,11 @@ impl MailStore {
         }
         let mut store = Store::open(&self.place.0, &self.place.1)?;
         let key = mail_pgp::import_secret_key(&armored, &passphrase, &mut Keys(&mut store));
-        let key = key.map_err(|_| {
-            cannot("Couldn't import the key. Check its passphrase, and that it is an armored secret key.")
+        let key = key.map_err(|error| match error {
+            mail_pgp::Error::OlderCopy => cannot(&error.to_string()),
+            _ => {
+                cannot("Couldn't import the key. Check its passphrase, and that it is an armored secret key.")
+            }
         })?;
         Ok(key.fingerprint().0)
     }
@@ -216,15 +222,20 @@ impl MailStore {
         }))
     }
 
-    /// What is lost once the key is deleted, to ask before [`MailStore::delete_own_key`]. Goes through all encrypted
-    /// mail on this phone.
+    /// What is lost once the key is deleted, to ask before [`MailStore::delete_own_key`]. Both go through all mail on
+    /// this phone, which can take a while.
     pub fn key_deletion(&self, fingerprint: &str) -> Result<KeyDeletion, MailError> {
         deletion(&Store::open(&self.place.0, &self.place.1)?, fingerprint)
     }
 
     /// Deletes a secret key of the user's for good, once the person agreed to lose what they were `shown`. Refused
-    /// when it is more by now.
+    /// when it is more by now, or was about another key.
     pub fn delete_own_key(&self, fingerprint: &str, shown: &KeyDeletion) -> Result<(), MailError> {
+        if shown.fingerprint != fingerprint {
+            return Err(cannot(
+                "That was about another key. Look again at what you would lose.",
+            ));
+        }
         let mut store = Store::open(&self.place.0, &self.place.1)?;
         let now = deletion(&store, fingerprint)?;
         if now.emails > shown.emails || now.unsure > shown.unsure {
@@ -255,14 +266,15 @@ fn deletion(store: &Store, fingerprint: &str) -> Result<KeyDeletion, MailError> 
     };
     let unsure = match lost.unsure {
         0 => "",
-        1 => " 1 more doesn't say which key it needs.",
-        emails => &format!(" {emails} more don't say which key they need."),
+        1 => " 1 email doesn't say which key it needs.",
+        emails => &format!(" {emails} emails don't say which key they need."),
     };
     let backup = match backed_up {
         true => "Only your backup can bring the key back.",
         false => "It was never backed up, so nothing can bring the key back.",
     };
     Ok(KeyDeletion {
+        fingerprint: key.0,
         emails: count(lost.messages),
         unsure: count(lost.unsure),
         backed_up,
@@ -273,7 +285,8 @@ fn deletion(store: &Store, fingerprint: &str) -> Result<KeyDeletion, MailError> 
 }
 
 fn in_years(years: u32) -> Result<SystemTime, MailError> {
-    let until = ZonedDateTime::now().checked_add(i64::from(years).years()).ok();
+    let span = Span::new().try_years(years).ok();
+    let until = span.and_then(|span| ZonedDateTime::now().checked_add(span).ok());
     until
         .and_then(|until| until.try_into().ok())
         .ok_or_else(|| cannot("Pick an earlier day."))

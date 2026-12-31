@@ -5,9 +5,11 @@ use std::num::NonZero;
 use std::time::SystemTime;
 
 use pgp::composed::{
-    ArmorOptions, EncryptionCaps, KeyType, SecretKeyParamsBuilder, SignedSecretKey, SubkeyParamsBuilder,
+    ArmorOptions, EncryptionCaps, KeyType, MessageBuilder, SecretKeyParamsBuilder, SignedSecretKey,
+    SubkeyParamsBuilder,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
+use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{
     KeyFlags, PacketTrait as _, SignatureConfig, SignatureType, Subpacket, SubpacketData, UserAttribute,
     UserId,
@@ -27,6 +29,26 @@ pub fn secret_parts(key: &[u8]) -> Vec<[u8; 16]> {
         .filter(|part| !public.windows(16).any(|window| window == *part))
         .copied()
         .collect()
+}
+
+/// `text` encrypted to the `named` keys and to the `hidden` ones, which it doesn't name; armored.
+pub fn encrypted_text(text: &str, named: &[&PublicKey], hidden: &[&PublicKey]) -> String {
+    let mut rng = rand::rng();
+    let mut message =
+        MessageBuilder::from_bytes("", text.to_owned()).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+    for PublicKey(key) in named {
+        message
+            .encrypt_to_key(&mut rng, &key.public_subkeys[0])
+            .expect("an encryption subkey");
+    }
+    for PublicKey(key) in hidden {
+        message
+            .encrypt_to_key_anonymous(&mut rng, &key.public_subkeys[0])
+            .expect("an encryption subkey");
+    }
+    message
+        .to_armored_string(&mut rng, ArmorOptions::default())
+        .expect("an armored message")
 }
 
 /// 1 January 2020, when every [`TestKey`] was made: day 0.

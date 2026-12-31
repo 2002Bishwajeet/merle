@@ -10,14 +10,13 @@ use engine::Address;
 use mail_mime::{
     Draft, NewAttachment, Pgp, ProtectedPart, build_encrypted, build_message, build_signed, parse,
 };
-use mail_pgp::testing::TestKey;
+use mail_pgp::testing::{TestKey, encrypted_text};
 use mail_pgp::{
     EncryptedTo, Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, encrypted_to,
     generate_key, open, protect, public_keys,
 };
 use pgp::composed::{ArmorOptions, Deserializable, DetachedSignature, MessageBuilder, SignedSecretKey};
 use pgp::crypto::hash::HashAlgorithm;
-use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::types::{CompressionAlgorithm, Password};
 
 struct Person {
@@ -268,17 +267,7 @@ fn a_message_says_which_of_the_given_keys_it_is_encrypted_to_unless_it_hides_the
     assert_eq!(encrypted_to(&sealed, &keys), to(&[&ann, &bob], false));
     assert_eq!(encrypted_to(&sealed, &keys[2..]), to(&[], false));
 
-    let secret = |person: &Person| SignedSecretKey::from_bytes(person.store.0[0].1.as_slice()).unwrap();
-    let mut builder =
-        MessageBuilder::from_bytes("", "Hi").seipd_v1(&mut rand::rng(), SymmetricKeyAlgorithm::AES256);
-    let [open, hidden] = [&ann, &bob].map(|person| secret(person).to_public_key().public_subkeys.remove(0));
-    builder.encrypt_to_key(&mut rand::rng(), &open).unwrap();
-    builder
-        .encrypt_to_key_anonymous(&mut rand::rng(), &hidden)
-        .unwrap();
-    let armored = builder
-        .to_armored_string(&mut rand::rng(), ArmorOptions::default())
-        .unwrap();
+    let armored = encrypted_text("Hi", &[&ann.key], &[&bob.key]);
     let mut inline = ann_to_bob_draft();
     inline.text = format!("Read this:\n\n{armored}").into();
     assert_eq!(

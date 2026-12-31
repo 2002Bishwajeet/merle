@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 
 use engine::testing::FakeServer;
 use engine::{Acceptance, Account, AccountId, Identities, Identity, KeyOrigin};
-use mail_pgp::testing::{Subkey, TestKey, day};
+use mail_pgp::testing::{Subkey, TestKey, day, encrypted_text};
 use mail_pgp::{Protection, PublicKey};
 use mail_smime::testing::Ca;
 use mail_store::{Key, Store};
@@ -78,6 +78,13 @@ fn numbered(raw: &[u8], number: usize) -> Vec<u8> {
     format!("{before}Message-ID: <{number}.{id}").into_bytes()
 }
 
+/// An email of the content type `kind` with `text` as its body.
+fn in_the_text(number: usize, kind: &str, text: &str) -> Vec<u8> {
+    format!("From: <{BOB}>\nMessage-ID: <{number}@example.org>\nContent-Type: {kind}\n\n{text}")
+        .replace('\n', "\r\n")
+        .into_bytes()
+}
+
 #[test]
 fn deleting_a_key_loses_the_mail_that_no_other_of_the_users_opens() {
     const OTHER: &str = "ann@work.example";
@@ -103,6 +110,30 @@ fn deleting_a_key_loses_the_mail_that_no_other_of_the_users_opens() {
     mail.push(from_bob(&[ANN, OTHER], Protection::Encrypt));
     mail.push(from_bob(&[OTHER], Protection::Encrypt));
     mail.push(from_bob(&[ANN], Protection::Sign));
+    let block = encrypted_text("See you there.", &[&mine[0].1], &[]);
+    let html = block.replace('\n', "<br>");
+    let introduction = "Read this once you are home. ".repeat(10);
+    for (number, (kind, text)) in (300..).zip([
+        ("text/plain", block.clone()),
+        ("text/plain", format!("{introduction}\n\n{block}")),
+        (
+            "multipart/alternative; boundary=b",
+            format!(
+                "--b\nContent-Type: text/plain\n\n{block}\n--b\nContent-Type: text/html\n\n<p>Encrypted</p>\n--b--\n"
+            ),
+        ),
+    ]) {
+        mail.push(in_the_text(number, kind, &text));
+    }
+    let hidden = encrypted_text("See you there.", &[], &[&mine[1].1]);
+    mail.push(in_the_text(400, "text/plain", &hidden));
+    for raw in &mail[104..] {
+        let opened = mail_pgp::open(raw, &[], &Keys(&mut store)).unwrap();
+        assert!(opened.encrypted, "{}", String::from_utf8_lossy(raw));
+    }
+    // Shown as it came, but another app opens it with the key.
+    let html = format!("<p>{introduction}</p><p>{html}</p>");
+    mail.push(in_the_text(500, "text/html", &html));
     // Its text isn't here.
     mail.push(numbered(&only_ann, 200));
     for raw in &mail {
@@ -116,10 +147,10 @@ fn deleting_a_key_loses_the_mail_that_no_other_of_the_users_opens() {
         store.save_body(id, raw).unwrap();
     }
     let lost = |key: &PublicKey| mail_lost_without(&store, &key.fingerprint()).unwrap();
-    let messages = |messages| MailLost { messages, unsure: 0 };
+    let messages = |messages| MailLost { messages, unsure: 1 };
     assert_eq!(
         mine.each_ref().map(|(_, key)| lost(key)),
-        [messages(101), messages(1)]
+        [messages(105), messages(1)]
     );
 }
 

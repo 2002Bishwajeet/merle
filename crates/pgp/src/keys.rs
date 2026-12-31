@@ -283,7 +283,7 @@ pub fn has_passphrase(armored: &str) -> Result<bool> {
 }
 
 /// Imports an armored secret key, removing its `passphrase` (empty for none), saves it in
-/// `store` and returns its public key.
+/// `store` and returns its public key. Refused when it lacks a secret subkey of the copy in `store`.
 pub fn import_secret_key(
     armored: &str,
     passphrase: &str,
@@ -292,6 +292,17 @@ pub fn import_secret_key(
     let mut key = read_secret_key(armored)?;
     drop_foreign_certifications(&key.primary_key, &mut key.details);
     key.verify_bindings()?;
+    let mut kept = secret_keys(store)?.into_iter();
+    if let Some(kept) = kept.find(|kept| kept.fingerprint() == key.fingerprint()) {
+        let prints = |key: &SignedSecretKey| -> Vec<_> {
+            let subkeys = key.secret_subkeys.iter();
+            subkeys.map(|subkey| subkey.key.fingerprint()).collect()
+        };
+        let imported = prints(&key);
+        if prints(&kept).iter().any(|print| !imported.contains(print)) {
+            return Err(Error::OlderCopy);
+        }
+    }
     let passphrase = Password::from(passphrase);
     key.primary_key.remove_password(&passphrase)?;
     for subkey in &mut key.secret_subkeys {

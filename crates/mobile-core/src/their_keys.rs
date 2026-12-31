@@ -3,10 +3,10 @@
 use std::time::SystemTime;
 
 use engine::{Acceptance, Address};
-use mail_pgp::Fingerprint;
+use mail_pgp::{Fingerprint, PublicKey};
 use mail_service::correspondents::{Correspondent, correspondents, of};
-use mail_service::keyring::{self, ContactKey, ImportedKey, holds_secret_key};
-use mail_service::openpgp::origin_name;
+use mail_service::keyring::{self, ContactKey, holds_secret_key, read_public_key};
+use mail_service::openpgp::{contact_key, origin_name};
 use mail_store::Store;
 
 use crate::filing::cannot;
@@ -55,6 +55,31 @@ pub struct KeyToCompare {
     pub checked: Option<SystemTime>,
 }
 
+/// A public key someone handed over, before any of it is kept. Whoever made it can have put any address in it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeyToImport {
+    pub fingerprint: String,
+    /// The fingerprint in fours, to compare.
+    pub groups: Vec<String>,
+    pub addresses: Vec<NamedAddress>,
+}
+
+/// An address that a key to import names.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct NamedAddress {
+    pub email: String,
+    /// The different key it has already, which an import for this address replaces.
+    pub other: Option<OtherKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OtherKey {
+    pub fingerprint: String,
+    pub state: TheirKeyState,
+    /// "Has another key, which you checked."
+    pub words: String,
+}
+
 #[uniffi::export]
 impl MailStore {
     /// The addresses of those whose key is kept and whose name or address holds `search`: who sent a new key first,
@@ -70,7 +95,8 @@ impl MailStore {
 
     /// The rows of `emails`, in the order given and at most 200 of them. One whose key is gone is left out.
     pub fn their_key_rows(&self, emails: Vec<String>) -> Result<Vec<TheirKeyRow>, MailError> {
-        let store = self.lock();
+        // A connection of its own, as every key is checked.
+        let store = Store::open(&self.place.0, &self.place.1)?;
         let page = usize::try_from(LARGEST_PAGE).unwrap_or(usize::MAX);
         let mut rows = Vec::new();
         for email in emails.into_iter().take(page) {
@@ -133,17 +159,72 @@ impl MailStore {
         Ok(store.remove_public_key(email)?)
     }
 
-    /// Keeps an armored public key for the addresses it names, as checked, and says for whom.
-    pub fn import_their_key(&self, armored: &str) -> Result<String, MailError> {
-        if holds_secret_key(armored) {
-            return Err(cannot("That is a secret key. Import it with your own keys."));
+    /// What the armored public key says of itself, to ask which of its addresses to keep it for. Keeps nothing.
+    pub fn their_key_to_import(&self, armored: &str) -> Result<KeyToImport, MailError> {
+        let key = to_import(armored)?;
+        let fingerprint = key.fingerprint();
+        let store = self.lock();
+        let mut emails = key.emails();
+        emails.sort();
+        emails.dedup();
+        let named = emails.into_iter().map(|email| {
+            let kept = contact_key(&store, &email).filter(|kept| kept.key.fingerprint() != fingerprint);
+            NamedAddress {
+                other: kept.map(|kept| other_key(kept.key.fingerprint(), kept.acceptance)),
+                email,
+            }
+        });
+        Ok(KeyToImport {
+            addresses: named.collect(),
+            groups: groups(&fingerprint.0),
+            fingerprint: fingerprint.0,
+        })
+    }
+
+    /// Keeps the armored public key, as checked, for those of its addresses the person confirmed, in place of any
+    /// other key of theirs, and says for whom. Its other addresses get nothing.
+    pub fn import_their_key(&self, armored: &str, confirmed: Vec<String>) -> Result<String, MailError> {
+        let key = to_import(armored)?;
+        if confirmed.is_empty() {
+            return Err(cannot("Choose whose key it is."));
         }
-        let ImportedKey { addresses, others } = keyring::import_public_key(&mut self.lock(), armored)?;
-        let kept = match others.is_empty() {
-            true => String::new(),
-            false => format!(" Kept the other keys of {}.", others.join(", ")),
-        };
-        Ok(format!("Imported the key for {}.{kept}", addresses.join(", ")))
+        if let Some(email) = confirmed.iter().find(|email| !key.has_email(email)) {
+            return Err(cannot(&format!("The key doesn't name {email}.")));
+        }
+        let bytes = key.to_bytes().map_err(keyring::Error::from)?;
+        let mut store = self.lock();
+        let told = format!("Imported the key for {}.", confirmed.join(", "));
+        for email in confirmed {
+            store.import_public_key(&email, &bytes)?;
+        }
+        Ok(told)
+    }
+}
+
+fn to_import(armored: &str) -> Result<PublicKey, MailError> {
+    if holds_secret_key(armored) {
+        return Err(cannot("That is a secret key. Import it with your own keys."));
+    }
+    Ok(read_public_key(armored)?)
+}
+
+fn other_key(Fingerprint(fingerprint): Fingerprint, acceptance: Acceptance) -> OtherKey {
+    let (state, words) = match acceptance {
+        Acceptance::Verified => (TheirKeyState::Checked, "Has another key, which you checked."),
+        Acceptance::Accepted => (
+            TheirKeyState::NotChecked,
+            "Has another key, which you use without having checked it.",
+        ),
+        Acceptance::Undecided => (
+            TheirKeyState::NotChecked,
+            "Has another key, which you haven't checked.",
+        ),
+        Acceptance::Rejected => (TheirKeyState::NotUsed, "Has another key, which you don't use."),
+    };
+    OtherKey {
+        fingerprint,
+        state,
+        words: words.to_owned(),
     }
 }
 

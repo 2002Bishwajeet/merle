@@ -976,6 +976,7 @@
   "keys.names_nobody": "A chave não informa nenhum endereço de e-mail.",
   "keys.never_expires": "Nunca expira",
   "keys.never_expires_field": "Nunca",
+  "keys.newer_kept": "Você já tem uma cópia mais recente desta chave.",
   "keys.no_backup_yet": "Nenhuma ainda",
   "keys.no_key_advice": "Com uma chave, as pessoas podem enviar e-mails que só você consegue ler e conferir se os seus são mesmo seus.",
   "keys.no_longer_expires": "A chave não expira mais.",

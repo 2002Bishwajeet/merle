@@ -136,15 +136,21 @@ pub struct ImportedKey {
     pub others: Vec<String>,
 }
 
+/// The armored public key, if it names an address. Whether it is theirs is for the user to say.
+pub fn read_public_key(armored: &str) -> Result<PublicKey, Error> {
+    let key = PublicKey::from_armored(armored).map_err(|_| Error::NotAPublicKey)?;
+    match key.emails().is_empty() {
+        true => Err(Error::NamesNobody),
+        false => Ok(key),
+    }
+}
+
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
 /// any address in a user ID, so a key naming several is kept only for those without another key;
 /// a key naming one address replaces that address's key.
 pub fn import_public_key(store: &mut Store, armored: &str) -> Result<ImportedKey, Error> {
-    let key = PublicKey::from_armored(armored).map_err(|_| Error::NotAPublicKey)?;
+    let key = read_public_key(armored)?;
     let emails = key.emails();
-    if emails.is_empty() {
-        return Err(Error::NamesNobody);
-    }
     let (addresses, others): (Vec<String>, Vec<String>) = emails.iter().cloned().partition(|email| {
         emails.len() == 1
             || contact_key(store, email).is_none_or(|other| other.key.fingerprint() == key.fingerprint())
@@ -218,16 +224,17 @@ pub struct MailLost {
 }
 
 /// How many messages are looked for at a time.
-const ENCRYPTED_PER_PAGE: usize = 100;
+const BODIES_PER_PAGE: usize = 100;
 
 /// What of the mail stored here only the secret key `fingerprint` opens, by what the messages say of
-/// themselves. Reads every encrypted one, one after another: call it off the UI thread.
+/// themselves. Reads every one, one after another, as only its parsed text tells whether an encrypted block
+/// is in it: call it off the UI thread.
 pub fn mail_lost_without(store: &Store, fingerprint: &Fingerprint) -> Result<MailLost, Error> {
     let own = own_keys(store)?;
     let mut lost = MailLost::default();
     let mut after = MessageId(0);
     loop {
-        let page = store.encrypted_bodies(after, ENCRYPTED_PER_PAGE)?;
+        let page = store.messages_with_body(after, BODIES_PER_PAGE)?;
         let Some(last) = page.last() else {
             return Ok(lost);
         };

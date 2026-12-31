@@ -80,7 +80,9 @@ pub use settings::{
 pub use sync::Servers;
 pub use tabs::{MailRule, TabSettings};
 pub use templates::{MessageTemplate, put_template};
-pub use their_keys::{KeyToCompare, TheirKey, TheirKeyRow, TheirKeyState};
+pub use their_keys::{
+    KeyToCompare, KeyToImport, NamedAddress, OtherKey, TheirKey, TheirKeyRow, TheirKeyState,
+};
 pub use unsubscribe::{UnsubscribeOffer, UnsubscribeWay};
 
 uniffi::setup_scaffolding!("merle");

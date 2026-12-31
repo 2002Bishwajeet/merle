@@ -931,6 +931,7 @@
   "keys.names_nobody": "Nøglen angiver ingen e-mailadresse.",
   "keys.never_expires": "Udløber aldrig",
   "keys.never_expires_field": "Aldrig",
+  "keys.newer_kept": "Du har allerede en nyere kopi af denne nøgle.",
   "keys.no_backup_yet": "Ingen endnu",
   "keys.no_key_advice": "Med en nøgle kan andre sende dig e-mails, som kun du kan læse, og kontrollere, at dine er fra dig.",
   "keys.no_longer_expires": "Nøglen udløber ikke længere.",
