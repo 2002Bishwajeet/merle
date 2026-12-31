@@ -76,11 +76,11 @@ struct ReaderTests {
         for step in steps {
             await reader.open(first)
             let message = try #require(reader.opened[first.id])
-            let held = await hold(list.mail, for: 0.3)
+            let held = await hold(list.mail)
             let late = Task { await step(message) }
             try await Task.sleep(for: .milliseconds(50))
             reader.fold(first.id)
-            await held.value
+            await held.letGo()
             await late.value
             #expect(reader.opened[first.id] == nil && reader.failure == nil)
         }

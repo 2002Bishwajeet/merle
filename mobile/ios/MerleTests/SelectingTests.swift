@@ -80,7 +80,7 @@ struct SelectingTests {
         let before = listed(list)
         let rows = Array(before.prefix(3))
         list.selected = Set(rows)
-        let held = await hold(list.mail, for: 1)
+        let held = await hold(list.mail)
         let first = Task.immediate { await list.act(.archive, on: rows) }
         #expect(list.isActing)
         await list.act(.trash, on: rows)
@@ -89,9 +89,9 @@ struct SelectingTests {
         try await until { list.toast?.isWorking == true }
         #expect(list.toast?.text == "Archiving 3…" && list.toast?.canUndo(at: .now) == false)
         let another = Task.immediate { await list.act(.archive, on: [rows[1], before[3]]) }
+        await held.letGo()
         await first.value
         await another.value
-        await held.value
         #expect(!list.isActing && !list.isSelecting && listed(list) == Array(before.dropFirst(4)))
         #expect(list.toast?.text == "Archived", "the row that was in neither")
     }
@@ -100,11 +100,12 @@ struct SelectingTests {
         let list = try await samples()
         let before = listed(list)
         let rows = Array(before.prefix(3))
-        let held = await hold(list.mail, for: 0.6)
+        let held = await hold(list.mail)
         let first = Task.immediate { await list.act(.archive, on: rows) }
         await list.act(.archive, on: rows)
+        try await until { list.toast?.isWorking == true }
+        await held.letGo()
         await first.value
-        await held.value
         #expect(list.toast?.text == "3 archived" && list.toast?.canUndo(at: .now) == true)
         // Nothing late is said after it.
         try await Task.sleep(for: .milliseconds(400))

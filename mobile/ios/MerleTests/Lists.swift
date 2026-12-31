@@ -75,18 +75,30 @@ extension Session {
     var shownList: MailList? { if case .signedIn(let list) = phase { list } else { nil } }
 }
 
-/// Keeps the store busy for `seconds`, from when this returns.
-@MainActor func hold(_ mail: Mail, for seconds: TimeInterval) async -> Task<Void, Never> {
+/// Keeps the store busy from when this returns until it is let go.
+@MainActor func hold(_ mail: Mail) async -> Hold {
     let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
-    let held = Task { await mail.hold(for: seconds) { beginning.finish() } }
+    let end = DispatchSemaphore(value: 0)
+    let held = Task { await mail.hold(until: end) { beginning.finish() } }
     for await _ in begun {}
-    return held
+    return Hold(end: end, held: held)
+}
+
+struct Hold {
+    fileprivate let end: DispatchSemaphore
+    fileprivate let held: Task<Void, Never>
+
+    func letGo() async {
+        end.signal()
+        await held.value
+    }
 }
 
 extension Mail {
-    fileprivate func hold(for seconds: TimeInterval, begun: @Sendable () -> Void) {
+    /// A test that fails before it lets go doesn't hold up the others for good.
+    fileprivate func hold(until end: DispatchSemaphore, begun: @Sendable () -> Void) {
         begun()
-        Thread.sleep(forTimeInterval: seconds)
+        _ = end.wait(timeout: .now() + 30)
     }
 
     /// Signs in to mobile/fake-mail-server.py with an address that begins with `name`.
