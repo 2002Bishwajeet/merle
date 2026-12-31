@@ -2124,7 +2124,7 @@ async fn a_draft_the_user_edited_is_no_longer_the_agents() {
             failed(&discarded),
             setup.store().draft(id).unwrap().map(|draft| draft.text)
         ),
-        (true, true, Some("Noon, by the fountain.".to_owned()))
+        (true, true, Some("Noon, by the fountain.".into()))
     );
 }
 
@@ -2394,7 +2394,7 @@ async fn a_created_draft_goes_out_signed_and_encrypted_to_the_recipient() {
         (
             opened.encrypted,
             opened.signature.map(|check| check.status),
-            plain.contains(&draft.text)
+            plain.contains(draft.text.as_str())
         ),
         (true, Some(SignatureStatus::Valid), true),
         "{plain}"

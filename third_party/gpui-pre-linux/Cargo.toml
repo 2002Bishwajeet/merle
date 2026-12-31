@@ -82,6 +82,10 @@ test = false
 doctest = false
 
 [[test]]
+name = "copied_html"
+path = "src/linux/copied_html.rs"
+
+[[test]]
 name = "frame_demand"
 path = "src/linux/x11/frame_demand.rs"
 

@@ -72,7 +72,7 @@ fn bobs_question() -> Vec<u8> {
     let draft = Draft {
         to: vec![address("ada@example.com")],
         subject: "Lunch".into(),
-        text: "Lunch on **Friday**?".into(),
+        text: mail_mime::markdown_to_document("Lunch on **Friday**?"),
         rich: true,
         ..Draft::new(&Identity {
             name: Some("Bob".into()),
@@ -683,7 +683,7 @@ async fn a_reply_carries_the_images_its_quote_shows_and_a_revision_keeps_them() 
         data: PNG.into(),
     };
     let question = Draft {
-        text: "Lunch? ![logo.png](cid:logo@bob)".into(),
+        text: mail_mime::markdown_to_document("Lunch? ![logo.png](cid:logo@bob)"),
         rich: true,
         inline: vec![logo],
         ..Draft::new(&identity())
