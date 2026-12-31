@@ -43,6 +43,19 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
     }
 
+    func testSearching() throws {
+        let app = XCUIApplication.merle(samples: 50)
+        app.search(for: "lisbon\n")
+        XCTAssert(app.buttons["Search on server"].waitForExistence(timeout: 10))
+        try audit(app)
+        app.search(for: "zeppelin")
+        XCTAssert(app.buttons["Clear"].waitForExistence(timeout: 10))
+        try audit(app)
+        app.buttons["Clear"].tap()
+        XCTAssert(app.buttons["Clear all"].waitForExistence(timeout: 5))
+        try audit(app)
+    }
+
     func testWriting() throws {
         let app = XCUIApplication.merle(samples: 50)
         app.compose()

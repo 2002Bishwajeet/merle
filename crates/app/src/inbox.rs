@@ -453,7 +453,7 @@ pub struct Inbox {
     /// Where the panel stands, as of the last render.
     panel_place: Option<Bounds<Pixels>>,
     /// The panel was opened with the pointer, so it rises into place.
-    panel_rises: bool,
+    pub(crate) panel_rises: bool,
     /// The panel on its way out, folded with the pointer.
     sinking: Option<Sinking>,
     /// How far the agent-send card is scrolled: Approve waits for the end of the text.
@@ -465,6 +465,8 @@ pub struct Inbox {
     compose_events: Vec<Subscription>,
     /// Keeping the draft in front, or reading the one to come, before another takes its place.
     leaving: Option<Task<()>>,
+    /// The read of the draft beside the one just closed. The panel's place is held for it.
+    coming: Option<Task<()>>,
     /// Reading the message to answer before the compose pane opens.
     opening: Option<Task<()>>,
     /// Making the pages of what is printed.
@@ -665,6 +667,7 @@ impl Inbox {
             agent_card_covered: false,
             compose_events: Vec::new(),
             leaving: None,
+            coming: None,
             opening: None,
             printing: None,
             last_undo: None,
@@ -4161,7 +4164,7 @@ impl Inbox {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.leaving = None;
+        self.forget_asked();
         let Some(open) = self.compose.clone() else {
             then(self, window, cx);
             return;
@@ -4184,6 +4187,12 @@ impl Inbox {
             self.focus_beside(window, cx);
         }
         then(self, window, cx);
+    }
+
+    /// Drops what was to happen once the store answered: what is asked for now takes its place.
+    fn forget_asked(&mut self) {
+        self.leaving = None;
+        self.coming = None;
     }
 
     /// Keeps the draft in front, typing of the last few seconds included, and drops its editor, so the
@@ -4261,7 +4270,7 @@ impl Inbox {
     /// beside it comes to the front, else the others fold away: the keys that sent one never act on
     /// another.
     fn end_compose(&mut self, to_neighbour: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.leaving = None;
+        self.forget_asked();
         let Some(open) = self.compose.take() else {
             return;
         };
@@ -4305,7 +4314,10 @@ impl Inbox {
     /// Whether the strip of the drafts folded away is on screen: none of them is in the panel, and no
     /// page stands in place of the mail.
     pub(crate) fn folded(&self, cx: &App) -> bool {
-        self.no_page_open() && !self.open_drafts.all().is_empty() && self.panel(cx).is_none()
+        self.no_page_open()
+            && self.coming.is_none()
+            && !self.open_drafts.all().is_empty()
+            && self.panel(cx).is_none()
     }
 
     /// Folds the panel away: its draft is kept, and stays open with the others in the strip.
@@ -4342,7 +4354,7 @@ impl Inbox {
 
     /// Goes to draft `id` of the strip, which is read off the UI thread while the one in front stays.
     pub(crate) fn show_draft(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.leaving = None;
+        self.forget_asked();
         if let Some(open) = self.panel(cx).filter(|open| open.read(cx).draft_id() == id) {
             open.clone()
                 .update(cx, |open, cx| open.focus_where_left(window, cx));
@@ -4370,16 +4382,26 @@ impl Inbox {
         }));
     }
 
-    /// Opens draft `id` of the strip as the store has it.
+    /// Opens draft `id` of the strip as the store has it, read off the UI thread.
     fn reopen_draft(&mut self, id: u64, large: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open_drafts.get(id) else {
             return;
         };
-        let draft = match open.blank {
-            true => Ok(self.blank_draft(id, open.account, cx)),
-            false => self.mail.read(cx).store().draft(id).map_err(said),
-        };
-        self.bring_back(id, large, draft, window, cx);
+        if open.blank {
+            let draft = self.blank_draft(id, open.account, cx);
+            self.bring_back(id, large, Ok(draft), window, cx);
+            return;
+        }
+        let reading = self.mail.read(cx).on_own_store(cx, move |store| store.draft(id));
+        self.coming = Some(cx.spawn_in(window, async move |this, cx| {
+            let draft = reading.await;
+            this.update_in(cx, |this, window, cx| {
+                this.coming = None;
+                this.bring_back(id, large, draft, window, cx);
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Opens draft `id` of the strip as it was read. One that isn't there any more leaves the strip.
@@ -6586,7 +6608,9 @@ impl Render for Inbox {
             let place = compose_panel::place(window, large);
             (panel, place)
         });
-        self.panel_place = panel.as_ref().map(|&(_, place)| place);
+        if panel.is_some() || self.coming.is_none() {
+            self.panel_place = panel.as_ref().map(|&(_, place)| place);
+        }
         let covered = self.covered(cx);
         let work_open = self.reading || covered;
         // The Inbox keeps its list, its tabs and its reader: mail is about to land in them.

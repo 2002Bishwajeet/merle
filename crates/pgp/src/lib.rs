@@ -39,6 +39,10 @@ pub enum Error {
     CannotSignItself(String, String),
     #[error("a key has to expire in the future and within 136 years of when it was made")]
     BadExpiry,
+    #[error("{0} is not a copy of the key {1}")]
+    OtherKey(String, String),
+    #[error("two copies of the key {0} are too large to merge")]
+    KeyTooLarge(String),
     #[error("key {0} cannot encrypt")]
     NoEncryptionSubkey(String),
     #[error("key store: {0}")]

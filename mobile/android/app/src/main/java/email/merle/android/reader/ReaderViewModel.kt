@@ -16,16 +16,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/** A conversation being read, in the folder it was opened from. */
-class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val thread: ULong) : ViewModel() {
-    private val _uiState = MutableStateFlow(ReaderUiState())
+/** A conversation being read, in the folder it was opened from, and at the email [found] where a search found one. */
+class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val thread: ULong, found: ULong? = null) : ViewModel() {
+    private val _uiState = MutableStateFlow(ReaderUiState(isFound = found != null))
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
     /** Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched. */
     init {
         attempt {
             val (its, conversation) = mail.read { store -> store.folders().firstOrNull { it.id == folder } to store.conversation(folder, thread) }
-            val messages = conversation.messages.filter { it.id in conversation.opens }
+            // What is above the one found stays folded, which leaves that one near the top.
+            val first = conversation.messages.indexOfFirst { it.id == found }
+            val messages = conversation.messages.filterIndexed { position, message -> message.id == found || (position > first && message.id in conversation.opens) }
             for (message in messages) keep(mail.openMessage(message.id, false))
             _uiState.update { it.copy(folder = its, conversation = conversation) }
             markRead(messages)

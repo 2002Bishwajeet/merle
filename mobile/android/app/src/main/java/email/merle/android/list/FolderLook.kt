@@ -4,9 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import email.merle.android.R
-import email.merle.android.design.isToday
-import email.merle.android.design.shortDay
-import email.merle.android.design.timeOf
+import email.merle.android.design.timeOrDay
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 
@@ -26,7 +24,7 @@ val Folder.status: String
     @Composable get() {
         val unread = if (unread == 0uL) stringResource(R.string.all_read) else stringResource(R.string.unread_count, unread.toString())
         val updated = updated ?: return unread
-        return stringResource(R.string.updated, unread, if (updated.isToday) timeOf(updated) else shortDay(updated))
+        return stringResource(R.string.updated, unread, timeOrDay(updated))
     }
 
 @get:DrawableRes

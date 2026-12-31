@@ -125,8 +125,6 @@ class MailListViewModel(private val mail: MailRepository, private val account: M
         }
     }
 
-    fun sayNotBuilt(@StringRes feature: Int) = say(Words.Own(R.string.not_built, Words.Own(feature)))
-
     fun say(words: Words) = say(Notice(words))
 
     private fun say(notice: Notice) = _uiState.update { it.copy(notice = notice) }

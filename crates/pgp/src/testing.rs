@@ -173,6 +173,16 @@ impl TestKey {
         self
     }
 
+    /// Lists the `index`th user ID once for each signature over it.
+    #[must_use]
+    pub fn split_user(mut self, index: usize) -> TestKey {
+        let user = self.0.details.users.remove(index);
+        let split = user.signatures.into_iter();
+        let split = split.map(|signature| SignedUser::new(user.id.clone(), vec![signature]));
+        self.0.details.users.extend(split);
+        self
+    }
+
     /// Signed on day `on`: every user ID, by `other`, as someone who vouches for the key does.
     #[must_use]
     pub fn certified_by(self, other: &TestKey, on: u32) -> TestKey {

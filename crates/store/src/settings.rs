@@ -25,6 +25,9 @@ const SPELL_CHECK: &str = "spell_check";
 /// The words the user added to the dictionary, one a line. Kept apart from `Settings`: only a message
 /// being written needs them.
 const OWN_WORDS: &str = "own_words";
+const RECENT_SEARCHES: &str = "recent_searches";
+/// How many of them are kept.
+const RECENT_SEARCHES_KEPT: usize = 5;
 const MAX_BODY: &str = "max_body";
 const CHECK_UPDATES: &str = "check_updates";
 const UPDATE_CHANNEL: &str = "update_channel";
@@ -299,6 +302,48 @@ impl Store {
                 [OWN_WORDS, word],
             )?;
         }
+        Ok(())
+    }
+
+    /// The last searches a phone app was asked to remember, the latest first.
+    pub fn recent_searches(&self) -> Result<Vec<String>> {
+        let searches: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM settings WHERE name = ?1",
+                [RECENT_SEARCHES],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(searches.unwrap_or_default().lines().map(str::to_owned).collect())
+    }
+
+    /// Puts `text` first among them, on one line, and forgets those past the fifth.
+    pub fn remember_search(&mut self, text: &str) -> Result<()> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut searches = self.recent_searches()?;
+        searches.retain(|search| *search != text);
+        searches.insert(0, text);
+        searches.truncate(RECENT_SEARCHES_KEPT);
+        self.save_recent_searches(&searches)
+    }
+
+    pub fn forget_search(&mut self, text: &str) -> Result<()> {
+        let mut searches = self.recent_searches()?;
+        searches.retain(|search| search != text);
+        self.save_recent_searches(&searches)
+    }
+
+    pub fn forget_searches(&mut self) -> Result<()> {
+        self.save_recent_searches(&[])
+    }
+
+    fn save_recent_searches(&mut self, searches: &[String]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (name, value) VALUES (?1, ?2)
+             ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+            [RECENT_SEARCHES, &searches.join("\n")],
+        )?;
         Ok(())
     }
 
@@ -584,6 +629,17 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Keeps `renewed`, a later state of the key `kept` for `address`, in its place: what the user decided
+    /// about it stays, and so does the key pending. Says whether it did: not when another key is kept by
+    /// now, or none.
+    pub fn update_public_key(&mut self, address: &str, kept: &[u8], renewed: &[u8]) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE public_keys SET key = ?3 WHERE address = ?1 AND key = ?2",
+            params![address.to_lowercase(), kept, renewed],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Uses `pending` in place of the key kept for `address`, verified now: the user compared it. Says

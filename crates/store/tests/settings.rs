@@ -622,6 +622,31 @@ fn older_mail_offering_another_key_leaves_no_pending_key() {
 }
 
 #[test]
+fn updating_a_kept_key_leaves_all_but_its_bytes() {
+    let mut fixture = decided(Acceptance::Verified);
+    let store = &mut fixture.store;
+    store
+        .collect_autocrypt_key("bob@example.org", b"other key", at(200))
+        .unwrap();
+    let before = store.public_key("bob@example.org").unwrap().unwrap();
+
+    let updated = [b"stale".as_slice(), b"key"].map(|kept| {
+        store
+            .update_public_key("Bob@example.org", kept, b"renewed")
+            .unwrap()
+    });
+
+    assert_eq!(updated, [false, true]);
+    assert_eq!(
+        store.public_key("bob@example.org").unwrap(),
+        Some(KeptKey {
+            key: b"renewed".to_vec(),
+            ..before
+        })
+    );
+}
+
+#[test]
 fn a_pending_key_can_be_used_or_dismissed() {
     let pending = |decide: fn(&mut Store, &str, &[u8]) -> mail_store::Result<bool>| {
         let mut fixture = decided(Acceptance::Verified);
@@ -1324,6 +1349,21 @@ fn the_users_own_words_are_kept_once_each() {
         .unwrap();
     let store = Store::open(&fixture.path, &common::key()).unwrap();
     assert_eq!(store.own_words().unwrap(), ["Merle", "Zürcher"]);
+}
+
+#[test]
+fn the_last_five_searches_are_kept_and_forgotten_one_by_one_or_all() {
+    let mut fixture = open();
+    let store = &mut fixture.store;
+    assert!(store.recent_searches().unwrap().is_empty());
+    for search in ["a", "b", " c\r\n d ", "e", "f", "g", "b"] {
+        store.remember_search(search).unwrap();
+    }
+    assert_eq!(store.recent_searches().unwrap(), ["b", "g", "f", "e", "c d"]);
+    store.forget_search("f").unwrap();
+    assert_eq!(store.recent_searches().unwrap(), ["b", "g", "e", "c d"]);
+    store.forget_searches().unwrap();
+    assert!(store.recent_searches().unwrap().is_empty());
 }
 
 #[test]

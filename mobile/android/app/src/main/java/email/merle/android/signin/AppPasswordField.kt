@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import email.merle.android.R
 import email.merle.android.data.Words
 import email.merle.android.design.FailureLine
+import email.merle.android.design.fieldColors
 
 /** The password, which can be shown while it is typed. Without [submit] the keyboard goes on to the next field. */
 @Composable
