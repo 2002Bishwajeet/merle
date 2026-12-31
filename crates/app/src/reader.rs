@@ -37,7 +37,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Invitation, SanitizedHtml};
 use mail_render::{Bytes, Document, FailedRemote, Found, Paper, Remote, Session, TILE_ROWS};
-use mail_store::IMPORTED;
+use mail_store::{IMPORTED, MessageTrust};
 
 use crate::agents::seen_whole_body;
 use crate::attachments::{self, Attachments, File};
@@ -762,6 +762,19 @@ impl Reader {
                 self.update_body(cx);
             }
             None => drop_previews(parsed.attachments, cx),
+        }
+    }
+
+    /// Shows what came of checking who `message` is from, if it is still shown.
+    pub fn set_sender_trust(&mut self, message: MessageId, trust: MessageTrust, cx: &mut Context<Self>) {
+        let shown = self.message.as_mut().filter(|shown| shown.message == message);
+        if let Some(sender) = shown
+            .and_then(|shown| shown.trust.as_mut())
+            .and_then(|trust| trust.sender.as_mut())
+        {
+            sender.tier = trust.tier;
+            sender.found = trust.authentication;
+            cx.notify();
         }
     }
 

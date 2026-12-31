@@ -8,15 +8,15 @@ use pgp::composed::{
 };
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::packet::{
-    KeyFlags, PacketTrait as _, SecretKey, Signature, SignatureConfig, SignatureType, Subpacket,
-    SubpacketData, UserAttribute,
+    KeyFlags, PacketTrait as _, RevocationCode, SecretKey, Signature, SignatureConfig, SignatureType,
+    Subpacket, SubpacketData, UserAttribute,
 };
 use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, PublicParams, SigningKey, Timestamp};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::wkd::MAX_KEY_BYTES;
-use crate::{Error, Result, leading_zeros};
+use crate::{Error, Result, SignatureStatus, leading_zeros};
 
 /// Upper-case hex fingerprint of an OpenPGP key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -765,9 +765,45 @@ fn ends(created: Timestamp, lifetime: ExpirationDuration) -> Option<SystemTime> 
 }
 
 fn revoked(binding: &[Signature]) -> bool {
-    binding
+    binding.iter().any(revokes_subkey)
+}
+
+fn revokes_subkey(sig: &Signature) -> bool {
+    sig.typ() == Some(SignatureType::SubkeyRevocation)
+}
+
+/// Why a signature that `subkey` of `key` made at `made`, or its primary key without one, doesn't count.
+pub(crate) fn ended(
+    key: &SignedPublicKey,
+    subkey: Option<&SignedPublicSubKey>,
+    made: Timestamp,
+) -> Option<SignatureStatus> {
+    let details = &key.details;
+    let (revocations, bindings): (Vec<_>, Vec<_>) = subkey
         .iter()
-        .any(|sig| sig.typ() == Some(SignatureType::SubkeyRevocation))
+        .flat_map(|subkey| &subkey.signatures)
+        .partition(|sig| revokes_subkey(sig));
+    let mut revocations = details.revocation_signatures.iter().chain(revocations);
+    if revocations.any(|revocation| !spares(revocation, made)) {
+        return Some(SignatureStatus::Revoked);
+    }
+    let at = SystemTime::from(made);
+    let subkey_expired = subkey.is_some_and(|subkey| {
+        newest(bindings, at)
+            .is_none_or(|binding| expired(subkey.created_at(), binding.key_expiration_time(), at))
+    });
+    let key_expired = expired(key.primary_key.created_at(), primary_lifetime(details, at), at);
+    (key_expired || subkey_expired).then_some(SignatureStatus::Expired)
+}
+
+/// Whether what the key signed at `made` still counts after `revocation`: only when it says that the key
+/// was replaced or retired, and later (RFC 9580 §5.2.3.31). For any other reason, or none, someone else may
+/// have the key and give what they sign any date.
+fn spares(revocation: &Signature, made: Timestamp) -> bool {
+    matches!(
+        revocation.revocation_reason_code(),
+        Some(RevocationCode::KeySuperseded | RevocationCode::KeyRetired)
+    ) && revocation.created().is_some_and(|revoked| made < revoked)
 }
 
 #[cfg(test)]

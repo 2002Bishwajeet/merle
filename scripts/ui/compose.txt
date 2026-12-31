@@ -1,10 +1,10 @@
 # Compose (#20, #262) on a demo account, which never syncs. A new message, in its panel beside the
-# message read (#683) and in Large: the fields open, Cc taken from its text toggle and a contact
-# from the suggestions popover over the fields. Then a reply to the newest newsletter, which stays
+# message read (#683) and in Large, dragged by its strip and moved by the palette (#685): the fields
+# open, Cc taken from its text toggle and a contact from the suggestions popover over the fields. Then a reply to the newest newsletter, which stays
 # in view above the draft with the headers summed up in one line: the reply written, a file dropped
 # in, closed with the draft kept and reopened with r. Last a new message that mentions an attachment
 # it lacks and has no subject, and the questions asked before sending. Then three drafts open at once
-# (#684), as tabs and folded under the list. Light and dark at each step, at 1280x800, then a new
+# (#684), as tabs and folded under the list, and one more in the reader (#685). Light and dark at each step, at 1280x800, then a new
 # message at 900x700, in its panel and in Large, and ten drafts there.
 seed 30
 wait-idle
@@ -22,6 +22,19 @@ screenshot compose-14-large-dark.png
 appearance light
 screenshot compose-14-large-light.png
 key escape
+wait-idle
+expect compose-panel
+hold compose-strip sheet
+screenshot compose-19-dragged-light.png
+key escape
+drag compose-strip sheet
+wait-idle
+screenshot compose-20-right-corner-light.png
+appearance dark
+screenshot compose-20-right-corner-dark.png
+key ctrl-k
+type other corner
+key enter
 wait-idle
 expect compose-panel
 appearance dark
@@ -129,6 +142,28 @@ click folded-more
 wait 500
 screenshot compose-18-folded-more-light.png
 key escape
+key ctrl-,
+click settings/Compose
+click compose-place-in_reader
+key escape
+wait-idle
+key c
+wait-idle
+expect compose
+expect-gone compose-panel
+expect compose-tabs
+screenshot compose-21-in-reader-light.png
+appearance dark
+screenshot compose-21-in-reader-dark.png
+appearance light
+key escape
+wait-idle
+expect folded-drafts
+key ctrl-,
+click settings/Compose
+click compose-place-beside
+key escape
+wait-idle
 # A new message at 900x700, where one pane shows at a time.
 resize 900x700
 wait-idle

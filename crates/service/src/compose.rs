@@ -237,7 +237,7 @@ impl fmt::Display for Note {
             Self::Lacking(lacking, fix) => write!(f, "{} {fix}", sentences(lacking)),
             Self::NewKeyOffered(addresses) => write!(
                 f,
-                "Mail from {} offered a new key. Nothing changes until you review it in Settings.",
+                "Mail from {} offered a new key. Review it in Settings.",
                 addresses.join(", ")
             ),
             Self::WontEncryptWithout { addresses, smime } => write!(
@@ -301,7 +301,8 @@ pub fn key_notes(draft: &LocalDraft, keys: &KeyStatus) -> Notes {
         notes.push((Note::NewKeyOffered(keys.pending.clone()), false));
     }
     let some_have_keys = keys.missing.len() < draft.recipients().len();
-    if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && some_have_keys {
+    let had_a_key = keys.missing.iter().any(|email| keys.pending.contains(email));
+    if !draft.encrypt && keys.encrypts && !keys.missing.is_empty() && (some_have_keys || had_a_key) {
         let note = if keys.unaccepted.is_empty() && keys.unusable.is_empty() {
             Note::WontEncryptWithout {
                 addresses: keys.missing.clone(),
@@ -442,8 +443,7 @@ mod tests {
                     true
                 ),
                 (
-                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
-                        .into(),
+                    "Mail from alan@example.org offered a new key. Review it in Settings.".into(),
                     false
                 ),
             ]
@@ -460,12 +460,34 @@ mod tests {
             worded(&grace_alan_and_barbara(), &status),
             vec![
                 (
-                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in Settings."
-                        .into(),
+                    "Mail from alan@example.org offered a new key. Review it in Settings.".into(),
                     false
                 ),
                 (
                     "Won't be encrypted: there's no key for barbara@example.org.".into(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_only_recipient_with_an_expired_key_and_a_new_one_waiting_is_not_written_to_in_plain_text_unsaid() {
+        let grace = || vec!["grace@example.org".to_owned()];
+        let status = KeyStatus {
+            pending: grace(),
+            unusable: vec![(grace().remove(0), Unusable::Expired)],
+            ..keys(true, &["grace@example.org"])
+        };
+        assert_eq!(
+            worded(&draft(), &status),
+            vec![
+                (
+                    "Mail from grace@example.org offered a new key. Review it in Settings.".into(),
+                    false
+                ),
+                (
+                    "Won't be encrypted. The key for grace@example.org has expired.".into(),
                     false
                 ),
             ]
@@ -559,8 +581,7 @@ mod tests {
                 encrypted(grace_and_alan()),
                 pending,
                 Some((
-                    "Mail from alan@example.org offered a new key. Nothing changes until you review it in \
-                     Settings.",
+                    "Mail from alan@example.org offered a new key. Review it in Settings.",
                     false,
                 )),
             ),
@@ -825,6 +846,7 @@ mod tests {
         let raw = b"From: grace@example.org\r\nTo: ada@example.org, alan@example.org\r\nSubject: Slides\r\n\r\nHi\r\n";
         let answered = |how, encrypted| {
             let original = Readable {
+                signer: None,
                 raw: raw.to_vec(),
                 message: mail_mime::parse(raw),
                 trust: Trust {

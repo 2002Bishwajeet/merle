@@ -32,10 +32,10 @@ class SignInTest {
 
     private fun signIn(
         mail: MailRepository = place.open(),
-        signedIn: suspend () -> Unit = { fail("signed in") },
+        signedIn: suspend (ULong) -> Unit = { fail("signed in") },
         saved: SavedStateHandle = SavedStateHandle(),
         find: suspend (String) -> FoundServers,
-    ) = SignInViewModel(mail, saved, find, signedIn).apply {
+    ) = SignInViewModel(mail, saved, find, signedIn = signedIn).apply {
         start()
         fields.address.setTextAndPlaceCursorAtEnd(" $BEA ")
     }

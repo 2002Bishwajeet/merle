@@ -36,7 +36,7 @@ pub(crate) use page::{
     page_field, page_heading, photo_offer, small_button,
 };
 pub(crate) use provider_button::{BrowserSignIn, provider_button};
-pub use reader_header::{ReaderHeader, Signature, Trust};
+pub use reader_header::{ReaderHeader, Sender, Signature, Trust};
 pub(crate) use step::{muted_line, step_button, step_heading};
 pub(crate) use sync_strip::{FetchBar, FetchLine, SyncStrip, first_sync};
 pub use toolbar_button::ToolbarButton;

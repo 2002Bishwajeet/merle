@@ -1499,7 +1499,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use engine::autoconfig::{ISPDB, Net};
+    use engine::autoconfig::{ISPDB, Net, Unanswered};
     use engine::oauth::Client;
     use engine::testing::{TokenEndpoint, test_client};
     use gpui_kit::test::TestWindowExt as _;
@@ -1512,18 +1512,18 @@ mod tests {
     struct MxNet;
 
     impl Net for MxNet {
-        fn get(&self, url: &str) -> Option<String> {
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
             if url == format!("{ISPDB}gmail.com") {
-                return Some(
+                return Ok(Some(
                     "<clientConfig version=\"1.1\"><emailProvider id=\"googlemail.com\"><incomingServer \
                      type=\"imap\"><hostname>imap.gmail.com</hostname><port>993</port><socketType>SSL\
                      </socketType><username>%EMAILADDRESS%</username></incomingServer>\
                      </emailProvider></clientConfig>"
                         .to_owned(),
-                );
+                ));
             }
             if url == format!("{ISPDB}mono.test") {
-                return Some(
+                return Ok(Some(
                     "<clientConfig version=\"1.1\"><emailProvider id=\"mono.test\"><incomingServer \
                      type=\"imap\"><hostname>mail.mono.test</hostname><port>993</port><socketType>SSL\
                      </socketType><username>%EMAILADDRESS%</username></incomingServer><outgoingServer \
@@ -1531,9 +1531,9 @@ mod tests {
                      STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
                      </emailProvider></clientConfig>"
                         .to_owned(),
-                );
+                ));
             }
-            (url == format!("{ISPDB}example.com")).then(|| {
+            Ok((url == format!("{ISPDB}example.com")).then(|| {
                 "<clientConfig version=\"1.1\"><emailProvider id=\"example.com\"><incomingServer \
                  type=\"imap\"><hostname>imap.example.com</hostname><port>993</port><socketType>SSL\
                  </socketType><username>%EMAILADDRESS%</username></incomingServer><incomingServer \
@@ -1543,7 +1543,7 @@ mod tests {
                  STARTTLS</socketType><username>%EMAILADDRESS%</username></outgoingServer>\
                  </emailProvider></clientConfig>"
                     .to_owned()
-            })
+            }))
         }
 
         fn mx(&self, domain: &str) -> Option<String> {

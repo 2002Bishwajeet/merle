@@ -4,6 +4,7 @@
 use std::fmt;
 
 use engine::KeyOrigin;
+use engine::trust::{Authentication, Tier};
 use mail_mime::ProtectedPart;
 
 use crate::openpgp::origin_name;
@@ -28,12 +29,12 @@ pub enum Signature {
     OtherSigner(String),
     /// The signature does not match the message.
     Bad,
-    /// Signed by the sender, named here, with an S/MIME certificate that isn't trusted, for the
-    /// reason given.
+    /// Signed by the sender, named here, but it doesn't count, for the reason given: with an S/MIME
+    /// certificate that isn't trusted, or an OpenPGP key that was revoked or had expired.
     Unverified(String, Doubt),
 }
 
-/// Why an S/MIME signature isn't trusted.
+/// Why a signature that matches isn't trusted. An OpenPGP key is a certificate too (RFC 9580 §10.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Doubt {
     Expired,
@@ -81,9 +82,21 @@ impl fmt::Display for Undecryptable {
     }
 }
 
-/// What the reader shows about a message's protection (docs/DESIGN.md, "Trust is visible").
+/// Who a message is from, as far as it was checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sender {
+    pub address: String,
+    /// The address is one of the user's own.
+    pub own: bool,
+    pub tier: Tier,
+    pub found: Authentication,
+}
+
+/// What the reader shows about a message's sender and protection (docs/DESIGN.md, "Trust is visible").
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trust {
+    /// `None` when From names nobody.
+    pub sender: Option<Sender>,
     pub encrypted: bool,
     pub signature: Signature,
     /// Why an encrypted message couldn't be decrypted.
@@ -103,14 +116,16 @@ pub struct Trust {
 pub enum Tone {
     /// A signature that checks out with a key the user verified: an `ok` seal.
     Ok,
+    /// Nothing to warn of, and nothing the user made sure of: an info glyph in `mute`.
+    Plain,
     /// Protected, but something about it isn't checked: a warning glyph in `mute`.
     Unchecked,
-    /// A signature that failed or was made with a rejected key, or mail that can't be read: in
-    /// `error`.
+    /// A signature that failed or was made with a rejected key, mail that can't be read, or a sender who
+    /// isn't as the user knows them: in `error`.
     Failed,
 }
 
-/// The line under the sender of encrypted or signed mail.
+/// A line under the sender: of mail whose sender was checked, or of encrypted or signed mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustLine {
     pub text: String,
@@ -120,8 +135,8 @@ pub struct TrustLine {
 }
 
 impl Trust {
-    /// The trust line, or `None` for plain mail, which shows none: a line that is always there
-    /// teaches people to ignore it.
+    /// The line about the message's protection, or `None` for plain mail, which shows none: a line that is
+    /// always there teaches people to ignore it.
     pub fn line(&self) -> Option<TrustLine> {
         let plain = !self.encrypted
             && self.signature == Signature::None

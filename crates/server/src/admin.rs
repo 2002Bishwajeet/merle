@@ -884,6 +884,8 @@ fn tls_name(tls: TlsMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use engine::autoconfig::Unanswered;
+
     use super::*;
 
     const CONFIG: &str = r#"<clientConfig><emailProvider>
@@ -897,8 +899,8 @@ mod tests {
     struct At(&'static str);
 
     impl Net for At {
-        fn get(&self, url: &str) -> Option<String> {
-            url.starts_with(self.0).then(|| CONFIG.to_owned())
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
+            Ok(url.starts_with(self.0).then(|| CONFIG.to_owned()))
         }
 
         fn mx(&self, _: &str) -> Option<String> {
@@ -987,10 +989,11 @@ mod tests {
     struct UnusualPort;
 
     impl Net for UnusualPort {
-        fn get(&self, url: &str) -> Option<String> {
+        fn get(&self, url: &str) -> Result<Option<String>, Unanswered> {
             let config = CONFIG.replace("993", "1143").replace("SSL", "STARTTLS");
-            url.starts_with("http://autoconfig.example.org/")
-                .then_some(config)
+            Ok(url
+                .starts_with("http://autoconfig.example.org/")
+                .then_some(config))
         }
 
         fn mx(&self, _: &str) -> Option<String> {

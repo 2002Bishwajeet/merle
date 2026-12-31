@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use engine::{Acceptance, Account, AccountId, Identities, Identity, KeyOrigin};
-use mail_pgp::PublicKey;
 use mail_pgp::testing::{Subkey, TestKey, day};
+use mail_pgp::{PublicKey, Unusable};
 use mail_smime::testing::Ca;
 use mail_store::{Key, Store};
 use tempfile::TempDir;
@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use super::{handed_over, person};
 use crate::keyring::{
     Certified, ContactKey, Error, ImportedKey, KeyState, KeyStep, OwnKeys, armored_contact_key, back_up,
-    contact_keys, decide_pending_key, import_public_key, set_acceptance,
+    contact_keys, decide_pending_key, generate, import_public_key, set_acceptance, set_expiry,
 };
 use crate::openpgp::{Keys, key_status, own_keys, recipient_key};
 
@@ -67,6 +67,34 @@ fn a_backup_holds_the_key_as_it_was_and_is_dated_once_recorded() {
         (before, restored, PublicKey::from_bytes(&recorded.held).unwrap()),
         (None, key.clone(), key)
     );
+}
+
+#[test]
+fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended() {
+    for generated in [true, false] {
+        let (_dir, mut store) = store();
+        let old = TestKey::new(&[ANN])
+            .bind(Subkey::Encryption, 1, Some(10))
+            .save(&mut Keys(&mut store))
+            .fingerprint();
+        let new = match generated {
+            true => generate(&mut store, &person(ANN)).unwrap(),
+            false => TestKey::new(&[ANN]).save(&mut Keys(&mut store)),
+        };
+        set_expiry(&mut store, &old, None).unwrap();
+        let keys = own_keys(&store).unwrap();
+        let now = SystemTime::now();
+        let used =
+            [mail_pgp::own_signing_key, mail_pgp::own_encryption_key].map(|used| used(&keys, ANN, now));
+        let usable = keys
+            .iter()
+            .any(|key| key.fingerprint() == old && key.encrypts_for(ANN, now));
+        assert_eq!(
+            (used, usable),
+            ([Some(&new), Some(&new)], true),
+            "generated: {generated}"
+        );
+    }
 }
 
 #[test]
@@ -462,34 +490,54 @@ fn a_key_found_online_is_not_encrypted_to_until_accepted() {
 }
 
 #[test]
-fn a_pending_key_change_warns_and_keeps_encrypting_to_the_accepted_key() {
-    let (_dir, mut store, _) = with_key(ANN);
+fn a_pending_key_change_warns_and_keeps_encrypting_to_the_kept_key() {
     let (_bob_dir, _, bob_key) = with_key(BOB);
     let (_forger_dir, _, forged) = with_key(BOB);
-    offer(&mut store, &bob_key, 100);
-    set_acceptance(&mut store, BOB, &bob_key.fingerprint(), Acceptance::Accepted).unwrap();
-    offer(&mut store, &forged, 200);
-    let status = key_status(&mut store, ANN, &[person(BOB)]);
-    let own = own_keys(&store).unwrap();
+    for acceptance in [Acceptance::Undecided, Acceptance::Accepted] {
+        let (_dir, mut store, _) = with_key(ANN);
+        offer(&mut store, &bob_key, 100);
+        set_acceptance(&mut store, BOB, &bob_key.fingerprint(), acceptance).unwrap();
+        offer(&mut store, &forged, 200);
+        let status = key_status(&mut store, ANN, &[person(BOB)]);
+        let own = own_keys(&store).unwrap();
+        assert_eq!(
+            (
+                status.pending,
+                status.missing,
+                recipient_key(&store, &own, BOB).map(|key| key.fingerprint()),
+                contact_keys(&store).unwrap()
+            ),
+            (
+                vec![BOB.to_owned()],
+                Vec::new(),
+                Some(bob_key.fingerprint()),
+                vec![ContactKey {
+                    origin: KeyOrigin::Autocrypt,
+                    acceptance,
+                    pending: Some(forged.fingerprint()),
+                    ..contact(BOB, &bob_key)
+                }]
+            )
+        );
+    }
+}
+
+#[test]
+fn a_new_key_waits_even_when_the_kept_one_can_no_longer_be_encrypted_to() {
+    let (_dir, mut store, _) = with_key(ANN);
+    let expired = TestKey::new(&[BOB]).certify(1, Some(20)).public_key();
+    let new = TestKey::new(&[BOB]).public_key();
+    offer(&mut store, &expired, 100);
+    offer(&mut store, &new, 200);
+    let before = key_status(&mut store, ANN, &[person(BOB)]);
+    decide_pending_key(&mut store, BOB, &new.fingerprint(), true).unwrap();
+    let after = key_status(&mut store, ANN, &[person(BOB)]);
+    let bob = || vec![BOB.to_owned()];
     assert_eq!(
-        (
-            status.pending,
-            status.missing,
-            recipient_key(&store, &own, BOB).map(|key| key.fingerprint()),
-            contact_keys(&store).unwrap()
-        ),
-        (
-            vec![BOB.to_owned()],
-            Vec::new(),
-            Some(bob_key.fingerprint()),
-            vec![ContactKey {
-                origin: KeyOrigin::Autocrypt,
-                acceptance: Acceptance::Accepted,
-                pending: Some(forged.fingerprint()),
-                ..contact(BOB, &bob_key)
-            }]
-        )
+        (before.missing, before.unusable, before.pending),
+        (bob(), vec![(BOB.to_owned(), Unusable::Expired)], bob())
     );
+    assert_eq!((after.missing, after.pending), (Vec::new(), Vec::new()));
 }
 
 #[test]

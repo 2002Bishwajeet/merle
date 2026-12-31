@@ -65,7 +65,7 @@ pub struct KeptKey {
     /// When the user marked `key` verified; `None` when they didn't, imported it so, or did it
     /// before Merle kept the date.
     pub checked_at: Option<SystemTime>,
-    /// A different key Autocrypt offered after the user decided on `key`, until they review it.
+    /// A different key Autocrypt offered since, until the user reviews it.
     pub pending: Option<Vec<u8>>,
 }
 
@@ -607,25 +607,23 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered, in
-    /// place of an undecided key from older mail or found online. A key the user decided on stays:
-    /// a different `key` from newer mail waits beside it as pending, for the user to review.
+    /// Keeps `key`, which the Autocrypt header of mail from `address` sent at `at` offered, unless
+    /// another is kept: anyone can offer one, so a different `key` from newer mail waits beside it as
+    /// pending, for the user to review.
     pub fn collect_autocrypt_key(&mut self, address: &str, key: &[u8], at: SystemTime) -> Result<()> {
         let (address, at) = (address.to_lowercase(), unix_seconds(at));
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, ?3, 'autocrypt', 'undecided')
-             ON CONFLICT (address) DO UPDATE SET key = ?2, autocrypt_at = ?3, origin = 'autocrypt',
-                 pending_key = iif(key = ?2, pending_key, NULL),
-                 pending_at = iif(key = ?2, pending_at, NULL)
-             WHERE (autocrypt_at < ?3 AND (key = ?2 OR acceptance = 'undecided'))
-                 OR (origin IN ('wkd', 'keyserver') AND acceptance = 'undecided')",
+             ON CONFLICT (address) DO UPDATE SET autocrypt_at = ?3, origin = 'autocrypt'
+             WHERE key = ?2 AND (autocrypt_at < ?3
+                 OR (origin IN ('wkd', 'keyserver') AND acceptance = 'undecided'))",
             params![address, key, at],
         )?;
         tx.execute(
             "UPDATE public_keys SET pending_key = ?2, pending_at = ?3
-             WHERE address = ?1 AND key != ?2 AND acceptance != 'undecided'
+             WHERE address = ?1 AND key != ?2
                  AND coalesce(autocrypt_at < ?3, TRUE) AND coalesce(pending_at < ?3, TRUE)",
             params![address, key, at],
         )?;
@@ -669,13 +667,14 @@ impl Store {
     }
 
     /// Keeps `key`, found online for `address`, undecided until the user accepts it. It replaces
-    /// only another key found online that the user hasn't decided on. Says whether it was kept.
+    /// only another key found online that the user hasn't decided on, and none while they have one
+    /// from mail to compare with it. Says whether it was kept.
     pub fn keep_found_key(&mut self, address: &str, key: &[u8], origin: KeyOrigin) -> Result<bool> {
         let changed = self.conn.execute(
             "INSERT INTO public_keys (address, key, autocrypt_at, origin, acceptance)
              VALUES (?1, ?2, NULL, ?3, 'undecided')
              ON CONFLICT (address) DO UPDATE SET key = ?2, origin = ?3
-             WHERE origin IN ('wkd', 'keyserver') AND acceptance = 'undecided'",
+             WHERE origin IN ('wkd', 'keyserver') AND acceptance = 'undecided' AND pending_key IS NULL",
             params![address.to_lowercase(), key, origin.key()],
         )?;
         Ok(changed == 1)

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
+use engine::trust::{AccountTrust, KnownBy};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
     Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
@@ -320,6 +321,8 @@ pub enum MailEvent {
     Changed,
     /// A body asked for with [`Mail::body`] arrived, or failed to.
     Body(MessageId),
+    /// Who this message is from was checked, as asked with [`Mail::check_sender`].
+    Checked(MessageId),
     /// Sync stored new mail in an Inbox, or saw Inbox mail read, moved or deleted.
     Inbox(InboxChange),
     /// The server refused a change, which is undone at the next sync, or a mailbox didn't sync: a
@@ -384,12 +387,14 @@ impl Bodies {
                 return Ok(None);
             };
             let envelope = store.message(message)?.map_or_default(|stored| stored.envelope);
-            Ok(Some(openpgp::read(
-                raw,
-                envelope.from.first(),
-                envelope.date,
-                store,
-            )))
+            let from = envelope.from.first();
+            let mut readable = openpgp::read(raw, from, envelope.date, store);
+            if let Some(from) = from {
+                readable.trust.sender = openpgp::sender(store, message, from, readable.signer.as_ref())
+                    .inspect_err(|error| log::warn!("who a message is from can't be read: {error}"))
+                    .ok();
+            }
+            Ok(Some(readable))
         })
         .map_err(said)
     }
@@ -925,9 +930,7 @@ impl Mail {
         Some(backup.ok()??.at)
     }
 
-    /// Makes the user's key with `fingerprint` expire at `until`, or never. Mail that uses another key
-    /// goes on using that one. The key signs itself again, so off the UI thread on a store connection
-    /// of its own.
+    /// [`keyring::set_expiry`], off the UI thread on a store connection of its own.
     pub fn set_key_expiry(
         &self,
         fingerprint: Fingerprint,
@@ -937,13 +940,7 @@ impl Mail {
         let (database, key) = (self.profile.database.clone(), self.profile.key.clone());
         cx.background_spawn(async move {
             let mut store = Store::open(&database, &key).map_err(said)?;
-            let own = openpgp::own_keys(&store).map_err(said)?;
-            if !keyring::mail_uses(&own, &fingerprint, SystemTime::now()) {
-                store.put_secret_key_last(&fingerprint.0).map_err(said)?;
-            }
-            mail_pgp::set_expiry(&fingerprint, until, &mut Keys(&mut store))
-                .map(drop)
-                .map_err(said)
+            keyring::set_expiry(&mut store, &fingerprint, until).map_err(said)
         })
     }
 
@@ -967,12 +964,9 @@ impl Mail {
         })
     }
 
-    /// Generates a key for `owner`, keeping its secret key in the store. Their mail uses it from now
-    /// on, even when an older key that can't be used is extended later.
+    /// [`keyring::generate`].
     pub fn generate_key(&mut self, owner: &Address) -> Result<PublicKey, String> {
-        let key = mail_pgp::generate_key(owner, &mut Keys(&mut self.store)).map_err(said)?;
-        self.put_key_first(&key.fingerprint())?;
-        Ok(key)
+        keyring::generate(&mut self.store, owner).map_err(said)
     }
 
     /// Imports an armored key: a contact's public key, or a secret key of the user's, kept in the
@@ -1344,9 +1338,49 @@ impl Mail {
         self.store.suggest(prefix, SUGGESTIONS).unwrap_or_default()
     }
 
+    /// Changes whom the user knows, off the UI thread: the tier of all their mail may change with it.
+    fn change_known<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+        cx: &App,
+    ) -> Task<mail_store::Result<T>> {
+        let bodies = self.bodies();
+        cx.background_spawn(async move { bodies.with_store(change) })
+    }
+
     /// Stops suggesting `email` until it is written to again.
-    pub fn forget_contact(&mut self, email: &str) -> mail_store::Result<()> {
-        self.store.forget_contact(email)
+    pub fn forget_contact(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.forget_contact(&email), cx)
+    }
+
+    /// Adds `email` to the senders the user knows. Says whether they can be known.
+    pub(crate) fn know_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<bool>> {
+        let now = SystemTime::now();
+        self.change_known(move |store| store.know_sender(&email, KnownBy::Added, now), cx)
+    }
+
+    pub(crate) fn remove_known_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.remove_known_sender(&email), cx)
+    }
+
+    /// Keeps `email` from becoming known by being written to, unless it is known already.
+    pub(crate) fn keep_unknown(&mut self, email: &str) -> mail_store::Result<()> {
+        match self.store.knows(email)? {
+            true => Ok(()),
+            false => self.store.remove_known_sender(email),
+        }
+    }
+
+    pub(crate) fn set_account_trust(
+        &mut self,
+        account: AccountId,
+        trust: &AccountTrust,
+    ) -> mail_store::Result<()> {
+        self.store.set_account_trust(account, trust)?;
+        if let Some(worker) = self.worker(account) {
+            worker.check_senders();
+        }
+        Ok(())
     }
 
     /// An id for a new draft, above any the store tracks.
@@ -2104,6 +2138,13 @@ impl Mail {
     pub fn download_anyway(&mut self, account: AccountId, message: MessageId) -> BodyState {
         self.fetches.remove(&message);
         self.request_body(account, message, u64::MAX)
+    }
+
+    /// Has `account`'s worker check who `message`, which the user opened, is from.
+    pub fn check_sender(&self, account: AccountId, message: MessageId) {
+        if let Some(worker) = self.worker(account) {
+            worker.check_sender(message);
+        }
     }
 
     fn request_body(&mut self, account: AccountId, message: MessageId, up_to: u64) -> BodyState {
@@ -2969,6 +3010,7 @@ impl Mail {
                     self.fetches.remove(&message);
                     cx.emit(MailEvent::Body(message));
                 }
+                Report::Checked(message) => cx.emit(MailEvent::Checked(message)),
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
                 Report::Filtered => {
                     reported = true;
@@ -5936,43 +5978,6 @@ pub(crate) mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         assert!(armored.starts_with("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
-    }
-
-    #[gpui_kit::test]
-    async fn a_new_key_stays_in_use_when_the_one_it_replaced_is_extended(cx: &mut TestAppContext) {
-        use mail_pgp::testing::{Subkey, TestKey};
-        let ada = Address {
-            name: None,
-            email: "ada@example.org".into(),
-        };
-        for generated in [true, false] {
-            let (_directory, mail) = open(cx);
-            let (old, new, extending) = mail.update(cx, |mail, cx| {
-                let old = TestKey::new(&[&ada.email])
-                    .bind(Subkey::Encryption, 1, Some(10))
-                    .save(&mut Keys(&mut mail.store))
-                    .fingerprint();
-                let new = match generated {
-                    true => mail.generate_key(&ada).unwrap(),
-                    false => TestKey::new(&[&ada.email]).save(&mut Keys(&mut mail.store)),
-                };
-                let extending = mail.set_key_expiry(old.clone(), None, cx);
-                (old, new.fingerprint(), extending)
-            });
-            extending.await.unwrap();
-            let keys = mail.update(cx, |mail, _| mail.public_keys()).unwrap();
-            let now = SystemTime::now();
-            let used = [mail_pgp::own_signing_key, mail_pgp::own_encryption_key]
-                .map(|used| used(&keys, &ada.email, now).map(PublicKey::fingerprint));
-            let usable = keys
-                .iter()
-                .any(|key| key.fingerprint() == old && key.encrypts_for(&ada.email, now));
-            assert_eq!(
-                (used, usable),
-                ([Some(new.clone()), Some(new)], true),
-                "generated: {generated}"
-            );
-        }
     }
 
     #[gpui_kit::test]

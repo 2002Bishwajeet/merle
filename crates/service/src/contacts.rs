@@ -7,7 +7,6 @@
 //! (MIT), see THIRD_PARTY_NOTICES.md.
 
 mod dav;
-mod xml;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;

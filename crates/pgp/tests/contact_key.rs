@@ -102,21 +102,24 @@ fn a_usable_subkey_beside_an_expired_or_revoked_one_is_the_only_one_encrypted_to
 }
 
 #[test]
-fn mail_from_a_contact_still_opens_and_verifies_once_their_key_is_expired_or_revoked() {
+fn mail_from_a_contact_still_opens_when_it_was_signed_after_their_key_ended() {
     let bob = bob();
     let mut ann = MemoryStore::default();
     generate_key(&address("Ann", ANN), &mut ann).unwrap();
     let keys = [(ANN.to_owned(), public_keys(&ann).unwrap().remove(0))];
     let message = draft(address("Bob", BOB), address("Ann", ANN));
     let raw = protect(&message, Protection::SignAndEncrypt, &keys, &holding(&bob)).unwrap();
-    for ended in [bob.clone().certify(1, Some(10)), bob.revoke(1)] {
+    for (ended, status) in [
+        (bob.clone().certify(1, Some(10)), SignatureStatus::Expired),
+        (bob.revoke(1), SignatureStatus::Revoked),
+    ] {
         let read = open(&raw, slice::from_ref(&ended.public_key()), &ann).unwrap();
         assert_eq!(
             (
                 read.message.text.as_deref(),
                 read.signature.map(|check| check.status)
             ),
-            (Some("Meet at noon.\r\n"), Some(SignatureStatus::Valid))
+            (Some("Meet at noon.\r\n"), Some(status))
         );
     }
 }
