@@ -1,0 +1,66 @@
+# The main screens in German (#832), whose words are long: nothing may be cut off, at 1280x800 and at 900x700.
+# language-hi.txt is the same walk in Hindi.
+seed 30
+own-key backed-up
+wait-idle
+language de
+appearance light
+wait-idle
+wait 500
+expect-label open-settings Einstellungen
+screenshot language-de-01-list-light.png
+key k
+key enter
+wait-idle
+expect message-body
+screenshot language-de-02-reader-light.png
+key c
+wait-idle
+click compose-formatting
+wait 300
+expect compose
+screenshot language-de-03-compose-light.png
+key escape
+wait-idle
+click open-settings
+click settings/Appearance
+wait 300
+expect-label settings-title Darstellung
+scroll settings-view/Appearance 2000
+wait 300
+expect-label language-beta Noch niemand, der diese Sprache spricht, hat ihre Texte geprüft.
+screenshot language-de-04-appearance-light.png
+click language
+wait 300
+expect language-de
+screenshot language-de-05-languages-light.png
+key escape
+wait 300
+click settings/Encryption
+wait-idle
+screenshot language-de-06-encryption-light.png
+click settings/Agents
+click agents-enabled
+wait 300
+appearance dark
+screenshot language-de-07-agents-dark.png
+appearance light
+key escape
+wait-idle
+resize 900x700
+language de
+wait 500
+screenshot language-de-08-list-900x700-light.png
+agent-send
+wait-idle
+expect agent-send
+screenshot language-de-09-approval-900x700-light.png
+click reject-agent-send
+wait-idle
+click open-settings
+click settings/Encryption
+wait-idle
+screenshot language-de-10-encryption-900x700-light.png
+click settings/Agents
+wait 300
+screenshot language-de-11-agents-900x700-light.png

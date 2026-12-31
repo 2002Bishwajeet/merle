@@ -15,6 +15,7 @@ use pgp::ser::Serialize;
 use pgp::types::{ExpirationDuration, KeyDetails, Password, PublicParams, SigningKey, Timestamp};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use crate::wkd::MAX_KEY_BYTES;
 use crate::{Error, Result, leading_zeros};
 
 /// Upper-case hex fingerprint of an OpenPGP key.
@@ -83,6 +84,44 @@ impl PublicKey {
 
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(self.0.to_bytes()?)
+    }
+
+    /// The key with every signature, user ID, photo and subkey that it or `copy`, another copy of it,
+    /// has, but for a direct key signature whose end for the key the other copy has since overruled. For
+    /// each of those the newest signature counts, whichever copy it came in. Refused when `copy` is of
+    /// another key or the two are too large together, so that a key can't grow with every copy.
+    pub fn merged(self, copy: PublicKey) -> Result<PublicKey> {
+        let (print, other) = (self.fingerprint(), copy.fingerprint());
+        if print != other {
+            return Err(Error::OtherKey(other.0, print.0));
+        }
+        let (PublicKey(mut key), PublicKey(copy)) = (self, copy);
+        if key.write_len() + copy.write_len() > 2 * MAX_KEY_BYTES {
+            return Err(Error::KeyTooLarge(print.0));
+        }
+        let copies = [key.details.clone(), copy.details.clone()];
+        let (details, more) = (&mut key.details, copy.details);
+        add_signatures(&mut details.revocation_signatures, more.revocation_signatures);
+        add_signatures(&mut details.direct_signatures, more.direct_signatures);
+        details.users = united(
+            std::mem::take(&mut details.users).into_iter().chain(more.users),
+            |user| user.id.to_bytes(),
+            |user| &mut user.signatures,
+        )?;
+        details.user_attributes = united(
+            std::mem::take(&mut details.user_attributes)
+                .into_iter()
+                .chain(more.user_attributes),
+            |photo| photo.attr.to_bytes(),
+            |photo| &mut photo.signatures,
+        )?;
+        drop_overruled_end(details, &copies);
+        key.public_subkeys = united(
+            key.public_subkeys.into_iter().chain(copy.public_subkeys),
+            |subkey| subkey.key.to_bytes(),
+            |subkey| &mut subkey.signatures,
+        )?;
+        PublicKey::checked(key)
     }
 
     pub fn fingerprint(&self) -> Fingerprint {
@@ -289,6 +328,62 @@ fn drop_foreign_certifications(primary: &impl KeyDetails, details: &mut SignedKe
         photo.signatures.retain(own);
         !photo.signatures.is_empty()
     });
+}
+
+/// `components` with those of the same `content` as one, which has the `signatures` of them all. A copy
+/// may list a user ID twice, its revocation at only one of them.
+fn united<T>(
+    components: impl IntoIterator<Item = T>,
+    content: impl Fn(&T) -> pgp::errors::Result<Vec<u8>>,
+    signatures: impl Fn(&mut T) -> &mut Vec<Signature>,
+) -> Result<Vec<T>> {
+    let mut united: Vec<(Vec<u8>, T)> = Vec::new();
+    for mut component in components {
+        let content = content(&component)?;
+        match united.iter_mut().find(|(known, _)| *known == content) {
+            Some((_, known)) => add_signatures(signatures(known), std::mem::take(signatures(&mut component))),
+            None => united.push((content, component)),
+        }
+    }
+    Ok(united.into_iter().map(|(_, component)| component).collect())
+}
+
+/// Adds those of `more` that `signatures` lacks. Anyone can change what a signature doesn't cover, so
+/// two are the same when what was computed is.
+fn add_signatures(signatures: &mut Vec<Signature>, more: Vec<Signature>) {
+    for signature in more {
+        if signatures
+            .iter()
+            .all(|known| known.signature() != signature.signature())
+        {
+            signatures.push(signature);
+        }
+    }
+}
+
+/// Drops the direct key signatures of `merged` that name an end for the key when a newer certification says
+/// how long it lasts and came only in the one of the two `copies` without such a signature. They would
+/// count before any certification.
+fn drop_overruled_end(merged: &mut SignedKeyDetails, copies: &[SignedKeyDetails; 2]) {
+    // No signature has expired by then, so the answer doesn't change with the day of the merge.
+    let at = SystemTime::UNIX_EPOCH;
+    let Some(certified) = certified_last(merged, at) else {
+        return;
+    };
+    let has = |copy: &SignedKeyDetails| {
+        let mut signatures = copy.users.iter().flat_map(|user| &user.signatures);
+        signatures.any(|sig| sig.signature() == certified.signature())
+    };
+    let overrules = |copy, other| {
+        has(copy) && !has(other) && direct_end(copy, at).is_none() && direct_end(other, at).is_some()
+    };
+    let [one, other] = copies;
+    if overrules(one, other) || overrules(other, one) {
+        let since = certified.created();
+        merged
+            .direct_signatures
+            .retain(|sig| !names_end(sig) || sig.created() >= since);
+    }
 }
 
 /// Whether `signature` names `key` as its issuer, by fingerprint or key ID.
@@ -573,21 +668,39 @@ fn stands_for(
     }
 }
 
-/// How long the primary key lasts, read as GnuPG does: from its newest direct key signature, or
-/// else from the user ID certified last among those whose newest signature names a lifetime.
+/// How long the primary key lasts: what its newest direct key signature says, or else the certification
+/// that says so last.
 fn primary_lifetime(details: &SignedKeyDetails, at: SystemTime) -> Option<ExpirationDuration> {
-    let names_end = |sig: &&Signature| {
-        sig.key_expiration_time()
-            .is_some_and(|lifetime| lifetime.as_secs().is_some())
-    };
-    let users = details
-        .users
-        .iter()
-        .filter_map(|user| newest(&user.signatures, at));
-    newest(&details.direct_signatures, at)
-        .filter(names_end)
-        .or_else(|| newest(users.filter(names_end), at))?
+    direct_end(details, at)
+        .or_else(|| certified_last(details, at))?
         .key_expiration_time()
+}
+
+/// The newest direct key signature, if it names an end for the key.
+fn direct_end(details: &SignedKeyDetails, at: SystemTime) -> Option<&Signature> {
+    newest(&details.direct_signatures, at).filter(|sig| names_end(sig))
+}
+
+/// The certification that says last how long the key lasts, among the newest of each user ID. As in GnuPG,
+/// one without an end says nothing, so that a user ID added later doesn't lift the end the others name.
+/// Unlike there, it does when an older one of the same user ID names an end: the owner took it off, and a
+/// user ID that the renewed copy lacked must not bring it back.
+fn certified_last(details: &SignedKeyDetails, at: SystemTime) -> Option<&Signature> {
+    let says = details.users.iter().filter_map(|user| {
+        let last = newest(&user.signatures, at)?;
+        let took_end_off = last.typ() != Some(SignatureType::CertRevocation)
+            && user
+                .signatures
+                .iter()
+                .any(|sig| names_end(sig) && sig.created() < last.created());
+        (names_end(last) || took_end_off).then_some(last)
+    });
+    says.max_by_key(|sig| (sig.created(), names_end(sig)))
+}
+
+fn names_end(sig: &Signature) -> bool {
+    sig.key_expiration_time()
+        .is_some_and(|lifetime| lifetime.as_secs().is_some())
 }
 
 /// Whether the primary key may sign mail, by its newest direct key signature or else its newest

@@ -157,17 +157,53 @@ fn collect_autocrypt(
         return;
     };
     let sent = date.map_or_else(SystemTime::now, |date| date.min(SystemTime::now()));
-    let kept = key
-        .to_bytes()
-        .map_err(|error| error.to_string())
-        .and_then(|bytes| {
-            store
-                .collect_autocrypt_key(&from.email, &bytes, sent)
-                .map_err(|error| error.to_string())
-        });
-    if let Err(error) = kept {
+    if let Err(error) = keep_offered(store, &from.email, key, sent) {
         log::warn!("a sender's Autocrypt key wasn't kept: {error}");
     }
+}
+
+/// Keeps `offered`, the key that mail from `email` sent at `sent` offers. When it is a copy of the key
+/// already kept, that one gets what it adds, and so it does from a copy that waits for the user: only
+/// another key needs them to compare it.
+fn keep_offered(
+    store: &mut Store,
+    email: &str,
+    mut offered: PublicKey,
+    sent: SystemTime,
+) -> mail_pgp::Result<()> {
+    let failed = |error: mail_store::Error| Error::Store(error.to_string());
+    if let Some(kept) = store.public_key(email).map_err(failed)?
+        && let Ok(mut key) = PublicKey::from_bytes(&kept.key)
+    {
+        let fingerprint = key.fingerprint();
+        let is_copy = |key: &PublicKey| key.fingerprint() == fingerprint;
+        let mut waiting = None;
+        if let Some(pending) = kept.pending
+            && let Ok(copy) = PublicKey::from_bytes(&pending)
+            && is_copy(&copy)
+        {
+            key = key.merged(copy)?;
+            waiting = Some(pending);
+        }
+        if is_copy(&offered) {
+            key = key.merged(offered)?;
+            offered = key.clone();
+        }
+        let renewed = key.to_bytes()?;
+        if renewed != kept.key
+            && !store
+                .update_public_key(email, &kept.key, &renewed)
+                .map_err(failed)?
+        {
+            return Ok(());
+        }
+        if let Some(waiting) = waiting {
+            store.dismiss_pending_key(email, &waiting).map_err(failed)?;
+        }
+    }
+    store
+        .collect_autocrypt_key(email, &offered.to_bytes()?, sent)
+        .map_err(failed)
 }
 
 /// The trust line of `opened` from `from`, checked with the user's `own` keys and the sender's
@@ -498,7 +534,7 @@ pub fn outgoing(store: &mut Store, built: &Draft, draft: &LocalDraft) -> Result<
 #[cfg(test)]
 mod tests {
     use mail_pgp::generate_key;
-    use mail_pgp::testing::TestKey;
+    use mail_pgp::testing::{self, TestKey};
     use mail_store::Key;
 
     use super::*;
@@ -555,6 +591,139 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
         (dir, store)
+    }
+
+    const BOB: &str = "bob@example.org";
+
+    fn bob() -> TestKey {
+        TestKey::new(&[BOB])
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    /// Reads mail from Bob, sent at `secs`, that offers `key`.
+    fn offer(store: &mut Store, key: &TestKey, secs: u64) {
+        let header = mail_pgp::autocrypt_header(BOB, &key.public_key()).unwrap();
+        let raw = format!("From: {BOB}\r\nAutocrypt: {header}\r\n\r\nHi\r\n");
+        read(raw.into_bytes(), Some(&address(BOB)), Some(at(secs)), store);
+    }
+
+    fn collect(store: &mut Store, key: &TestKey, secs: u64) {
+        let bytes = key.public_key().to_bytes().unwrap();
+        store.collect_autocrypt_key(BOB, &bytes, at(secs)).unwrap();
+    }
+
+    fn accept(store: &mut Store, key: &TestKey, acceptance: Acceptance) {
+        assert!(decide(store, BOB, &key.public_key().fingerprint(), acceptance).unwrap());
+    }
+
+    fn kept(store: &Store) -> mail_store::KeptKey {
+        store.public_key(BOB).unwrap().unwrap()
+    }
+
+    fn expires(store: &Store, on: u32) -> Option<SystemTime> {
+        let key = PublicKey::from_bytes(&kept(store).key).unwrap();
+        key.expires(testing::day(on))
+    }
+
+    #[test]
+    fn a_renewed_key_from_mail_updates_the_kept_copy() {
+        let old = bob().certify(1, Some(30));
+        let renewed = old.clone().certify(20, Some(400));
+        for acceptance in [
+            Acceptance::Undecided,
+            Acceptance::Accepted,
+            Acceptance::Verified,
+            Acceptance::Rejected,
+        ] {
+            let (_dir, mut store) = store();
+            offer(&mut store, &old, 100);
+            accept(&mut store, &old, acceptance);
+            let before = kept(&store);
+            offer(&mut store, &renewed, 200);
+            assert_eq!(expires(&store, 25), Some(testing::day(400)), "{acceptance:?}");
+            let after = kept(&store);
+            assert_eq!(
+                mail_store::KeptKey {
+                    key: before.key.clone(),
+                    ..after
+                },
+                before
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_copy_of_the_kept_key_is_merged_into_it() {
+        let old = bob().certify(1, Some(30));
+        let renewed = old.clone().certify(20, Some(400));
+        for offered in [&old, &renewed] {
+            let (_dir, mut store) = store();
+            collect(&mut store, &old, 100);
+            accept(&mut store, &old, Acceptance::Verified);
+            collect(&mut store, &renewed, 200);
+            let before = kept(&store);
+            assert!(before.pending.is_some());
+            offer(&mut store, offered, 100);
+            assert_eq!(expires(&store, 25), Some(testing::day(400)));
+            let after = kept(&store);
+            assert_eq!(
+                (after.pending, after.acceptance, after.checked_at),
+                (None, Acceptance::Verified, before.checked_at)
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_copy_sent_again_undoes_nothing() {
+        let bob = bob();
+        let with_work = bob.clone().add_unsigned_user("<bob@work.example>");
+        let old = bob.certify(1, Some(30));
+        let extended = old.clone().certify(20, Some(400));
+        let unlimited = old.clone().certify(20, None);
+        for (older, newest) in [
+            (&old, &extended),
+            (&old, &extended.clone().revoke(21)),
+            (&with_work.certify(1, Some(30)), &unlimited),
+            (&old.clone().sign_directly(1, Some(30)), &extended),
+        ] {
+            for acceptance in [Acceptance::Undecided, Acceptance::Accepted] {
+                let (_dir, mut store) = store();
+                offer(&mut store, newest, 100);
+                accept(&mut store, newest, acceptance);
+                let before = kept(&store);
+                for sent in [50, 200] {
+                    offer(&mut store, older, sent);
+                    assert_eq!(expires(&store, 25), newest.public_key().expires(testing::day(25)));
+                    let after = kept(&store);
+                    assert_eq!(
+                        (after.acceptance, after.pending),
+                        (before.acceptance, before.pending.clone())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_with_another_fingerprint_waits_for_the_user() {
+        let (_dir, mut store) = store();
+        let (old, other) = (bob().certify(1, Some(30)), bob());
+        offer(&mut store, &old, 100);
+        accept(&mut store, &old, Acceptance::Verified);
+        let before = kept(&store);
+        offer(&mut store, &other, 200);
+        let waiting = mail_store::KeptKey {
+            pending: Some(other.public_key().to_bytes().unwrap()),
+            ..before
+        };
+        assert_eq!(kept(&store), waiting);
+
+        offer(&mut store, &old.certify(20, Some(400)), 300);
+        assert_eq!(expires(&store, 25), Some(testing::day(400)));
+        assert_eq!(kept(&store).pending, waiting.pending);
     }
 
     const BOB_WKD: &str = "/openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/\

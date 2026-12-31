@@ -6,15 +6,17 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _, h_flex, v_flex};
 use gpui_kit::{
     App, AppContext as _, Axis, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Styled as _, TestSupportExt as _, Window, base, div,
-    prelude::FluentBuilder as _,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, base, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
-use super::controls::{Choice, Choose, Group, Row, rows, tiles};
+use super::controls::{Choice, Choose, Group, Row, link_out, rows, tiles};
 use crate::components::muted_line;
-use crate::texts::LANGUAGES;
+use crate::texts::{LANGUAGES, Language, in_beta};
 use crate::theme::{self, StyledText as _, TextRole, pictures};
+
+const HOW_TO_TRANSLATE: &str = "https://github.com/2002Bishwajeet/merle/blob/main/docs/TRANSLATING.md";
 
 /// Where `size` stands on the slider.
 fn step_of(size: TextSize) -> f32 {
@@ -243,28 +245,51 @@ impl SettingsScreen {
         )
     }
 
-    /// The language Merle's own texts are in: the system's, or one the user picks by its own name.
+    /// The language Merle's own texts are in: the system's, or one the user picks by its own name. While
+    /// nobody who speaks it has read them, the row says so and how to correct one.
     fn language(&self, cx: &Context<Self>) -> Row {
         let chosen = self.mail.read(cx).settings().language.as_deref();
         let chosen = LANGUAGES.iter().find(|language| Some(language.tag) == chosen);
         let system = || text!("language.system");
+        let name = |language: &Language| match language.beta {
+            true => text!("language.beta", language = language.name),
+            false => language.name.into(),
+        };
         let named = LANGUAGES
             .iter()
-            .map(|language| (Some(language.tag), language.tag.to_owned(), language.name.into()));
+            .map(|language| (Some(language.tag), language.tag.to_owned(), name(language)));
         let options: Vec<_> = [(None, "system".to_owned(), system())]
             .into_iter()
             .chain(named)
             .collect();
-        self.menu_setting(
+        let row = self.menu_setting(
             ("language", text!("language.title")),
             (
                 chosen.map(|language| language.tag),
-                chosen.map_or_else(system, |language| language.name.into()),
+                chosen.map_or_else(system, name),
             ),
             &options,
             |settings, tag| settings.language = tag.map(str::to_owned),
             cx,
-        )
+        );
+        match in_beta() {
+            true => row.note(
+                v_flex()
+                    .id("language-beta")
+                    .aria_label(text!("language.beta_note"))
+                    .test_support()
+                    .items_start()
+                    .gap(cx.theme().spacing_tokens().xs)
+                    .child(text!("language.beta_note"))
+                    .child(link_out(
+                        "correct-language",
+                        text!("language.correct"),
+                        HOW_TO_TRANSLATE,
+                        cx,
+                    )),
+            ),
+            false => row,
+        }
     }
 }
 

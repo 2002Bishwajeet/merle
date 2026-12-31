@@ -392,6 +392,13 @@ pub(crate) mod tests {
 
     const FILE_VARIABLE: &str = "RUST_MAIL_THUMBNAIL_OF";
 
+    #[cfg(target_os = "linux")]
+    fn own_status(field: &str) -> String {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let value = status.lines().find_map(|line| line.strip_prefix(field));
+        value.unwrap().to_owned()
+    }
+
     /// What `decode` adds to peak resident memory with the image at `RUST_MAIL_THUMBNAIL_OF`, printed with
     /// the side it answers for [`decoded_apart`], which runs it in a process of its own. Without the
     /// variable it does nothing. The `small` images are decoded first, so the pages of this large test
@@ -406,9 +413,8 @@ pub(crate) mod tests {
             assert!(decode(small.clone()) > 0);
         }
         let kib = |field: &str| -> u64 {
-            let status = std::fs::read_to_string("/proc/self/status").unwrap();
-            let line = status.lines().find(|line| line.starts_with(field)).unwrap();
-            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+            let value = own_status(field);
+            value.split_whitespace().next().unwrap().parse().unwrap()
         };
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = kib("VmRSS:");
@@ -428,12 +434,17 @@ pub(crate) mod tests {
 
     /// The side `test`, which calls [`report_growth`], decodes the encoded `image` to, and the peak memory
     /// that added, in a process of its own: in this one, the memory that made the image could be reused
-    /// unseen.
+    /// unseen. It is kept on one CPU, because Linux counts resident memory per CPU and reads it wrong by up
+    /// to a batch of pages for each one the process ran on.
     #[cfg(target_os = "linux")]
     pub(crate) fn decoded_apart(image: &[u8], test: &str) -> (u32, u64) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), image).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let allowed = own_status("Cpus_allowed_list:");
+        let cpu = allowed.trim().split([',', '-']).next().unwrap();
+        let output = std::process::Command::new("taskset")
+            .args(["--cpu-list", cpu])
+            .arg(std::env::current_exe().unwrap())
             .args(["--exact", test, "--nocapture", "--test-threads=1"])
             .env(FILE_VARIABLE, file.path())
             .output()
