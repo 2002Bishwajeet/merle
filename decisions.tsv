@@ -7,3 +7,4 @@ ts	phase	decision	why	evidence	result
 2026-12-31T15:58:47+05:30	verify	3,000 random rules compared with python-dateutil	beyond the checked-in cases	scratch run, not committed	differ only in every-minute rules on some days, which are refused
 2026-12-31T15:58:47+05:30	verify	fuzzed the calendar target for 300 s from a package with only mail-mime	scripts/fuzz.sh builds every target's crates and was ended by the memory cap while compiling	14,518 runs	no crash, no unit over 1 s
 2026-12-31T15:58:47+05:30	verify	contract: the last check is an if, not a negated grep	set -e ignores a negated command	.harness/verify.sh	same criterion
+2026-12-31T17:38:05+05:30	fix	merged origin/main; Property keeps each_param from the vCard work and Clock from this branch	both sides changed the shared reader	430ebbfa	clippy and 54 mime tests pass
