@@ -10,6 +10,7 @@ pub mod avatar;
 pub mod compose;
 pub mod contacts;
 pub mod correspondents;
+pub mod dav;
 pub mod diagnostics;
 mod download;
 mod fetch;

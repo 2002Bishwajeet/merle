@@ -4,11 +4,18 @@ use quick_xml::NsReader;
 use quick_xml::events::Event;
 use quick_xml::name::{Namespace, ResolveResult};
 
-use super::Error;
+use super::{Error, Kind};
 
 const DAV: Namespace = Namespace(b"DAV:");
-const CARDDAV: Namespace = Namespace(b"urn:ietf:params:xml:ns:carddav");
 const MAX_DEPTH: usize = 32;
+
+/// What a server says of the URLs it was asked about.
+#[derive(Debug, Default)]
+pub(super) struct Multistatus {
+    pub(super) resources: Vec<Resource>,
+    /// What to ask with next time, in the answer to a `sync-collection` (RFC 6578 §6.4).
+    pub(super) token: Option<String>,
+}
 
 /// What a server says of one URL.
 #[derive(Debug, Default)]
@@ -17,12 +24,14 @@ pub(super) struct Resource {
     /// What it says of the URL as a whole, if anything.
     pub(super) status: Option<u16>,
     pub(super) principal: Option<String>,
-    /// Where the user's address books are.
+    /// Where the user's collections of the kind asked about are.
     pub(super) homes: Vec<String>,
     pub(super) is_collection: bool,
-    pub(super) is_book: bool,
+    /// Whether it is a collection of the kind asked about.
+    pub(super) is_wanted: bool,
     pub(super) etag: Option<String>,
-    pub(super) card: Option<String>,
+    pub(super) data: Option<String>,
+    pub(super) token: Option<String>,
     rights: Option<Vec<Element>>,
 }
 
@@ -37,7 +46,7 @@ impl Resource {
         !self.missing() && self.status.is_some_and(|status| !(200..=299).contains(&status))
     }
 
-    /// Whether its cards can be added, changed and removed. Servers that don't say are asked by trying.
+    /// Whether what is in it can be added, changed and removed. Servers that don't say are asked by trying.
     pub(super) fn writable(&self) -> bool {
         let Some(rights) = &self.rights else { return true };
         let has = |right| rights.contains(&right);
@@ -51,9 +60,10 @@ impl Resource {
         self.principal = other.principal.or(self.principal.take());
         self.homes.extend(other.homes);
         self.is_collection |= other.is_collection;
-        self.is_book |= other.is_book;
+        self.is_wanted |= other.is_wanted;
         self.etag = other.etag.or(self.etag.take());
-        self.card = other.card.or(self.card.take());
+        self.data = other.data.or(self.data.take());
+        self.token = other.token.or(self.token.take());
         self.rights = other.rights.or(self.rights.take());
     }
 }
@@ -69,9 +79,10 @@ enum Element {
     Home,
     ResourceType,
     Collection,
-    AddressBook,
+    Wanted,
     Etag,
-    AddressData,
+    Data,
+    SyncToken,
     Rights,
     Privilege,
     All,
@@ -82,7 +93,7 @@ enum Element {
     Other,
 }
 
-fn element(namespace: &ResolveResult, name: &[u8]) -> Element {
+fn element(kind: &Kind, namespace: &ResolveResult, name: &[u8]) -> Element {
     match (namespace, name) {
         (ResolveResult::Bound(DAV), name) => match name {
             b"multistatus" => Element::Multistatus,
@@ -94,6 +105,7 @@ fn element(namespace: &ResolveResult, name: &[u8]) -> Element {
             b"resourcetype" => Element::ResourceType,
             b"collection" => Element::Collection,
             b"getetag" => Element::Etag,
+            b"sync-token" => Element::SyncToken,
             b"current-user-privilege-set" => Element::Rights,
             b"privilege" => Element::Privilege,
             b"all" => Element::All,
@@ -103,18 +115,23 @@ fn element(namespace: &ResolveResult, name: &[u8]) -> Element {
             b"unbind" => Element::Unbind,
             _ => Element::Other,
         },
-        (ResolveResult::Bound(CARDDAV), b"addressbook-home-set") => Element::Home,
-        (ResolveResult::Bound(CARDDAV), b"addressbook") => Element::AddressBook,
-        (ResolveResult::Bound(CARDDAV), b"address-data") => Element::AddressData,
+        (ResolveResult::Bound(Namespace(namespace)), name) if *namespace == kind.namespace.as_bytes() => {
+            match name {
+                name if name == kind.home.as_bytes() => Element::Home,
+                name if name == kind.collection.as_bytes() => Element::Wanted,
+                name if name == kind.data.as_bytes() => Element::Data,
+                _ => Element::Other,
+            }
+        }
         _ => Element::Other,
     }
 }
 
 /// Reads all of `answer`, or fails if it ends early.
-pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
+pub(super) fn read(answer: &str, kind: &Kind) -> Result<Multistatus, Error> {
     let mut reader = NsReader::from_str(answer);
     let mut open: Vec<Element> = Vec::new();
-    let mut resources = Vec::new();
+    let mut all = Multistatus::default();
     let mut resource = Resource::default();
     // Of the propstat being read, whose status may come last.
     let (mut found, mut status) = (Resource::default(), None);
@@ -124,7 +141,7 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
         let (namespace, event) = reader.read_resolved_event().map_err(|_| Error::Incomplete)?;
         match event {
             Event::Start(start) => {
-                let element = element(&namespace, start.local_name().as_ref());
+                let element = element(kind, &namespace, start.local_name().as_ref());
                 if open.is_empty() && element != Element::Multistatus || open.len() == MAX_DEPTH {
                     return Err(Error::Incomplete);
                 }
@@ -138,7 +155,7 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
                 text.clear();
             }
             Event::Empty(empty) => {
-                let element = element(&namespace, empty.local_name().as_ref());
+                let element = element(kind, &namespace, empty.local_name().as_ref());
                 mark(&mut found, open.last(), element);
                 whole |= open.is_empty() && element == Element::Multistatus;
             }
@@ -151,7 +168,10 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
                         if resource.href.is_empty() {
                             return Err(Error::Incomplete);
                         }
-                        resources.push(std::mem::take(&mut resource));
+                        all.resources.push(std::mem::take(&mut resource));
+                    }
+                    (Some(Element::Multistatus), Element::SyncToken) => {
+                        all.token = Some(text.trim().to_owned()).filter(|token| !token.is_empty());
                     }
                     (Some(Element::Response), Element::Href) => text.trim().clone_into(&mut resource.href),
                     (Some(Element::Response), Element::Status) => {
@@ -168,7 +188,10 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
                     }
                     (Some(Element::Home), Element::Href) => found.homes.push(text.trim().to_owned()),
                     (_, Element::Etag) => found.etag = Some(text.trim().to_owned()),
-                    (_, Element::AddressData) => found.card = Some(text),
+                    (_, Element::SyncToken) => {
+                        found.token = Some(text.trim().to_owned()).filter(|token| !token.is_empty());
+                    }
+                    (_, Element::Data) => found.data = Some(text),
                     _ => {}
                 }
             }
@@ -183,7 +206,7 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
                     ),
                 }
             }
-            Event::Eof if whole => return Ok(resources),
+            Event::Eof if whole => return Ok(all),
             Event::Eof => return Err(Error::Incomplete),
             _ => {}
         }
@@ -194,7 +217,7 @@ pub(super) fn resources(answer: &str) -> Result<Vec<Resource>, Error> {
 fn mark(found: &mut Resource, within: Option<&Element>, element: Element) {
     match (within, element) {
         (Some(Element::ResourceType), Element::Collection) => found.is_collection = true,
-        (Some(Element::ResourceType), Element::AddressBook) => found.is_book = true,
+        (Some(Element::ResourceType), Element::Wanted) => found.is_wanted = true,
         (Some(Element::Privilege), right) => found.rights.get_or_insert_default().push(right),
         _ => {}
     }
