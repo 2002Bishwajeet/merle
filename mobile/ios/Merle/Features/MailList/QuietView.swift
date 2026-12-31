@@ -31,6 +31,10 @@ extension QuietView {
         )
     }
 
+    static var snoozed: QuietView {
+        QuietView(headline: "Nothing set for later.", line: "Snooze a letter and it waits here until its time.", etching: "clock")
+    }
+
     init(folder: Folder, keepsMail: Bool) {
         self.init(headline: folder.quiet, line: folder.quietLine(keepsMail: keepsMail), etching: folder.etching, isInbox: folder.role == .inbox)
     }

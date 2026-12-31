@@ -30,6 +30,16 @@ extension Date {
         return formatter.string(from: self)
     }
 
+    /// Of the days gone: "today", "yesterday", "on Wednesday", "on 19 December".
+    var dayInSentence: String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(self) { return String(localized: "today") }
+        if calendar.isDateInYesterday(self) { return String(localized: "yesterday") }
+        // A week ago to the day, its name would mean today.
+        let isThisWeek = calendar.date(byAdding: .day, value: -6, to: calendar.startOfDay(for: .now)).map { self >= $0 } ?? false
+        return String(localized: "on \(isThisWeek ? formatted(.dateTime.weekday(.wide)) : longDay)")
+    }
+
     /// "Today", "Yesterday", "19 Dec".
     var shortDay: String {
         let calendar = Calendar.current

@@ -19,10 +19,10 @@ import email.merle.android.design.BottomSheet
 import email.merle.android.design.SheetItem
 import email.merle.android.design.SheetItems
 import email.merle.android.design.TimeSheet
-import email.merle.android.list.icon
-import email.merle.android.list.title
+import email.merle.android.list.MoveSheet
 import email.merle.core.AnswerKind
 import email.merle.core.Body
+import email.merle.core.ListAction
 
 /** What the reader asks over the conversation. */
 enum class ReaderSheet { MORE, SNOOZE, MOVE, UNSUBSCRIBE, PRINT }
@@ -38,10 +38,8 @@ fun ReaderSheets(sheet: ReaderSheet?, state: ReaderUiState, show: (ReaderSheet?)
     when (sheet) {
         null -> Unit
         ReaderSheet.MORE -> MoreSheet(state, show, pick)
-        ReaderSheet.SNOOZE -> TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, { show(null) }) { pick(ReaderAction.Snooze(it)) }
-        ReaderSheet.MOVE -> BottomSheet(stringResource(R.string.move_to), { show(null) }) {
-            SheetItems(state.elsewhere.map { folder -> SheetItem(folder.icon, folder.title) { pick(ReaderAction.Move(folder)) } })
-        }
+        ReaderSheet.SNOOZE -> TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, { show(null) }) { pick(ReaderAction.File(ListAction.Snooze(it))) }
+        ReaderSheet.MOVE -> MoveSheet(state.elsewhere, state.tab, { show(null) }) { pick(ReaderAction.File(it)) }
         ReaderSheet.UNSUBSCRIBE -> here?.unsubscribe?.let { offer ->
             Question(stringResource(R.string.unsubscribe_from, here.sender.name), offer.question, offer.button, { show(null) }) { pick(ReaderAction.Unsubscribe(here)) }
         }
@@ -62,13 +60,13 @@ private fun MoreSheet(state: ReaderUiState, show: (ReaderSheet?) -> Unit, pick: 
     }
     val filing = buildList {
         if (here?.canSnooze == true) add(SheetItem(R.drawable.ic_alarm_clock, stringResource(R.string.snooze)) { show(ReaderSheet.SNOOZE) })
-        if (here?.canMove == true && state.elsewhere.isNotEmpty()) add(SheetItem(R.drawable.ic_folder_input, stringResource(R.string.move)) { show(ReaderSheet.MOVE) })
+        if (here?.canMove == true && !state.elsewhere.isNone) add(SheetItem(R.drawable.ic_folder_input, stringResource(R.string.move)) { show(ReaderSheet.MOVE) })
         add(SheetItem(R.drawable.ic_mail, stringResource(R.string.mark_unread)) { pick(ReaderAction.MarkUnread) })
     }
     val rest = buildList {
         if (here?.unsubscribe != null) add(SheetItem(R.drawable.ic_mail_x, stringResource(R.string.unsubscribe)) { show(ReaderSheet.UNSUBSCRIBE) })
-        if (here?.canJunk == true) add(SheetItem(R.drawable.ic_octagon_alert, stringResource(R.string.junk)) { pick(ReaderAction.Junk) })
-        if (here?.canUnjunk == true) add(SheetItem(R.drawable.ic_inbox, stringResource(R.string.not_junk)) { pick(ReaderAction.NotJunk) })
+        if (here?.canJunk == true) add(SheetItem(R.drawable.ic_octagon_alert, stringResource(R.string.junk)) { pick(ReaderAction.File(ListAction.Junk)) })
+        if (here?.canUnjunk == true) add(SheetItem(R.drawable.ic_inbox, stringResource(R.string.not_junk)) { pick(ReaderAction.File(ListAction.NotJunk)) })
         if (newest != null && newest.body !is Body.NotDownloaded && canPrint) {
             add(SheetItem(R.drawable.ic_printer, stringResource(R.string.print_more)) { if (newest.decrypted) show(ReaderSheet.PRINT) else pick(ReaderAction.Print(newest)) })
         }

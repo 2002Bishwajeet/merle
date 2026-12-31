@@ -16,23 +16,24 @@ import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.android.signin.SignInUiState.Step
 
-/** The first launch: a welcome, then one question a screen. */
+/** A welcome on the first launch, then one question a screen, until [close]. */
 @Composable
 fun SignInScreen(
     mail: MailRepository,
     session: SessionViewModel,
-    viewModel: SignInViewModel = viewModel { SignInViewModel(mail, createSavedStateHandle()) { session.begin() } },
+    viewModel: SignInViewModel = viewModel { SignInViewModel(mail, createSavedStateHandle(), signedIn = session::added) },
+    close: () -> Unit = session::openInbox,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val signedIn by session.uiState.collectAsStateWithLifecycle()
-    SignInContent(state, viewModel.fields, signedIn.link) { action ->
+    SignInContent(state, viewModel.fields, state.account?.let(signedIn::link) ?: Link.Connecting) { action ->
         when (action) {
             SignInAction.Start -> viewModel.start()
             SignInAction.LookUp -> viewModel.lookUp()
             SignInAction.SignIn -> viewModel.signIn()
             SignInAction.ChangeServers -> viewModel.changeServers()
-            SignInAction.OpenInbox -> session.openInbox()
-            SignInAction.Back -> viewModel.back()
+            SignInAction.OpenInbox -> close()
+            SignInAction.Back -> if (state.isAdding && state.step == Step.ADDRESS) close() else viewModel.back()
         }
     }
 }

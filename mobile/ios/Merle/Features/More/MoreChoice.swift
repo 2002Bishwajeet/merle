@@ -5,7 +5,7 @@ enum MoreChoice: Equatable {
     case answer(AnswerKind)
     /// It was, which leaves the reader.
     case snoozed
-    case move(Folder)
+    case move(ListAction)
     case markUnread
     case unsubscribe
     case junk

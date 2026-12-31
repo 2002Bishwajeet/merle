@@ -1,16 +1,17 @@
 //! Putting a conversation off, in another folder or out as junk, each to be taken back like the rest.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use engine::{MailboxId, MailboxRole, ThreadId};
+use engine::{Mailbox, MailboxId, MailboxRole, ThreadId};
 use jiff::tz::TimeZone;
 use mail_service::later::{Preset, presets};
 use mail_store::{Store, StoredMessage};
 
 use crate::actions::{Change, Chosen, ListAction, Snoozes};
 use crate::reader::copies_of;
-use crate::{MailError, MailStore, ThreadSummary, Undoable, holds_junk, is_outgoing, listed_row, role_of};
+use crate::{MailError, MailStore, ThreadSummary, Undoable, is_outgoing, listed_row, place_of};
 
 /// A time offered to snooze a conversation until.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -53,9 +54,14 @@ impl MailStore {
     /// The snoozed conversations of every account, the soonest due first.
     pub fn snoozed(&self) -> Result<Vec<SnoozedThread>, MailError> {
         let store = self.lock();
-        let mut snoozed = Vec::new();
+        let (mut snoozed, mut folders) = (Vec::new(), HashMap::new());
         for (row, until) in store.snoozed()? {
-            let outgoing = is_outgoing(&store, row.mailbox)?;
+            let outgoing = match folders.get(&row.mailbox) {
+                Some(outgoing) => *outgoing,
+                None => *folders
+                    .entry(row.mailbox)
+                    .or_insert(is_outgoing(&store, row.mailbox)?),
+            };
             snoozed.push(SnoozedThread {
                 folder: row.mailbox.0,
                 until,
@@ -74,7 +80,7 @@ impl MailStore {
             return Err(MailError::Gone);
         }
         store.unsnooze(folder, thread)?;
-        Ok(Arc::new(Undoable(vec![Change::Snoozed { folder, before }])))
+        Ok(Undoable::one(Change::Snoozed { folder, before }))
     }
 
     /// Brings back what was snoozed until now, unread, and says when the next is due, for the app to call this
@@ -113,6 +119,35 @@ pub(crate) fn cannot(why: &str) -> MailError {
     MailError::CannotDo { why: why.to_owned() }
 }
 
+/// What can be done with the mail of a folder: what the apps offer, and what [`MailStore::act_on`] goes by.
+pub(crate) struct Allowed {
+    pub(crate) archive: bool,
+    pub(crate) trash: bool,
+    pub(crate) snoozes: bool,
+    pub(crate) moves: bool,
+    pub(crate) junk: bool,
+    pub(crate) unjunk: bool,
+}
+
+impl Allowed {
+    pub(crate) fn in_folder(mailbox: &Mailbox) -> Self {
+        let role = mailbox.purpose();
+        let is_junk = engine::holds_junk(&mailbox.name, role);
+        let is_trash = role == Some(MailboxRole::Trash);
+        // What is unfinished stays where it can be finished, or goes to Trash.
+        let moves = role != Some(MailboxRole::Drafts);
+        let snoozes = moves && !is_junk && !is_trash;
+        Self {
+            archive: snoozes && role != Some(MailboxRole::Archive),
+            trash: !is_trash,
+            snoozes,
+            moves,
+            junk: moves && !is_junk,
+            unjunk: is_junk,
+        }
+    }
+}
+
 /// What can be done with an email where it is.
 pub(crate) struct Filing {
     pub(crate) snoozes: bool,
@@ -131,12 +166,11 @@ impl Filing {
             if copies_of(stored.id, &messages).all(|copy| copy.uid.is_none()) {
                 continue;
             }
-            filing.moves = true;
-            let aside = matches!(
-                role_of(store, mailbox)?,
-                Some(MailboxRole::Drafts | MailboxRole::Trash)
-            );
-            filing.snoozes |= !aside && !holds_junk(store, mailbox)?;
+            if let Some((_, mailbox)) = place_of(store, mailbox)? {
+                let allowed = Allowed::in_folder(&mailbox);
+                filing.moves |= allowed.moves;
+                filing.snoozes |= allowed.snoozes;
+            }
         }
         Ok(filing)
     }

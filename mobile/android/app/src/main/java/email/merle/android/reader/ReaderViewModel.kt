@@ -7,6 +7,7 @@ import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
+import email.merle.android.list.destinations
 import email.merle.core.Body
 import email.merle.core.InvitationAnswer
 import email.merle.core.KeyDecision
@@ -31,14 +32,15 @@ class ReaderViewModel(private val mail: MailRepository, val folder: ULong, val t
     /** Opens the emails the conversation opens with. Those on this phone show at once, before the rest is fetched. */
     init {
         attempt {
-            val (folders, conversation) = mail.read { store -> store.folders() to store.conversation(folder, thread) }
+            val (folders, tabs, conversation) = mail.read { store -> Triple(store.folders(), store.tabs(), store.conversation(folder, thread)) }
             val its = folders.firstOrNull { it.id == folder }
+            val elsewhere = destinations(listOfNotNull(its), folders, tabs)
+            val tab = if (elsewhere.tabs.isEmpty()) null else mail.read { it.tabOf(folder, thread) }
             // What is above the one found stays folded, which leaves that one near the top.
             val first = conversation.messages.indexOfFirst { it.id == found }
             val messages = conversation.messages.filterIndexed { position, message -> message.id == found || (position > first && message.id in conversation.opens) }
             for (message in messages) keep(mail.openMessage(message.id, false))
-            val elsewhere = folders.filter { it.account == its?.account && it.id != folder }
-            _uiState.update { it.copy(folder = its, conversation = conversation, elsewhere = elsewhere) }
+            _uiState.update { it.copy(folder = its, conversation = conversation, elsewhere = elsewhere, tab = tab) }
             val folded = _uiState.value.newestHere?.takeIf { it !in messages }?.let { mail.openMessage(it.id, false) }
             _uiState.update { it.copy(foldedHere = folded) }
             markRead(messages)

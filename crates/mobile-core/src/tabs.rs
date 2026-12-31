@@ -108,7 +108,7 @@ impl MailStore {
     /// Deletes `tab`, one of the user's own. Its mail goes to the tabs that take it now.
     pub fn delete_tab(&self, tab: &str) -> Result<Arc<Undoable>, MailError> {
         let deleted = self.lock().delete_tab(category(tab)?)?;
-        Ok(Arc::new(Undoable(vec![Change::TabDeleted(deleted)])))
+        Ok(Undoable::one(Change::TabDeleted(deleted)))
     }
 
     /// The tab that lists the conversation `thread` of the Inbox `folder`.

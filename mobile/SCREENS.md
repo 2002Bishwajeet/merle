@@ -13,10 +13,10 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 | HTML mail, images blocked until asked | The same, and never in junk | Built |
 | Archive, delete, star, mark unread, undo | Reader's bar, swipe left to archive | Built |
 | Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email or in a sheet (Files, Invitation, Junk, More, Snooze, Move, Unsubscribe) | Built |
-| Selecting several | Hold a row (Select) | Drawn |
-| Editing tabs | Tabsedit, Tab | Drawn |
-| Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Drawn |
-| Account menu | A sheet (Accounts) | Drawn |
+| Selecting several | Hold a row (Select) | Built |
+| Editing tabs | Tabsedit, Tab | Built |
+| Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Built |
+| Account menu | A sheet (Accounts) | Built |
 | Search | Search, Results, Nothing | Built |
 
 ## Writing

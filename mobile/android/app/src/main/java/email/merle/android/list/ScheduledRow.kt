@@ -3,8 +3,6 @@ package email.merle.android.list
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ListItemShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,11 +15,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.Mark
 import email.merle.android.design.SendLaterSheet
 import email.merle.android.design.SheetItem
 import email.merle.core.ThreadSummary
@@ -40,19 +35,11 @@ fun ScheduledRow(message: ThreadSummary, isLeaving: Boolean, shapes: ListItemSha
     ThreadRow(
         message,
         shapes,
-        archive = null,
         isEnabled = !isLeaving,
-        more = { isOpen = true },
-        actions = choices.map { CustomAccessibilityAction(it.text) { it.pick(); true } },
+        hold = { isOpen = true },
+        actions = choices.spoken,
     ) { onAction(MailListAction.OpenDraft(message.id)) }
-    DropdownMenu(isOpen && !isLeaving, { isOpen = false }, offset = DpOffset(16.dp, 0.dp), shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        for (choice in choices) {
-            DropdownMenuItem({ Text(choice.text) }, {
-                isOpen = false
-                choice.pick()
-            }, leadingIcon = { Mark(choice.icon, MaterialTheme.colorScheme.onSurfaceVariant) })
-        }
-    }
+    RowMenu(isOpen && !isLeaving, choices, inwards = 16.dp) { isOpen = false }
     if (picksTime) {
         SendLaterSheet({ picksTime = false }) {
             picksTime = false

@@ -6,6 +6,7 @@ struct ThreadRow: View {
     var isDated = false
     /// Takes the place of the preview, and shows at any text size.
     var note: String?
+    var isSelected = false
     @Environment(\.dynamicTypeSize) private var textSize
 
     private var unread: Bool { thread?.unread == true }
@@ -29,7 +30,7 @@ struct ThreadRow: View {
 
     private var usual: some View {
         HStack(spacing: 12) {
-            if let thread { Avatar(thread.person) } else { Circle().fill(Color.field).frame(width: 40, height: 40) }
+            if isSelected { Check() } else if let thread { Avatar(thread.person) } else { Circle().fill(Color.field).frame(width: 40, height: 40) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     name.lineLimit(1)
@@ -49,7 +50,10 @@ struct ThreadRow: View {
     /// The largest text has a line for each thing, and no avatar or preview.
     private var large: some View {
         VStack(alignment: .leading, spacing: 4) {
-            name.lineLimit(2)
+            HStack(spacing: 12) {
+                if isSelected { Check() }
+                name.lineLimit(2)
+            }
             if thread == nil || when != nil { time }
             subject.font(.subheadline).lineLimit(3)
             if let note { Text(note).font(.subheadline).foregroundStyle(Color.mute) }
@@ -89,5 +93,14 @@ struct ThreadRow: View {
             thread.messages > 1 ? String(localized: "\(thread.messages) messages") : nil,
             thread.starred ? String(localized: "Starred") : nil,
         ].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+}
+
+/// In place of the avatar of a selected row.
+private struct Check: View {
+    @ScaledMetric private var size = 40.0
+
+    var body: some View {
+        Icon(.check, size: 20).foregroundStyle(Color.ctaInk).frame(width: size, height: size).background(Color.cta, in: .circle)
     }
 }

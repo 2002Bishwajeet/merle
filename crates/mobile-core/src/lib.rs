@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use engine::{Account, AccountId, Address, Category, Mailbox, MailboxId, MailboxRole, ThreadId};
+use filing::Allowed;
 use mail_service::avatar;
 use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
@@ -167,6 +168,12 @@ pub struct Folder {
     pub can_archive: bool,
     /// Trash itself can't: deleting for good asks first.
     pub can_trash: bool,
+    pub can_snooze: bool,
+    pub can_move: bool,
+    pub can_junk: bool,
+    pub can_unjunk: bool,
+    /// How many of its conversations are snoozed.
+    pub snoozed: u64,
 }
 
 /// An account whose mail is on this phone.
@@ -284,20 +291,26 @@ impl MailStore {
     /// The folders of every account, each account's in the desktop's order: the user's own come last.
     pub fn folders(&self) -> Result<Vec<Folder>, MailError> {
         let store = self.lock();
+        let snoozed = store.snoozed_counts()?;
         let mut folders = Vec::new();
         for account in store.accounts()? {
             let first = folders.len();
             for (id, mailbox, unread) in store.mailboxes_with_unread(account.id)? {
-                let role = FolderRole::from(mailbox.purpose());
+                let allowed = Allowed::in_folder(&mailbox);
                 folders.push(Folder {
                     id: id.0,
                     account: account.id.0,
-                    role,
+                    role: FolderRole::from(mailbox.purpose()),
                     name: mailbox.name,
                     unread: count(unread),
                     updated: store.synced_at(id)?,
-                    can_archive: matches!(role, FolderRole::Inbox | FolderRole::Sent | FolderRole::Other),
-                    can_trash: role != FolderRole::Trash,
+                    can_archive: allowed.archive,
+                    can_trash: allowed.trash,
+                    can_snooze: allowed.snoozes,
+                    can_move: allowed.moves,
+                    can_junk: allowed.junk,
+                    can_unjunk: allowed.unjunk,
+                    snoozed: snoozed.get(&id).map_or(0, |threads| count(*threads)),
                 });
             }
             folders[first..].sort_by_key(|folder| folder.role);

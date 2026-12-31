@@ -1,11 +1,12 @@
 import XCTest
 
 extension XCUIApplication {
-    /// The app on a store of its own, empty or with `samples` made-up conversations.
-    static func merle(samples: Int = 0, textSize: String? = nil) -> XCUIApplication {
+    /// The app on a store of its own, empty or with `samples` made-up conversations, with `preferences` chosen.
+    static func merle(samples: Int = 0, textSize: String? = nil, preferences: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-store", UUID().uuidString, "-samples", String(samples), "-toast", "60", "-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+        app.launchArguments += preferences.flatMap { ["-\($0)", $1] }
         // Else every element a query looks at is written to the test's log, for minutes on a busy Mac.
         app.launchEnvironment = ["OS_ACTIVITY_MODE": "disable"]
         app.launch()
@@ -15,6 +16,37 @@ extension XCUIApplication {
     /// Signs in to mobile/fake-mail-server.py with `password`.
     func enterServers(as name: String = "bea", password: String) {
         buttons["Get started"].tap()
+        answer(as: name, password: password)
+    }
+
+    /// Signs in to mobile/fake-mail-server.py as another account.
+    func addAccount(_ name: String) {
+        openAccounts()
+        choose("Add account")
+        answer(as: name, password: "right-password")
+    }
+
+    func openAccounts() {
+        XCTAssert(buttons["Accounts"].waitForExistence(timeout: 15))
+        buttons["Accounts"].tap()
+    }
+
+    func openTabs() {
+        XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
+        buttons["Mailboxes"].tap()
+        choose("Inbox tabs…")
+        XCTAssert(staticTexts["Inbox tabs"].waitForExistence(timeout: 5))
+    }
+
+    /// Holds the first of `rows` and taps the others.
+    func select(_ rows: [String]) {
+        XCTAssert(row(from: rows[0]).waitForExistence(timeout: 15))
+        row(from: rows[0]).press(forDuration: 1)
+        for name in rows.dropFirst() { row(from: name).tap() }
+        XCTAssert(navigationBars["\(rows.count) selected"].waitForExistence(timeout: 5))
+    }
+
+    private func answer(as name: String, password: String) {
         fill(textFields["Email address"], with: "\(name)@merle.invalid\n")
         XCTAssert(secureTextFields["App password"].waitForExistence(timeout: 30))
         fill(secureTextFields["App password"], with: password)

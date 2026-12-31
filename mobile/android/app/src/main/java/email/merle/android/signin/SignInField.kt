@@ -35,6 +35,7 @@ fun SignInField(
     prompt: String = "",
     failure: Words? = null,
     keyboard: KeyboardType = KeyboardType.Text,
+    capitalization: KeyboardCapitalization = KeyboardCapitalization.None,
     content: ContentType? = null,
     submit: (() -> Unit)? = null,
 ) = OutlinedTextField(
@@ -49,7 +50,7 @@ fun SignInField(
     supportingText = failure?.let { { FailureLine(it) } },
     isError = failure != null,
     keyboardOptions = KeyboardOptions(
-        capitalization = KeyboardCapitalization.None,
+        capitalization = capitalization,
         autoCorrectEnabled = false,
         keyboardType = keyboard,
         imeAction = if (submit == null) ImeAction.Next else ImeAction.Go,

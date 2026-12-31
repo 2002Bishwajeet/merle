@@ -13,10 +13,10 @@ ICONS = {
     name: name
     for name in (
         "alarm-clock archive arrow-left badge-check bold calendar calendar-clock check chevron-down chevron-right "
-        "circle-check clock download ellipsis eye eye-off file-archive file-pen file-text folder folder-input folders "
-        "forward globe image inbox italic key-round link list lock mail mail-x map-pin octagon-alert paperclip "
-        "printer reply reply-all search send share share-2 shield-alert square-pen star trash triangle-alert type "
-        "users"
+        "circle-check clock download ellipsis eye eye-off file-archive file-pen file-text folder folder-input "
+        "folders forward globe grip-vertical image inbox italic key-round link list lock mail mail-open mail-x "
+        "map-pin octagon-alert paperclip plus printer reply reply-all search send share share-2 shield-alert "
+        "square-pen star tag trash triangle-alert type users"
     ).split()
 } | {"close": "x"}
 FILLED = {"star-fill": "star"}

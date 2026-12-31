@@ -75,7 +75,7 @@ private fun LazyListScope.rows(found: Found, ids: List<ULong>, start: Int, onAct
     LaunchedEffect(row == null, start + index) { if (row == null) onAction(SearchAction.Show(start + index)) }
     Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = ListItemDefaults.SegmentedGap)) {
         val note = if (row != null && row.opens == null) stringResource(R.string.not_here_yet) else null
-        ThreadRow(row?.asThread, ListItemDefaults.segmentedShapes(index, ids.size), null, row?.date?.let { timeOrDay(it) }.orEmpty(), note) {
+        ThreadRow(row?.asThread, ListItemDefaults.segmentedShapes(index, ids.size), row?.date?.let { timeOrDay(it) }.orEmpty(), note) {
             if (row != null) onAction(SearchAction.Open(row))
         }
     }

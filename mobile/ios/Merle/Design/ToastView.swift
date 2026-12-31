@@ -9,6 +9,7 @@ private struct ToastView: View {
         // Counts down just after each full second before it leaves; anything else stays as it is.
         TimelineView(.periodic(from: (toast.leaves ?? .distantFuture).addingTimeInterval(-59.99), by: 1)) { time in
             HStack {
+                if toast.isWorking { ProgressView().padding(.trailing, 4).accessibilityHidden(true) }
                 // VoiceOver heard the time once, and isn't told every second.
                 Text(toast.words(at: time.date)).monospacedDigit().accessibilityLabel(toast.text).font(.subheadline).padding(.vertical, 12)
                 Spacer(minLength: 8)
@@ -51,6 +52,7 @@ private struct ToastModifier: ViewModifier {
                         .id(shown.id)
                         .task {
                             AccessibilityNotification.Announcement(shown.words(at: .now)).post()
+                            guard !shown.isWorking else { return }
                             try? await Task.sleep(for: .seconds(Toast.seconds + max(0, shown.leaves?.timeIntervalSinceNow ?? 0)))
                             if !Task.isCancelled, toast?.id == shown.id { toast = nil }
                         }

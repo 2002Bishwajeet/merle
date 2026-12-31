@@ -102,8 +102,14 @@ final class ReaderUITests: XCTestCase {
         XCTAssert(app.buttons["Sent"].waitForExistence(timeout: 5))
         let inbox = app.buttons.matching(NSPredicate(format: "label == 'Inbox' AND identifier != 'BackButton'")).firstMatch
         XCTAssertFalse(inbox.exists, "it offers the folder it is in")
+        XCTAssertFalse(app.buttons["Updates, Here"].isEnabled, "it offers the tab it is under")
         app.buttons["Archive"].firstMatch.tap()
         expectGone(posters, saying: "Moved to Archive", in: app)
+
+        app.openEmail(posters, in: "Updates")
+        app.more("Move…")
+        app.choose("Promotions")
+        expectGone(posters, saying: "Moved to Promotions", in: app)
 
         app.openEmail(posters, in: "Updates")
         app.more("Junk")

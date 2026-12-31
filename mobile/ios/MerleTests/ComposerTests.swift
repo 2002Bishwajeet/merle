@@ -309,7 +309,7 @@ struct ComposerTests {
         let composer = try await mail.newMessage()
         composer.subject = "Lisbon"
         await composer.close()
-        let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
+        let list = MailList(mail: mail, accounts: try await mail.accounts())
         await list.refresh()
         #expect(list.draftsHere.isEmpty)
         await list.choose(try #require(list.folders.first { $0.role == .drafts }))

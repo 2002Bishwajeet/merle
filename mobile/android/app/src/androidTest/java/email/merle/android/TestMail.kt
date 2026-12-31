@@ -5,12 +5,25 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
 import email.merle.android.data.FileCopies
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Notice
 import email.merle.android.data.Passwords
+import email.merle.android.list.MailListUiState
 import email.merle.android.list.MailListViewModel
+import email.merle.android.list.threads
 import email.merle.android.reader.ReaderViewModel
+import email.merle.android.session.Link
+import email.merle.android.session.SessionUiState
+import email.merle.android.session.SessionUiState.Phase
+import email.merle.android.session.SessionViewModel
+import email.merle.core.Chosen
+import email.merle.core.Folder
 import email.merle.core.FolderRole
+import email.merle.core.ListAction
 import email.merle.core.Listed
+import email.merle.core.MailAccount
+import email.merle.core.SyncNews
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +79,44 @@ fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Ma
     }
 }
 
-suspend fun MailRepository.list(saved: SavedStateHandle = SavedStateHandle()) = MailListViewModel(this, read { it.accounts().single() }, saved)
+fun MailRepository.list(saved: SavedStateHandle = SavedStateHandle()) = MailListViewModel(this, saved)
+
+/** Of the only account. */
+val SessionUiState.link: Link get() = accounts.singleOrNull()?.let { link(it.id) } ?: Link.Connecting
+
+/** Hears [news] of the only account. */
+fun SessionViewModel.hear(news: SyncNews) = hear(news, uiState.value.accounts.single().id)
+
+/** Of [accounts] whose syncs all go like this. */
+fun sessionOf(accounts: List<MailAccount>, link: Link) = SessionUiState(Phase.SignedIn, accounts, accounts.associate { it.id to link })
+
+/** Does [action] with one conversation. */
+fun MailListViewModel.act(action: ListAction, folder: ULong, thread: ULong) = act(action, listOf(Chosen(folder, thread)))
+
+suspend fun MailRepository.snooze(folder: ULong, thread: ULong, until: Instant) = act(listOf(Chosen(folder, thread)), ListAction.Snooze(until))
+
+/** The list once its mailbox was read. */
+suspend fun MailRepository.readList(saved: SavedStateHandle = SavedStateHandle()): MailListViewModel = list(saved).also { list -> list.uiState.until(MailListUiState::isRead) }
+
+val MailListViewModel.threads: List<Chosen> get() = uiState.value.lines.threads
+
+fun MailListViewModel.folder(role: FolderRole): Folder = uiState.value.folders.first { it.role == role }
+
+/** Shows [folder], and waits until it is read. */
+suspend fun MailListViewModel.shows(folder: Folder) {
+    choose(folder)
+    uiState.until(MailListUiState::isRead)
+}
+
+/** Does [work], and gives what is said once it is through. */
+suspend fun MailListViewModel.after(work: MailListViewModel.() -> Unit): Notice {
+    uiState.value.notice?.let(::heard)
+    work()
+    return checkNotNull(uiState.until { !it.isActing && it.notice?.isWorking == false }.notice)
+}
+
+/** As the user reads it. */
+val Notice.text: String get() = words.text(InstrumentationRegistry.getInstrumentation().targetContext)
 
 suspend fun MailRepository.inbox(): ULong = read { store -> store.folders().first { it.role == FolderRole.INBOX }.id }
 
@@ -81,14 +131,21 @@ suspend fun MailRepository.readerOf(subject: String, role: FolderRole = FolderRo
 }
 
 /** Signs in to [server], and syncs until all it has is on this phone. */
-suspend fun MailRepository.signedIn(server: FakeMailServer) {
-    signIn("bea@example.org", "secret", server.servers)
-    syncUntil(this) { read { store -> store.folders().firstOrNull { it.role == FolderRole.INBOX }?.let { store.conversations(it.id, null).size } } == server.inbox.size }
+suspend fun MailRepository.signedIn(server: FakeMailServer, email: String = "bea@example.org"): ULong {
+    val account = signIn(email, "secret", server.servers)
+    syncUntil(this, account) { read { store -> store.folders().firstOrNull { it.role == FolderRole.INBOX && it.account == account }?.let { store.conversations(it.id, null).size } } == server.inbox.size }
+    return account
 }
 
-/** Syncs until that [holds], and no longer. */
-suspend fun syncUntil(mail: MailRepository, holds: suspend () -> Boolean) = coroutineScope {
-    val account = mail.read { it.accounts().single().id }
+/** The samples of bea@example.org beside ada@example.net, whose only email is on [server]. */
+suspend fun TestMail.twoAccounts(server: FakeMailServer): MailRepository = open(samples = 50u).also { mail ->
+    server.inbox += "Thursday"
+    mail.signedIn(server, "ada@example.net")
+}
+
+/** Syncs [account], or the only one, until that [holds], and no longer. */
+suspend fun syncUntil(mail: MailRepository, only: ULong? = null, holds: suspend () -> Boolean) = coroutineScope {
+    val account = only ?: mail.read { it.accounts().single().id }
     val sync = launch { mail.sync(account) {} }
     eventually(holds)
     sync.cancelAndJoin()
