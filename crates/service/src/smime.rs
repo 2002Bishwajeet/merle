@@ -26,6 +26,70 @@ pub fn identities(store: &Store) -> mail_store::Result<Vec<Identity>> {
         .collect())
 }
 
+/// Why a file's certificates weren't imported.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotImported {
+    #[error("Couldn't open the file. Check its password.")]
+    WrongPassword,
+    #[error("Couldn't import the certificate: {0}.")]
+    Unusable(Error),
+    #[error(transparent)]
+    Certificate(#[from] Error),
+    #[error(transparent)]
+    Store(#[from] mail_store::Error),
+}
+
+/// How many certificates a file brought, and for which addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedCertificates {
+    pub count: usize,
+    pub addresses: Vec<String>,
+}
+
+/// Imports each certificate in a PKCS#12 file that has its private key, kept in the store
+/// without the file's password, and says whose they are.
+pub fn import_pkcs12(
+    store: &mut Store,
+    pkcs12: &[u8],
+    password: &str,
+) -> Result<ImportedCertificates, NotImported> {
+    let identities = Identity::from_pkcs12(pkcs12, password).map_err(|error| match error {
+        Error::Pkcs12(_) => NotImported::WrongPassword,
+        other => NotImported::Unusable(other),
+    })?;
+    for identity in &identities {
+        let cert = identity.certificate();
+        store.save_smime_identity(&cert.fingerprint(), identity.key_der(), &identity.chain_der()?)?;
+    }
+    let mut addresses: Vec<String> = identities
+        .iter()
+        .flat_map(|identity| identity.certificate().emails())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    Ok(ImportedCertificates {
+        count: identities.len(),
+        addresses,
+    })
+}
+
+/// The user's certificates. Reads each one: call it off the UI thread.
+pub fn own_certificates(store: &Store) -> mail_store::Result<Vec<Certificate>> {
+    Ok(identities(store)?
+        .iter()
+        .map(|identity| identity.certificate().clone())
+        .collect())
+}
+
+/// Every correspondent's certificate, with the address it is kept for.
+pub fn certificates(store: &Store) -> mail_store::Result<Vec<(String, Certificate)>> {
+    Ok(store
+        .smime_certificates()?
+        .into_iter()
+        .filter_map(|(email, der)| Some((email, Certificate::from_der(&der).ok()?)))
+        .collect())
+}
+
 /// The user's own certificates, or none when they can't be read, which is logged.
 pub fn own(store: &Store) -> Vec<Identity> {
     identities(store)
@@ -223,13 +287,14 @@ fn doubt(distrust: Distrust) -> Doubt {
 #[cfg(test)]
 mod tests {
     use mail_smime::SignatureCheck;
-    use mail_smime::testing::{Ca, self_signed};
+    use mail_smime::testing::{Ca, opaque_signed, pkcs12, pkcs12_of, self_signed};
     use mail_store::Key;
     use tempfile::TempDir;
 
     use super::*;
 
     const ANN: &str = "ann@example.org";
+    const BOB: &str = "bob@example.org";
 
     fn address(email: &str) -> Address {
         Address {
@@ -242,6 +307,58 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
         (dir, store)
+    }
+
+    /// A store holding `identity`, imported as a PKCS#12 file.
+    fn with_identity(identity: &Identity) -> (TempDir, Store) {
+        let (dir, mut store) = store();
+        import_pkcs12(&mut store, &pkcs12(identity, "pw"), "pw").unwrap();
+        (dir, store)
+    }
+
+    fn draft(from: &str, to: &str, encrypt: bool, sign: bool) -> (Draft, LocalDraft) {
+        let (from, to) = (address(from), address(to));
+        let built = Draft {
+            to: vec![to.clone()],
+            subject: "Plans".into(),
+            text: "Meet at noon.".into(),
+            ..Draft::new(&engine::Identity {
+                name: from.name.clone(),
+                email: from.email.clone(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let local = LocalDraft {
+            id: 1,
+            account: engine::AccountId(1),
+            answers: None,
+            from,
+            to: vec![to],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: built.subject.clone(),
+            text: built.text.clone(),
+            plain: true,
+            quoted: String::new(),
+            quoted_html: String::new(),
+            written_html: String::new(),
+            inline: Vec::new(),
+            in_reply_to: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            sending: false,
+            encrypt,
+            sign,
+        };
+        (built, local)
+    }
+
+    fn send(store: &Store, from: &str, to: &str, encrypt: bool, sign: bool) -> Result<Vec<u8>, String> {
+        let (built, local) = draft(from, to, encrypt, sign);
+        outgoing(store, &built, &local)
+            .unwrap()
+            .map_err(|error| error.to_string())
     }
 
     fn signed(status: SignatureStatus, signer: Option<Certificate>) -> Opened {
@@ -288,6 +405,224 @@ mod tests {
         assert_eq!(
             trust_of(&opened, Some(&address(ANN))).signature,
             Signature::UnknownKey(ANN.into())
+        );
+    }
+
+    #[test]
+    fn reading_older_signed_mail_keeps_the_sender_s_newer_certificate() {
+        let ca = Ca::new("Test CA");
+        let (old, new) = (ca.issue_older(ANN), ca.issue(ANN));
+        let (_old_dir, old_store) = with_identity(&old);
+        let (_new_dir, new_store) = with_identity(&new);
+        let older_mail = send(&old_store, ANN, BOB, false, true).unwrap();
+        let newer_mail = send(&new_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        for raw in [newer_mail, older_mail] {
+            read(
+                raw,
+                Some(&address(ANN)),
+                &mut bob_store,
+                std::slice::from_ref(&ca.certificate),
+            );
+        }
+        assert_eq!(
+            recipient_certificate(&bob_store, &[], ANN).as_ref(),
+            Some(new.certificate())
+        );
+    }
+
+    #[test]
+    fn a_recipient_whose_certificate_has_expired_has_none_to_encrypt_to() {
+        let ca = Ca::new("Test CA");
+        let (_dir, mut store) = with_identity(&ca.issue(ANN));
+        keep(&mut store, BOB, ca.issue_expired(BOB).certificate()).unwrap();
+        assert_eq!(
+            key_status(&store, ANN, &[address(BOB)]).map(|status| status.missing),
+            Some(vec![BOB.to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_certificate_of_yours_that_cant_be_read_leaves_the_others_working() {
+        let ann = Ca::new("Test CA").issue(ANN);
+        let (_dir, mut store) = with_identity(&ann);
+        store
+            .save_smime_identity("00", b"not a key", b"not a chain")
+            .unwrap();
+        let certificates: Vec<_> = identities(&store)
+            .unwrap()
+            .iter()
+            .map(|identity| identity.certificate().clone())
+            .collect();
+        assert_eq!(certificates, [ann.certificate().clone()]);
+    }
+
+    #[test]
+    fn a_signature_by_a_certificate_for_another_address_names_its_signer() {
+        let ca = Ca::new("Test CA");
+        let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
+        let raw = send(&ann_store, ANN, BOB, false, true).unwrap();
+        let (_dir, mut bob_store) = store();
+        let eve = address("eve@example.org");
+        let read = read(
+            raw,
+            Some(&eve),
+            &mut bob_store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(read.trust.signature, Signature::OtherSigner(ANN.into()));
+    }
+
+    #[test]
+    fn the_certificate_valid_now_signs_whichever_comes_first() {
+        let ca = Ca::new("Test CA");
+        let (expired, valid) = (ca.issue_expired(ANN), ca.issue(ANN));
+        assert_eq!(
+            (
+                identity_for(&[expired.clone(), valid.clone()], ANN, Certificate::signs),
+                identity_for(&[valid.clone(), expired], ANN, Certificate::signs)
+            ),
+            (Some(&valid), Some(&valid))
+        );
+    }
+
+    #[test]
+    fn a_sender_whose_only_certificate_has_expired_can_t_sign_with_it() {
+        let (_dir, store) = with_identity(&Ca::new("Test CA").issue_expired(ANN));
+        let (built, local) = draft(ANN, BOB, false, true);
+        assert_eq!(
+            (
+                key_status(&store, ANN, &[address(BOB)]),
+                outgoing(&store, &built, &local)
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn mail_is_signed_with_the_certificate_that_may_sign_and_encrypted_to_the_one_that_may_encrypt() {
+        let ca = Ca::new("Test CA");
+        let (signing, encryption) = (ca.issue_for_signing(ANN), ca.issue_for_encryption(ANN));
+        let both = [signing.clone(), encryption.clone()];
+        let reversed = [encryption.clone(), signing.clone()];
+        assert_eq!(
+            (
+                identity_for(&both, ANN, Certificate::signs),
+                identity_for(&reversed, ANN, Certificate::signs),
+                identity_for(&both, ANN, Certificate::encrypts),
+                identity_for(&reversed, ANN, Certificate::encrypts)
+            ),
+            (
+                Some(&signing),
+                Some(&signing),
+                Some(&encryption),
+                Some(&encryption)
+            )
+        );
+    }
+
+    #[test]
+    fn a_damaged_opaque_signed_message_reads_as_a_bad_signature_not_as_encrypted() {
+        let ca = Ca::new("Test CA");
+        let raw = opaque_signed(b"Content-Type: text/plain\r\n\r\nhi", &ca.issue(ANN));
+        let raw = String::from_utf8(raw).unwrap();
+        let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+        let damaged = format!("{headers}\r\n\r\n{}\r\n", &body[..body.len() / 8 * 4]);
+        let (_dir, mut store) = store();
+        let read = read(
+            damaged.into_bytes(),
+            Some(&address(ANN)),
+            &mut store,
+            std::slice::from_ref(&ca.certificate),
+        );
+        assert_eq!(
+            read.trust,
+            Trust {
+                signature: Signature::Bad,
+                ..Trust::default()
+            }
+        );
+    }
+
+    #[test]
+    fn mail_none_of_your_certificates_opens_says_so() {
+        let ca = Ca::new("Test CA");
+        let (_ann_dir, ann_store) = with_identity(&ca.issue(ANN));
+        let raw = send(&ann_store, ANN, ANN, true, false).unwrap();
+        let (_dir, mut bob_store) = with_identity(&ca.issue(BOB));
+        let read = read(raw, Some(&address(ANN)), &mut bob_store, &[]);
+        assert_eq!(read.trust.undecryptable, Some(Undecryptable::NoCertificate));
+    }
+
+    #[test]
+    fn encrypt_is_missing_recipients_without_a_certificate() {
+        let ca = Ca::new("Test CA");
+        let (_dir, mut store) = with_identity(&ca.issue(ANN));
+        keep(&mut store, BOB, ca.issue(BOB).certificate()).unwrap();
+        let carol = address("carol@example.org");
+        assert_eq!(
+            key_status(&store, ANN, &[address(BOB), carol, address(ANN)]),
+            Some(KeyStatus {
+                own: true,
+                encrypts: true,
+                missing: vec!["carol@example.org".into()],
+                smime: true,
+                ..KeyStatus::default()
+            })
+        );
+    }
+
+    #[test]
+    fn a_sender_without_a_certificate_has_no_smime_status_or_message() {
+        let (_dir, store) = store();
+        assert_eq!(
+            (
+                key_status(&store, ANN, &[address(BOB)]),
+                outgoing(
+                    &store,
+                    &draft(ANN, BOB, true, true).0,
+                    &draft(ANN, BOB, true, true).1
+                )
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn encrypting_to_a_recipient_without_a_certificate_is_refused() {
+        let (_dir, store) = with_identity(&Ca::new("Test CA").issue(ANN));
+        assert_eq!(
+            send(&store, ANN, BOB, true, false),
+            Err("there's no certificate to encrypt to bob@example.org".into())
+        );
+    }
+
+    #[test]
+    fn a_pkcs12_file_with_the_wrong_password_is_refused() {
+        let (_dir, mut store) = store();
+        let file = pkcs12(&self_signed(ANN), "right");
+        assert_eq!(
+            (
+                import_pkcs12(&mut store, &file, "wrong"),
+                identities(&store).unwrap()
+            ),
+            (Err(NotImported::WrongPassword), Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_pkcs12_file_brings_each_certificate_in_it_and_says_whose_they_are() {
+        let ca = Ca::new("Test CA");
+        let own = [ca.issue_for_signing(ANN), ca.issue_for_encryption(ANN)];
+        let (_dir, mut store) = store();
+        let imported = import_pkcs12(&mut store, &pkcs12_of(&own.each_ref(), "pw"), "pw").unwrap();
+        assert_eq!(
+            (
+                imported.count,
+                imported.addresses,
+                own_certificates(&store).unwrap().len()
+            ),
+            (2, vec![ANN.to_owned()], 2)
         );
     }
 }

@@ -20,9 +20,11 @@ use crate::outbox::Submission;
 use crate::{Login, runtime};
 
 mod account;
+mod correspondents;
 mod download;
 mod fetch;
 mod inbox;
+mod keyring;
 mod meeting;
 mod notice;
 mod outbox;
