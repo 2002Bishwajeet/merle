@@ -10,21 +10,28 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import email.merle.android.R
 import email.merle.android.compose.ComposeUiState.Ending
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Notice
 import email.merle.android.data.PickedFile
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
+import email.merle.core.Draft
 import email.merle.core.DraftFields
 import email.merle.core.DraftState
+import email.merle.core.KeyDecision
 import email.merle.core.MailException
 import email.merle.core.Person
 import email.merle.core.RichText
+import email.merle.core.SenderKey
 import email.merle.core.Writing
 import email.merle.core.typedPeople
+import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,20 +44,26 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-private const val DRAFT = "draft"
+// Not the names of what a route has.
+private const val DRAFT = "message written"
+private const val SENDING = "message sent"
+
 private const val BETWEEN_KEEPS = 300L
 
 /**
- * A message being written, which [begin] opens. What is typed is kept on the phone a few times a second, and the
- * screen comes back to it after the system ended the app.
+ * A message being written, which [begin] opens; [isUndone] when that takes back its sending. What is typed is kept on
+ * the phone a few times a second, and the screen comes back to it after the system ended the app.
  */
 class ComposeViewModel(
     private val mail: MailRepository,
     private val saved: SavedStateHandle,
+    private val isUndone: Boolean = false,
     private val begin: suspend () -> Writing,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(ComposeUiState())
@@ -80,13 +93,26 @@ class ComposeViewModel(
     private var unattached = 0
     private var sending: Job? = null
 
+    /** When the last Send was for, if not at once. */
+    private var time: Instant? = null
+
     init {
-        attempt({ error -> endAs(Ending.NotOpened(error.words)) }) { open() }
+        attempt({ error -> if (isLeft) problem(error.words) else endAs(Ending.NotOpened(error.words)) }) { open() }
     }
 
+    /** Whether nobody waits for the message to open any more. */
+    private val isLeft get() = !viewModelScope.isActive || _uiState.value.ending != null
+
     private suspend fun open() {
-        writing = saved.get<Long>(DRAFT)?.let { written(it.toULong()) } ?: begin()
-        val (draft, state) = mail.read { writing.draft() to writing.state() }
+        val before = saved.get<Long>(DRAFT)?.toULong()
+        val isUndone = isUndone && before == null
+        // Opening it can take it off its schedule, so what comes of that is seen to even when nobody waits for it any more.
+        val (draft, state, isTakenBack) = withContext(NonCancellable) {
+            writing = found(before) ?: return@withContext null
+            val opened = mail.read { Triple(writing.draft(), writing.state(), writing.takenBack()) }
+            if (isLeft && (isUndone || opened.third)) putAway(opened.first)
+            opened.takeUnless { isLeft }
+        } ?: return endAs(Ending.Gone)
         val fields = draft.fields
         letter = Letter(fields.body)
         subject.setTextAndPlaceCursorAtEnd(fields.subject)
@@ -99,6 +125,8 @@ class ComposeViewModel(
                 people = mapOf(Recipients.To to fields.to, Recipients.Cc to fields.cc, Recipients.Bcc to fields.bcc),
                 state = state,
                 failure = refusal?.let(Words::Said),
+                // Whoever undid it knows.
+                isTakenBack = isTakenBack && !isUndone,
             )
         }
         for (field in Recipients.entries) {
@@ -111,11 +139,26 @@ class ComposeViewModel(
         }
     }
 
-    /** The message that was being written when the system ended the app; null when nothing had been written in it. */
-    private suspend fun written(id: ULong) = try {
-        mail.openDraft(id)
-    } catch (_: MailException.Gone) {
-        null
+    /** Leaves [draft] in Drafts, and says so: it doesn't go out by itself any more. */
+    private suspend fun putAway(draft: Draft) {
+        mail.forget(draft.id)
+        val subject = draft.fields.subject
+        problem(Words.Own(R.string.wont_be_sent, if (subject.isEmpty()) Words.Own(R.string.no_subject) else Words.Said(subject)))
+        mail.change { writing.putAway() }
+    }
+
+    /**
+     * The message that was being written when the system ended the app, which was [before], or a new one where nothing had
+     * been written in that; null when it was handed over: it stays so.
+     */
+    private suspend fun found(before: ULong?): Writing? {
+        if (before == null) return begin()
+        if (mail.isLeaving(before)) return null
+        return try {
+            mail.openDraft(before)
+        } catch (_: MailException.Gone) {
+            if (saved.get<Boolean>(SENDING) == true) null else begin()
+        }
     }
 
     /** Keeps the message as it is now, and before the app may end. */
@@ -182,7 +225,11 @@ class ComposeViewModel(
             is ComposeAction.Attach -> attach(action.files)
             is ComposeAction.Detach -> attempt { stand { it.detach(action.file.id) } }
             is ComposeAction.Encrypt -> attempt { stand { it.setEncrypted(action.isOn) } }
-            is ComposeAction.Send -> send(action.asItIs)
+            ComposeAction.CheckKeys -> attempt { checkKeys() }
+            is ComposeAction.FindKey -> findKey(action.person.email)
+            is ComposeAction.Decide -> decide(action.key, action.decision)
+            is ComposeAction.Send -> send(asItIs = false, action.at)
+            ComposeAction.SendAnyway -> send(asItIs = true, time)
             ComposeAction.DontSend -> _uiState.update { it.copy(asks = false) }
             ComposeAction.Close -> close()
             ComposeAction.Discard -> attempt { end { mail.change { writing.discard() }; Ending.Gone } }
@@ -211,6 +258,39 @@ class ComposeViewModel(
         if (first != null && isFor && !state.isWhole) add(first.person, field) else leave(field)
     }
 
+    /** Looks again at who has a key. */
+    private suspend fun checkKeys() {
+        keep()
+        keeping.withLock {
+            if (_uiState.value.ending != null) return
+            val (state, recipients) = mail.read { writing.checkKeys() to writing.recipients() }
+            _uiState.update { it.copy(state = state, recipients = recipients) }
+        }
+    }
+
+    /** Asks online for a key of [email], which goes on when the sheet it was asked in closes. */
+    private fun findKey(email: String) {
+        if (email in _uiState.value.searched) return
+        _uiState.update { it.copy(searched = it.searched + email, unfound = it.unfound - email) }
+        attempt {
+            val why = try {
+                mail.findKey(email)?.let(Words::Said)
+            } catch (error: MailException) {
+                error.words
+            }
+            if (why != null) _uiState.update { it.copy(unfound = it.unfound + (email to why)) }
+            checkKeys()
+        }.invokeOnCompletion { _uiState.update { it.copy(searched = it.searched - email) } }
+    }
+
+    private fun decide(key: SenderKey, decision: KeyDecision) = attempt {
+        try {
+            mail.change { it.decideKey(key.email, key.fingerprint, decision) }
+        } finally {
+            checkKeys()
+        }
+    }
+
     private fun attach(files: List<PickedFile>) {
         _uiState.update { it.copy(attaching = it.attaching + files.size) }
         viewModelScope.launch {
@@ -219,7 +299,7 @@ class ComposeViewModel(
                     val failed = { error: Exception ->
                         unattached++
                         // The message ended meanwhile.
-                        if (error !is MailException.Gone) mail.tell(error.words)
+                        if (error !is MailException.Gone) problem(error.words)
                     }
                     attempt(failed) {
                         mail.attach(writing, file)
@@ -239,18 +319,37 @@ class ComposeViewModel(
     }
 
     /** Hands the message over to be sent, unless something stops it or has to be asked first. */
-    private fun send(asItIs: Boolean) {
+    private fun send(asItIs: Boolean, at: Instant?) {
         if (sending?.isActive == true) return
+        time = at
+        isSending(true)
         sending = attempt {
-            _uiState.update { it.copy(asks = false) }
-            Recipients.entries.filter { typed.getValue(it).text.isNotEmpty() }.forEach(::leave)
-            if (!attached() || !keep()) return@attempt
-            val state = _uiState.value.state
-            val problem = state?.problem
-            when {
-                problem != null -> mail.tell(Words.Said(problem))
-                !asItIs && state?.question != null -> _uiState.update { it.copy(asks = true) }
-                else -> end { mail.send(writing); Ending.Sent }
+            try {
+                mail.handOver { handOver(asItIs, at) }
+            } finally {
+                isSending(_uiState.value.ending != null)
+            }
+        }
+    }
+
+    private fun isSending(isSending: Boolean) {
+        saved[SENDING] = isSending
+        _uiState.update { it.copy(isSending = isSending) }
+    }
+
+    private suspend fun handOver(asItIs: Boolean, at: Instant?) {
+        _uiState.update { it.copy(asks = false) }
+        Recipients.entries.filter { typed.getValue(it).text.isNotEmpty() }.forEach(::leave)
+        if (!attached() || !keep()) return
+        val (draft, state) = _uiState.value.run { draft to state }
+        val problem = state?.problem
+        when {
+            draft == null -> return
+            problem != null -> problem(Words.Said(problem))
+            !asItIs && state?.question != null -> _uiState.update { it.copy(asks = true) }
+            else -> end {
+                val leaves = mail.send(writing, at)
+                if (at == null) Ending.Sent else Ending.Scheduled(draft.id, leaves)
             }
         }
     }
@@ -271,12 +370,13 @@ class ComposeViewModel(
     /** Ends the writing with [work], which leaves the running sync something to send or save. It ends once. */
     private suspend fun end(work: suspend () -> Ending) = keeping.withLock {
         if (_uiState.value.ending != null) return@withLock
-        val ending = work()
-        saved.remove<Long>(DRAFT)
-        endAs(ending)
+        endAs(work())
     }
 
     private fun endAs(ending: Ending) = _uiState.update { if (it.ending == null) it.copy(ending = ending) else it }
 
-    private fun attempt(work: suspend () -> Unit) = attempt({ error -> mail.tell(error.words) }, work)
+    /** Tells what stops the message over it, even where a sheet covers it. */
+    private fun problem(words: Words) = mail.tell(Notice(words, interrupts = true))
+
+    private fun attempt(work: suspend () -> Unit) = attempt({ error -> problem(error.words) }, work)
 }

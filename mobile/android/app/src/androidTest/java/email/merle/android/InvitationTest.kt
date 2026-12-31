@@ -123,7 +123,8 @@ class InvitationTest {
             session.isOnScreen(true)
             session.uiState.until { it.link is Link.Waiting }
             reader.answerInvitation(message, InvitationAnswer.ACCEPTED)
-            assertEquals(Words.Own(R.string.sends_when_online), mail.nextTold())
+            assertEquals(Words.Own(R.string.sending), mail.nextTold())
+            assertEquals(Words.Own(R.string.message_queued), mail.nextTold())
             session.isOnScreen(false)
         }
     }

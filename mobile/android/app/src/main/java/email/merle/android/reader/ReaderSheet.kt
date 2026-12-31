@@ -18,6 +18,7 @@ import email.merle.android.R
 import email.merle.android.design.BottomSheet
 import email.merle.android.design.SheetItem
 import email.merle.android.design.SheetItems
+import email.merle.android.design.TimeSheet
 import email.merle.android.list.icon
 import email.merle.android.list.title
 import email.merle.core.AnswerKind
@@ -37,7 +38,7 @@ fun ReaderSheets(sheet: ReaderSheet?, state: ReaderUiState, show: (ReaderSheet?)
     when (sheet) {
         null -> Unit
         ReaderSheet.MORE -> MoreSheet(state, show, pick)
-        ReaderSheet.SNOOZE -> SnoozeSheet({ show(null) }) { pick(ReaderAction.Snooze(it)) }
+        ReaderSheet.SNOOZE -> TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, { show(null) }) { pick(ReaderAction.Snooze(it)) }
         ReaderSheet.MOVE -> BottomSheet(stringResource(R.string.move_to), { show(null) }) {
             SheetItems(state.elsewhere.map { folder -> SheetItem(folder.icon, folder.title) { pick(ReaderAction.Move(folder)) } })
         }

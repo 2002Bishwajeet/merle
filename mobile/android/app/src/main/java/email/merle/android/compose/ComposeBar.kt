@@ -30,11 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.data.PickedFile
@@ -66,7 +61,7 @@ private fun ToolsBar(state: ComposeUiState, letter: Letter, format: () -> Unit, 
     var asksToDiscard by rememberSaveable { mutableStateOf(false) }
     AttachButton { onAction(ComposeAction.Attach(it)) }
     if (state.draft?.plain == false) BarButton(R.drawable.ic_type, R.string.formatting, format)
-    Box(Modifier.weight(1f)) { Encryption(state) { onAction(ComposeAction.Encrypt(it)) } }
+    Box(Modifier.weight(1f)) { Encryption(state, onAction) }
     BarButton(R.drawable.ic_trash, R.string.delete_draft) {
         // What was typed last isn't in the state yet.
         val isBlank = state.state?.blank == true && state.attaching == 0 && letter.text.text.isBlank()
@@ -94,7 +89,7 @@ private fun AttachButton(attach: (List<PickedFile>) -> Unit) = Box {
     val files = rememberLauncherForActivityResult(OpenMultipleDocuments()) { picked -> attach(picked.map { PickedFile(resolver, it) }) }
     var isOpen by remember { mutableStateOf(false) }
     BarButton(R.drawable.ic_paperclip, R.string.attach) { isOpen = true }
-    DropdownMenu(isOpen, { isOpen = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    DropdownMenu(isOpen, { isOpen = false }, shape = MaterialTheme.shapes.medium, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         DropdownMenuItem({ Text(stringResource(R.string.photos)) }, {
             isOpen = false
             photos.launch(PickVisualMediaRequest())
@@ -106,36 +101,18 @@ private fun AttachButton(attach: (List<PickedFile>) -> Unit) = Box {
     }
 }
 
-/** Whether the message goes out encrypted, and a way to change that. */
+/** Whether the message goes out encrypted, which opens why. */
 @Composable
-private fun Encryption(state: ComposeUiState, encrypt: (Boolean) -> Unit) {
+private fun Encryption(state: ComposeUiState, onAction: (ComposeAction) -> Unit) {
     val draft = state.state ?: return
     val color = if (draft.encrypted) MaterialTheme.extendedColors.ok else MaterialTheme.colorScheme.onSurfaceVariant
-    var isOpen by remember { mutableStateOf(false) }
+    var isOpen by rememberSaveable { mutableStateOf(false) }
     TextButton({ isOpen = true }, ButtonDefaults.shapes(), colors = ButtonDefaults.textButtonColors(contentColor = color)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Mark(R.drawable.ic_lock, color, size = 18.dp)
-            Text(
-                stringResource(if (draft.encrypted) R.string.encrypted else R.string.not_encrypted),
-                Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Text(draft.encryptedOrNot, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium)
             Mark(R.drawable.ic_chevron_down, color, size = 14.dp)
         }
     }
-    DropdownMenu(isOpen, { isOpen = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        DropdownMenuItem(
-            { Text(stringResource(R.string.encrypt)) },
-            {
-                isOpen = false
-                encrypt(!draft.encrypted)
-            },
-            Modifier.semantics {
-                role = Role.Checkbox
-                toggleableState = ToggleableState(draft.encrypted)
-            },
-            trailingIcon = if (draft.encrypted) ({ Mark(R.drawable.ic_circle_check, MaterialTheme.extendedColors.ok) }) else null,
-            enabled = draft.encrypted || draft.canEncrypt,
-        )
-    }
+    if (isOpen) EncryptionSheet(state, draft, { isOpen = false }, onAction)
 }
