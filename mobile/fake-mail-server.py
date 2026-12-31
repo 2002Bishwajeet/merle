@@ -3,7 +3,8 @@
 network. IMAP on port 31994 and SMTP on 31466 of 127.0.0.1, with a certificate made here, which only debug builds take
 and only from this computer. Any account signs in with the password "right-password" and has one email in its inbox.
 Searching for a word finds 39 more that a sync doesn't get; for an account whose name starts with "later", the first of
-them is in the inbox from then on. An answer to a search for "slowly" takes three seconds. For an account whose name
+them is in the inbox from then on. An account whose name starts with "changed" signs in with that password once, and
+from then on only with "new-password". An answer to a search for "slowly" takes three seconds. For an account whose name
 starts with "files", the first email is an invitation with files, of which the film comes slowly. It takes any message to
 send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't know. How sync copes
 with a real server is tested in crates/mobile-core/tests/fixture_sync.rs.
@@ -23,6 +24,7 @@ import time
 from pathlib import Path
 
 PASSWORD = "right-password"
+NEW_PASSWORD = "new-password"
 TLS = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 CAPABILITIES = "CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE"
 TEXT = "Come and see it turn on Thursday.\r\n"
@@ -37,6 +39,8 @@ FILES = [
 ]
 # The accounts whose inbox has a second email.
 later: set[str] = set()
+# The accounts called "changed…" that signed in once: from then on only the new password is right.
+changed: set[str] = set()
 
 
 def subject(uid: int) -> str:
@@ -174,10 +178,12 @@ class Imap(Mail):
             data = ""
             count = 2 if account in later else 1
             if name.startswith("LOGIN"):
-                if PASSWORD not in command:
+                account = command.split()[1].strip('"')
+                if (NEW_PASSWORD if account in changed else PASSWORD) not in command:
                     self.say(f"{tag} NO [AUTHENTICATIONFAILED] wrong password\r\n")
                     continue
-                account = command.split()[1].strip('"')
+                if account.startswith("changed"):
+                    changed.add(account)
             elif name.startswith("CAPABILITY"):
                 data = f"* {CAPABILITIES}\r\n"
             elif name.startswith("LIST"):

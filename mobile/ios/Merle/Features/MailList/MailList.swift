@@ -9,44 +9,64 @@ final class MailList {
     nonisolated static let page = 50
     nonisolated static let kept = 100
 
+    /// Mail, or what waits for its time in its place.
+    enum Place { case mail, snoozed, scheduled }
+
     let mail: Mail
-    let account: MailAccount
     let search: Search
+    var accounts: [MailAccount]
+    /// The account whose mail is shown; nil for all of them.
+    private(set) var scope: UInt64?
     private(set) var folders: [Folder] = []
     private(set) var tabs: [InboxTab] = []
+    /// Nil for the Inbox of every account.
     private(set) var folder: Folder? { didSet { search.folder = folder } }
     private(set) var tab: InboxTab?
+    private(set) var place = Place.mail
     /// False until `lines` are this mailbox's own.
     private(set) var isRead = false
+    /// How often everything was read again: whoever shows more of the mail than this list does reads it again too.
+    private(set) var reads = 0
     private(set) var lines: [Line] = []
-    private(set) var rows: [UInt64: ThreadSummary] = [:]
+    private(set) var rows: [Chosen: ThreadSummary] = [:]
+    /// The rows chosen to do something with, near the screen or not.
+    var selected: Set<Chosen> = []
+    /// What a time or a place is being chosen for.
+    var asked: Asked?
     /// In Drafts, those that only this phone has.
     private(set) var draftsHere: [ThreadSummary] = []
+    private(set) var snoozed: [SnoozedThread] = []
     private(set) var scheduled: [ScheduledGroup] = []
     var scheduledCount: Int { scheduled.reduce(0) { $0 + $1.messages.count } }
-    /// Whether Scheduled is shown in place of `folder`.
-    private(set) var isScheduledOpen = false
     var toast: Toast?
     /// The lines on screen, for the way back from a search.
     @ObservationIgnored var onScreen: Set<Line.ID> = []
 
-    private var loading: Set<UInt64> = []
+    private var loading: Set<Chosen> = []
     @ObservationIgnored private(set) var waking: Task<Void, Never>?
 
-    init(mail: Mail, account: MailAccount) {
+    init(mail: Mail, accounts: [MailAccount]) {
         self.mail = mail
-        self.account = account
+        self.accounts = accounts
+        scope = accounts.count > 1 ? nil : accounts.first?.id
         search = Search(mail: mail)
     }
 
     func choose(_ folder: Folder) async {
         self.folder = folder
-        isScheduledOpen = false
         await startOver()
     }
 
-    func openScheduled() async {
-        isScheduledOpen = true
+    /// Shows the Inbox of `account`, or without one that of every account.
+    func openInbox(of account: UInt64?) async {
+        scope = account
+        folder = folders.first { $0.account == account && $0.role == .inbox }
+        await startOver()
+    }
+
+    func open(_ place: Place) async {
+        self.place = place
+        selected = []
         await refresh()
     }
 
@@ -56,25 +76,27 @@ final class MailList {
     }
 
     private func startOver() async {
+        place = .mail
         isRead = false
         lines = []
         rows = [:]
         draftsHere = []
+        selected = []
         await refresh()
     }
 
     /// Loads the rows around the one at `position`, and lets go of those far from it.
     func show(_ position: Int) async {
-        guard let folder else { return }
+        let showing = showing
         let first = position / Self.page * Self.page
         let wanted = threads(first..<first + Self.page).filter { rows[$0] == nil && !loading.contains($0) }
         guard !wanted.isEmpty else { return }
         loading.formUnion(wanted)
         defer { loading.subtract(wanted) }
         do {
-            let found = try await mail.threads(wanted, in: folder)
-            guard folder.id == self.folder?.id else { return }
-            for row in found { rows[row.id] = row }
+            let found = try await mail.rows(wanted)
+            guard showing == self.showing else { return }
+            rows.merge(found) { $1 }
             if rows.count > 2 * Self.kept {
                 let near = Set(threads(position - Self.kept..<position + Self.kept))
                 rows = rows.filter { near.contains($0.key) }
@@ -90,33 +112,43 @@ final class MailList {
         return top == lines.first?.id ? nil : top
     }
 
-    private func threads(_ positions: Range<Int>) -> [UInt64] {
-        lines[positions.clamped(to: lines.indices)].compactMap { line in
-            if case .thread(let id) = line.id { id } else { nil }
-        }
+    private func threads(_ positions: Range<Int>) -> [Chosen] { lines[positions.clamped(to: lines.indices)].compactMap(\.id.thread) }
+
+    private struct Showing: Equatable {
+        let scope, folder: UInt64?
+        let tab: String?
     }
+
+    private var showing: Showing { Showing(scope: scope, folder: folder?.id, tab: tab?.id) }
 
     /// Reads everything shown again: the mailboxes, the list, the rows held and those of a search. Opens on the Inbox.
     func refresh() async {
         await refreshList()
         await search.found?.refresh()
+        reads += 1
     }
 
     private func refreshList() async {
-        let (shown, chosen, held) = (folder?.id, tab?.id, Array(rows.keys))
+        let (showing, held) = (showing, Array(rows.keys))
         do {
-            scheduled = try await mail.scheduled()
+            let scheduled = try await mail.scheduled()
+            let snoozed = try await mail.snoozed()
             let folders = try await mail.folders()
             let tabs = try await mail.tabs()
-            let folder = folders.first { $0.id == shown } ?? folders.first { $0.role == .inbox } ?? folders.first
-            let tab = tabs.first { $0.id == chosen } ?? tabs.first
-            guard let folder else { return }
+            let own = folders.filter { $0.account == showing.scope }
+            let folder = folders.first { $0.id == showing.folder } ?? own.first { $0.role == .inbox } ?? own.first
+            let tab = tabs.first { $0.id == showing.tab } ?? tabs.first
+            guard folder != nil || showing.scope == nil else { return }
             let lines = try await mail.lines(of: folder, tab: tab)
-            let found = try await mail.threads(held, in: folder)
-            let drafts = folder.role == .drafts ? try await mail.draftsHere(folder.account) : []
+            let found = try await mail.rows(held)
+            let drafts = if let folder, folder.role == .drafts { try await mail.draftsHere(folder.account) } else { [ThreadSummary]() }
             // Another mailbox was chosen meanwhile, which reads its own.
-            guard shown == self.folder?.id, chosen == self.tab?.id else { return }
+            guard showing == self.showing else { return }
+            self.scheduled = scheduled
             self.folders = folders
+            self.snoozed = snoozed.filter { snoozed in
+                showing.scope == nil || own.contains { $0.id == snoozed.folder }
+            }
             self.tabs = tabs
             self.folder = folder
             self.tab = tab
@@ -124,36 +156,11 @@ final class MailList {
             draftsHere = drafts
             isRead = true
             for id in held { rows[id] = nil }
-            for row in found { rows[row.id] = row }
+            rows.merge(found) { $1 }
+            if isSelecting { selected.formIntersection(lines.lazy.compactMap(\.id.thread)) }
         } catch {
             toast = Toast(text: error.words)
         }
-    }
-
-    func archive(_ thread: UInt64, in folder: Folder) async {
-        await attempt(String(localized: "Archived")) { try await mail.archive(thread, in: folder) }
-    }
-
-    func trash(_ thread: UInt64, in folder: Folder) async {
-        await attempt(String(localized: "Moved to Trash")) { try await mail.trash(thread, in: folder) }
-    }
-
-    func move(_ thread: UInt64, in folder: Folder, to other: Folder) async {
-        await attempt(String(localized: "Moved to \(other.title)")) { try await mail.move(thread, in: folder, to: other) }
-    }
-
-    func junk(_ thread: UInt64, in folder: Folder) async {
-        await attempt(String(localized: "Moved to Junk")) { try await mail.junk(thread, in: folder) }
-    }
-
-    func notJunk(_ thread: UInt64, in folder: Folder) async {
-        let done = folder.role == .junk ? String(localized: "Moved to Inbox") : String(localized: "Marked as not junk")
-        await attempt(done) { try await mail.notJunk(thread, in: folder) }
-    }
-
-    func snooze(_ thread: UInt64, in folder: Folder, until: Date) async throws {
-        try await change(String(localized: "Snoozed until \(until.inSentence)")) { try await mail.snooze(thread, in: folder, until: until) }
-        wakeSnoozed()
     }
 
     /// Brings back what was snoozed until now, and then each conversation as its time comes.

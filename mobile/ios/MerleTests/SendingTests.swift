@@ -81,11 +81,11 @@ struct SendingTests {
         session.isOnScreen(true)
         session.handedOver(7, leaves: .now.addingTimeInterval(3_600))
         session.handedOver(8, leaves: .now.addingTimeInterval(3_601))
-        await list.archive(try await open("Invoice 218", in: list).thread, in: try #require(list.folder))
+        await list.act(.archive, on: [try await open("Invoice 218", in: list).chosen])
         #expect(list.toast?.text == "Archived")
         session.toast = nil
         #expect(list.toast?.draft == 8 && list.toast?.canUndo(at: .now) == true, "the newest first")
-        await list.archive(try await open("Two proofs of the winter poster", in: list).thread, in: try #require(list.folder))
+        await list.act(.archive, on: [try await open("Two proofs of the winter poster", in: list).chosen])
         await session.undo(try #require(list.toast))
         #expect(list.toast?.draft == 8, "undoing something else ends its toast as well")
 
@@ -108,7 +108,7 @@ struct SendingTests {
         let (session, list) = try await samplesInASession()
         session.isOnScreen(true)
         session.handedOver(7)
-        await list.archive(try await open("Invoice 218", in: list).thread, in: try #require(list.folder))
+        await list.act(.archive, on: [try await open("Invoice 218", in: list).chosen])
         session.hear(.queued(draft: 7))
         session.hear(.sent(draft: 7))
         #expect(list.toast?.text == "Archived" && list.toast?.canUndo(at: .now) == true)
@@ -157,10 +157,10 @@ struct SendingTests {
 
     @Test func scheduledIsShownUntilAMailboxIsChosen() async throws {
         let list = try await samples()
-        await list.openScheduled()
-        #expect(list.isScheduledOpen)
+        await list.open(.scheduled)
+        #expect(list.place == .scheduled)
         await list.choose(try #require(list.folder))
-        #expect(!list.isScheduledOpen)
+        #expect(list.place == .mail)
     }
 
     @Test func aScheduledMessageGetsAnotherTimeOrIsDeleted() async throws {
@@ -253,7 +253,7 @@ struct SendingTests {
         session.isOnScreen(false)
         await sending.value
         try await until { !session.isFinishing }
-        guard case .refused = session.link else {
+        guard case .noPassword = session.link else {
             Issue.record("no sync tried to send it: \(session.link)")
             return
         }

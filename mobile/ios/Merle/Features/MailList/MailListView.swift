@@ -3,18 +3,23 @@ import SwiftUI
 /// A mailbox: its name, the Inbox's tabs, and its conversations by day, or what a search of the mail finds. The bars
 /// are the system's own, which makes them glass and lets the mail run under them.
 struct MailListView: View {
-    let list: MailList
+    @Bindable var list: MailList
     let session: Session
-    let open: (UInt64) -> Void
+    let open: (Chosen) -> Void
     let compose: () -> Void
     let openDraft: (UInt64) -> Void
     let openFound: (FoundEmail) -> Void
+    let openTabs: () -> Void
     @State private var choosesMailbox = false
-    @State private var signsInAgain = false
+    @State private var choosesAccount = false
+    @State private var signsInAgain: MailAccount?
+    /// What was chosen in a sheet waits for it to go: nothing else can be shown until then.
+    @State private var next: (() -> Void)?
     @FocusState private var isTyping: Bool
     /// The line on top when the search opened, to come back to.
     @State private var left: MailList.Line.ID?
     @Namespace private var zoom
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         @Bindable var search = list.search
@@ -37,31 +42,57 @@ struct MailListView: View {
         .environment(\.defaultMinListRowHeight, 0)
         .foregroundStyle(Color.ink)
         .background(Color.frame)
-        .navigationTitle(list.isScheduledOpen ? String(localized: "Scheduled") : list.folder?.title ?? String(localized: "Inbox"))
-        .navigationSubtitle(session.link.progress ?? status)
+        .navigationTitle(list.title)
+        .navigationSubtitle(progress ?? (textSize.isAccessibilitySize ? list.status : list.statusOfWhose))
         .toolbarTitleDisplayMode(.large)
-        .toolbar { MailListToolbar(list: list, zoom: zoom, chooseMailbox: { choosesMailbox = true }, compose: compose) }
+        .toolbar {
+            MailListToolbar(
+                list: list, zoom: zoom, chooseMailbox: { choosesMailbox = true }, chooseAccount: { choosesAccount = true }, compose: compose
+            )
+        }
         .toolbarVisibility(search.isOpen ? .hidden : .automatic, for: .navigationBar)
-        .searchable(text: $search.text, isPresented: isSearching, prompt: "Search mail")
+        // An iPhone has no room for it in the title's place, so it makes way there for what is done with the selected rows.
+        .searchable(
+            text: $search.text, isPresented: isSearching, placement: list.isSelecting ? .toolbarPrincipal : .automatic, prompt: "Search mail"
+        )
         .searchFocused($isTyping)
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .onSubmit(of: .search) { Task { await search.submit() } }
         // After the title and the toolbar: before them it is placed too low when the inbox follows the sign-in.
         .safeAreaBar(edge: .top, spacing: 0) {
-            if !search.isOpen, !list.isScheduledOpen, list.folder?.role == .inbox, list.tabs.count > 1 {
+            if !search.isOpen, list.isInbox, list.tabs.count > 1 {
                 TabStrip(tabs: list.tabs, selected: list.tab, name: \.name) { tab in Task { await list.choose(tab) } }
             }
         }
-        .sheet(isPresented: $choosesMailbox) {
-            MailboxesView(list: list).navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
+        .safeAreaBar(edge: .bottom) { if list.isSelecting { SelectionBar(list: list) } }
+        .sensoryFeedback(.impact, trigger: list.isSelecting) { $1 }
+        .onChange(of: list.selected.count) { if list.isSelecting { AccessibilityNotification.Announcement(list.title).post() } }
+        .accessibilityAction(.escape) { list.stopSelecting() }
+        .sheet(isPresented: $choosesMailbox, onDismiss: goOn) {
+            MailboxesView(list: list) { next = openTabs }.navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
         }
-        .sheet(isPresented: $signsInAgain) { SignInAgainView(session: session, email: list.account.person.email) }
+        .sheet(isPresented: $choosesAccount, onDismiss: goOn) {
+            AccountsView(list: list) { next = session.addAccount }.navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
+        }
+        .sheet(item: $list.asked) { asked in
+            if asked.action == .snooze {
+                TimeSheet(title: "Snooze until…", action: "Snooze") { try await list.snooze(asked.chosen, until: $0) }
+            } else {
+                MoveView(list: list, chosen: asked.chosen) { action in
+                    list.asked = nil
+                    Task { await list.act(action, on: asked.chosen) }
+                }
+            }
+        }
+        .sheet(item: $signsInAgain) { SignInAgainView(session: session, account: $0) }
     }
 
-    private var status: String {
-        guard list.isScheduledOpen else { return list.folder?.status ?? "" }
-        return list.scheduled.isEmpty ? "" : String(localized: "\(list.scheduledCount) waiting")
+    private var progress: String? { list.shown.lazy.compactMap { session.link(of: $0.id).progress }.first }
+
+    private func goOn() {
+        next?()
+        next = nil
     }
 
     private var isSearching: Binding<Bool> {
@@ -73,20 +104,31 @@ struct MailListView: View {
 
     private var lines: some View {
         List {
-            SyncNotice(link: session.link) { signsInAgain = true }.plainRow()
+            ForEach(list.accounts.filter { list.shown.contains($0) || session.refusals[$0.id] != nil }, id: \.id) { account in
+                SyncNotice(account: account, session: session, isOneOfMany: list.accounts.count > 1) { signsInAgain = account }.plainRow()
+            }
             ForEach(session.unsent) { message in
                 Notice(words: message.reason, action: "Open message") { openDraft(message.id) }.plainRow()
             }
-            if list.isScheduledOpen { ScheduledLines(list: list, session: session, open: openDraft) } else { conversations }
+            switch list.place {
+            case .mail: conversations
+            case .snoozed: SnoozedLines(list: list, open: open)
+            case .scheduled: ScheduledLines(list: list, session: session, open: openDraft)
+            }
         }
         .refreshable { await session.checkNow() }
     }
 
     @ViewBuilder private var conversations: some View {
-        if list.isRead, list.lines.isEmpty, list.draftsHere.isEmpty, let folder = list.folder, session.link == .inStep || folder.updated != nil {
+        // Without a folder it is every Inbox.
+        if list.isRead, list.lines.isEmpty, list.draftsHere.isEmpty, let folder = list.folder ?? list.inboxes(of: nil).first,
+            folder.updated != nil || list.shown.allSatisfy({ session.link(of: $0.id) == .inStep })
+        {
             QuietView(folder: folder, keepsMail: list.folders.contains { $0.role == .archive }).plainRow()
         }
-        if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere, open: openDraft).plainRow() }
+        if !list.draftsHere.isEmpty { DraftsHere(drafts: list.draftsHere, open: openDraft).disabled(list.isSelecting).plainRow() }
         ForEach(list.lines) { MailLineView(line: $0, list: list, open: open).plainRow() }
     }
 }
+
+extension MailAccount: Identifiable {}

@@ -5,6 +5,8 @@ struct SignInField: View {
     let label: LocalizedStringKey
     var showsLabel = true
     var prompt = ""
+    var capitals = TextInputAutocapitalization.never
+    var startsFocused = false
     @Binding var text: String
     var failure: String?
     var isSecret = false
@@ -26,7 +28,7 @@ struct SignInField: View {
                     }
                 }
                 .focused($isFocused)
-                .textInputAutocapitalization(.never)
+                .textInputAutocapitalization(capitals)
                 .autocorrectionDisabled()
                 .frame(minHeight: 48)
                 .accessibilityLabel(Text(label))
@@ -54,6 +56,7 @@ struct SignInField: View {
             .onTapGesture { isFocused = true }
             if let failure { FailureLine(words: failure) }
         }
+        .onAppear { if startsFocused { isFocused = true } }
     }
 
     private var placeholder: Text { Text(prompt).foregroundStyle(Color.mute) }

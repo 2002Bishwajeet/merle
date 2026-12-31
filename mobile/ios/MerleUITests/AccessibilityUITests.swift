@@ -93,6 +93,44 @@ final class AccessibilityUITests: XCTestCase {
         try sendLater(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
     }
 
+    func testSelectingAndTheInboxTabs() throws { try sort(XCUIApplication.merle(samples: 50)) }
+
+    func testSelectingAndTheInboxTabsAtTheLargestText() throws {
+        try sort(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
+    }
+
+    private func sort(_ app: XCUIApplication) throws {
+        app.openTabs()
+        try audit(app)
+        for _ in 0..<8 where !app.buttons["Add a tab"].isHittable { app.scroll() }
+        app.buttons["Add a tab"].tap()
+        app.fill(app.textFields["Name"], with: "Choir")
+        app.buttons["Add"].tap()
+        app.fill(app.textFields["Add to From"], with: "nora@example.org\n")
+        XCTAssert(app.buttons["Remove Nora Lindqvist"].waitForExistence(timeout: 5))
+        try audit(app)
+        // Before anything is said in a toast, which takes half the screen at the largest text.
+        for _ in 0..<2 { app.navigationBars.buttons.firstMatch.tap() }
+
+        app.select(["Keys to the flat"])
+        try audit(app)
+        app.buttons["Move"].tap()
+        XCTAssert(app.staticTexts["Tabs"].waitForExistence(timeout: 5))
+        // The list shows through behind each sheet, where nothing can be reached.
+        try audit(app, except: .elementDetection)
+        app.buttons["Close"].tap()
+        app.buttons["Snooze"].tap()
+        app.choose("Tomorrow")
+        XCTAssert(app.buttons["Undo"].waitForExistence(timeout: 5))
+        app.openMailbox("Snoozed")
+        XCTAssert(app.row(from: "Keys to the flat").waitForExistence(timeout: 5))
+        try audit(app)
+        app.openAccounts()
+        XCTAssert(app.row(from: "Add account").waitForExistence(timeout: 5))
+        try audit(app, except: .elementDetection)
+        app.buttons["Close"].tap()
+    }
+
     private func sendLater(_ app: XCUIApplication) throws {
         app.compose(to: ["Paola Conti <paola@example.net>"])
         app.fill(app.textFields["Subject"], with: "Lisbon in March")

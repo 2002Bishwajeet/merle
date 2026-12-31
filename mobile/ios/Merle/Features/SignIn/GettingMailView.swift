@@ -18,7 +18,7 @@ struct GettingMailView: View {
                 ProgressView(value: Double(stored), total: Double(total)).padding(.top, 20)
                 Text("\(stored.formatted()) of \(total.formatted())").font(.subheadline).monospacedDigit().padding(.top, 12)
             case .inStep: EmptyView()
-            case .waiting(let reason), .refused(let reason), .ended(let reason):
+            case .waiting(let reason), .refused(let reason), .noPassword(let reason), .ended(let reason):
                 FailureLine(words: reason).padding(.top, 12)
             }
             if link != .inStep {

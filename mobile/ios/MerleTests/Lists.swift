@@ -6,14 +6,14 @@ import Testing
 /// A list with `count` made-up conversations, whose server can't be asked: no password came with them.
 @MainActor func samples(_ count: UInt32 = 50) async throws -> MailList {
     let mail = try await Mail.withSamples(count)
-    let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
+    let list = MailList(mail: mail, accounts: try await mail.accounts())
     await list.refresh()
     return list
 }
 
 /// The samples as the app shows them.
 @MainActor func samplesInASession() async throws -> (Session, MailList) {
-    let session = Session { [mail = try await samples().mail] in mail }
+    let session = Session(kept: .ofNobody()) { [mail = try await samples().mail] in mail }
     await session.load()
     return (session, try #require(session.shownList, "\(session.phase)"))
 }
@@ -21,21 +21,26 @@ import Testing
 /// Signed in to mobile/fake-mail-server.py, which scripts/mobile-ios.sh runs, with the one email of its inbox here.
 @MainActor func signedIn(as name: String = "search", store: String = UUID().uuidString) async throws -> MailList {
     let mail = try Mail.forTests(name: store)
-    let address = "\(name)-\(UUID().uuidString)@merle.invalid"
-    let servers = Servers(
-        imapHost: "127.0.0.1", imapPort: 31994, username: address,
-        smtpHost: "127.0.0.1", smtpPort: 31466, smtpStarttls: true, smtpUsername: address
-    )
-    _ = try await mail.signIn(email: address, password: "right-password", servers: servers)
-    let list = MailList(mail: mail, account: try #require(try await mail.accounts().first))
+    _ = try await mail.signIn(toFake: name)
+    let list = MailList(mail: mail, accounts: try await mail.accounts())
     try await sync(list)
     #expect(list.lines.count > 0)
     return list
 }
 
-@MainActor func sync(_ list: MailList) async throws {
+/// The samples beside an account of the fake server, both shown.
+@MainActor func twoAccounts() async throws -> MailList {
+    let mail = try await Mail.withSamples()
+    let other = try await mail.signIn(toFake: "second")
+    let list = MailList(mail: mail, accounts: try await mail.accounts())
+    try await sync(list, other)
+    #expect(list.accounts.count == 2 && list.folder == nil)
+    return list
+}
+
+@MainActor func sync(_ list: MailList, _ account: UInt64? = nil) async throws {
     var isInStep = false
-    let syncing = Task { try await list.mail.sync(list.account.id) { if $0 == .inStep { isInStep = true } } }
+    let syncing = Task { try await list.mail.sync(account ?? list.account.id) { if $0 == .inStep { isInStep = true } } }
     try await until { isInStep }
     syncing.cancel()
     try await syncing.value
@@ -63,10 +68,37 @@ import Testing
 }
 
 extension Session {
+    /// The sync of the first account, which most tests have alone.
+    var link: Link { link(of: list?.accounts.first?.id ?? 0) }
+    func hear(_ news: SyncNews) { hear(news, of: list?.accounts.first?.id ?? 0) }
+
     var shownList: MailList? { if case .signedIn(let list) = phase { list } else { nil } }
 }
 
+/// Keeps the store busy for `seconds`, from when this returns.
+@MainActor func hold(_ mail: Mail, for seconds: TimeInterval) async -> Task<Void, Never> {
+    let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
+    let held = Task { await mail.hold(for: seconds) { beginning.finish() } }
+    for await _ in begun {}
+    return held
+}
+
 extension Mail {
+    fileprivate func hold(for seconds: TimeInterval, begun: @Sendable () -> Void) {
+        begun()
+        Thread.sleep(forTimeInterval: seconds)
+    }
+
+    /// Signs in to mobile/fake-mail-server.py with an address that begins with `name`.
+    nonisolated func signIn(toFake name: String) async throws -> UInt64 {
+        let address = "\(name)-\(UUID().uuidString)@merle.invalid"
+        let servers = Servers(
+            imapHost: "127.0.0.1", imapPort: 31994, username: address,
+            smtpHost: "127.0.0.1", smtpPort: 31466, smtpStarttls: true, smtpUsername: address
+        )
+        return try await signIn(email: address, password: "right-password", servers: servers)
+    }
+
     static func withSamples(_ count: UInt32 = 50) async throws -> Mail {
         let mail = try Mail.forTests()
         try await mail.addSamples(count)
@@ -77,4 +109,16 @@ extension Mail {
         let account = try #require(try await accounts().first)
         return try await Composer(write(from: account.id), mail: self)
     }
+}
+
+extension UserDefaults {
+    /// Preferences of their own, empty.
+    static func ofNobody() -> UserDefaults { UserDefaults(suiteName: UUID().uuidString)! }
+}
+
+extension MailList {
+    /// The conversation `thread` as the folder shown lists it.
+    func chosen(_ thread: UInt64) -> Chosen { Chosen(folder: folder?.id ?? 0, thread: thread) }
+
+    func lists(_ chosen: Chosen) -> Bool { lines.contains { $0.id == .thread(chosen) } }
 }

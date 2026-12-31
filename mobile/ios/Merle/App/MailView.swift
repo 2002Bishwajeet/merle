@@ -4,7 +4,13 @@ import SwiftUI
 struct MailView: View {
     let list: MailList
     @Bindable var session: Session
-    @State private var path: [Place] = []
+    @State private var path: [Page] = []
+
+    private enum Page: Hashable {
+        case conversation(Place)
+        case tabs
+        case tab(String)
+    }
 
     private struct Place: Hashable {
         let thread: UInt64
@@ -18,20 +24,40 @@ struct MailView: View {
             MailListView(
                 list: list,
                 session: session,
-                open: { thread in if let folder = list.folder { open(thread, in: folder) } },
+                open: open,
                 compose: compose,
                 openDraft: { draft in write { try await list.mail.draft(draft) } },
-                openFound: open
+                openFound: open,
+                openTabs: { path.append(.tabs) }
             )
-            .navigationDestination(for: Place.self) { place in
-                ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list, session: session) { message, kind in
-                    answer(message, kind, of: place.folder.account)
+            .navigationDestination(for: Page.self) { page in
+                switch page {
+                case .conversation(let place):
+                    ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list, session: session) { message, kind in
+                        answer(message, kind, of: place.folder.account)
+                    }
+                case .tabs: TabsView(list: list) { path.append(.tab($0)) }
+                case .tab(let id): TabPage(id: id, list: list, showMail: show)
                 }
             }
         }
         .toast($session.toast) { toast in Task { await session.undo(toast) } }
         .fullScreenCover(item: $session.composer) { ComposeView(composer: $0, session: session) }
+        .fullScreenCover(item: $session.adding) { SignInView(signIn: $0, session: session) }
         .task { await session.goOn() }
+    }
+
+    /// The Inbox at `tab`.
+    private func show(_ tab: String) {
+        path = []
+        Task {
+            await list.openInbox(of: list.scope)
+            if let tab = list.tabs.first(where: { $0.id == tab }) { await list.choose(tab) }
+        }
+    }
+
+    private func open(_ chosen: Chosen) {
+        if let folder = list.folders.first(where: { $0.id == chosen.folder }) { open(chosen.thread, in: folder) }
     }
 
     private func open(_ found: FoundEmail) {
@@ -45,14 +71,14 @@ struct MailView: View {
 
     private func open(_ thread: UInt64, in folder: Folder, at message: UInt64? = nil) {
         let place = Place(thread: thread, folder: folder, message: message)
-        guard folder.role == .drafts else { return path.append(place) }
+        guard folder.role == .drafts else { return path.append(.conversation(place)) }
         Task {
             do {
                 try await session.show(list.mail.draft(thread, in: folder, at: message))
             } catch {
                 // One that can't be edited here can still be read.
                 list.toast = Toast(text: error.words)
-                path.append(place)
+                path.append(.conversation(place))
             }
         }
     }
