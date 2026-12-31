@@ -101,6 +101,16 @@ actor Mail {
         }
     }
 
+    /// Writes the file at `place` to `copy`, from the server when it isn't here; false when `progress` was stopped.
+    nonisolated func save(_ place: Files.Place, for account: UInt64, to copy: URL, progress: FileDownload) async throws -> Bool {
+        try await blocking { [store, passwords] in
+            try store.saveAttachment(
+                message: place.message, file: place.file, path: copy.path(percentEncoded: false),
+                password: passwords.load(account), progress: progress
+            )
+        }
+    }
+
     func alwaysLoadImages(from email: String) throws { try store.alwaysLoadImages(email: email, load: true) }
 
     func decide(_ decision: KeyDecision, on key: SenderKey) throws {
@@ -166,9 +176,48 @@ actor Mail {
         return try store.trash(folder: folder.id, thread: thread)
     }
 
+    func snooze(_ thread: UInt64, in folder: Folder, until: Date) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.snooze(folder: folder.id, thread: thread, until: until)
+    }
+
+    /// Brings back what was snoozed until now, and says when the next is due.
+    func wakeSnoozed() throws -> Date? {
+        defer { running?.wake() }
+        return try store.wakeSnoozed()
+    }
+
+    func move(_ thread: UInt64, in folder: Folder, to other: Folder) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.moveTo(folder: folder.id, thread: thread, to: other.id)
+    }
+
+    func junk(_ thread: UInt64, in folder: Folder) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.junk(folder: folder.id, thread: thread)
+    }
+
+    func notJunk(_ thread: UInt64, in folder: Folder) throws -> Undoable {
+        defer { running?.wake() }
+        return try store.notJunk(folder: folder.id, thread: thread)
+    }
+
     func undo(_ change: Undoable) throws {
         defer { running?.wake() }
         try store.undo(change: change)
+    }
+
+    /// Hands an answer to the invitation in `message` over to be sent, and gives its draft.
+    func respond(to message: UInt64, _ answer: InvitationAnswer) throws -> UInt64 {
+        defer { running?.wake() }
+        return try store.answerInvitation(message: message, answer: answer)
+    }
+
+    /// Leaves the list `message` came from, which can wait for its server, and gives what to say.
+    nonisolated func unsubscribe(from message: UInt64) async throws -> String {
+        let told = try await blocking { [store] in try store.unsubscribe(message: message) }
+        await wake()
+        return told
     }
 
     // MARK: Writing

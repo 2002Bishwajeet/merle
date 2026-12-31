@@ -3,13 +3,15 @@
 network. IMAP on port 31994 and SMTP on 31466 of 127.0.0.1, with a certificate made here, which only debug builds take
 and only from this computer. Any account signs in with the password "right-password" and has one email in its inbox.
 Searching for a word finds 39 more that a sync doesn't get; for an account whose name starts with "later", the first of
-them is in the inbox from then on. An answer to a search for "slowly" takes three seconds. It takes any message to
+them is in the inbox from then on. An answer to a search for "slowly" takes three seconds. For an account whose name
+starts with "files", the first email is an invitation with files, of which the film comes slowly. It takes any message to
 send, but none to refused@example.org. It prints what it hears, and refuses a command it doesn't know. How sync copes
 with a real server is tested in crates/mobile-core/tests/fixture_sync.rs.
 """
 
 from __future__ import annotations
 
+import base64
 import re
 import socketserver
 import ssl
@@ -26,6 +28,13 @@ CAPABILITIES = "CAPABILITY IMAP4rev1 IDLE UIDPLUS MOVE"
 TEXT = "Come and see it turn on Thursday.\r\n"
 ADA = '(("Ada Lovelace" NIL "ada" "example.org"))'
 LAST = 40
+FILES = [
+    ("Programme.pdf", "APPLICATION", "PDF", b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+     b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\n"
+     b"trailer<</Root 1 0 R>>\n%%EOF\n"),
+    ("Rehearsal.mov", "VIDEO", "QUICKTIME", bytes(3_000_000)),
+    ("Setup.exe", "APPLICATION", "OCTET-STREAM", b"MZ" + bytes(4000)),
+]
 # The accounts whose inbox has a second email.
 later: set[str] = set()
 
@@ -44,6 +53,29 @@ def head(uid: int) -> str:
         f"Date: {date(uid)}\r\nMessage-ID: <ready{uid}@example.org>\r\n"
         "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
     )
+
+
+def parts(account: str) -> list[tuple[str, str, str]]:
+    """The email with files, a part at a time: its BODYSTRUCTURE, its header and its content."""
+    text = "The film is in here as well.\r\n"
+    calendar = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:ready@example.org\r\n"
+        "DTSTAMP:20261229T090000Z\r\nSEQUENCE:0\r\nDTSTART:20301229T140000Z\r\nDTEND:20301229T150000Z\r\n"
+        "SUMMARY:The engine turns\r\nORGANIZER;CN=Ada Lovelace:mailto:ada@example.org\r\n"
+        f"ATTENDEE;RSVP=TRUE:mailto:{account}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    found = [
+        (f'("TEXT" "{kind}" ("CHARSET" "utf-8"{more}) NIL NIL "7BIT" {len(content)} {content.count(chr(10))} NIL NIL NIL NIL)',
+         f"Content-Type: text/{kind.lower()}; charset=utf-8{said}\r\n\r\n", content)
+        for kind, more, said, content in [("PLAIN", "", "", text), ("CALENDAR", ' "METHOD" "REQUEST"', "; method=REQUEST", calendar)]
+    ]
+    for name, kind, subtype, content in FILES:
+        encoded = base64.encodebytes(content).decode().replace("\n", "\r\n")
+        found.append((
+            f'("{kind}" "{subtype}" ("NAME" "{name}") NIL NIL "BASE64" {len(encoded)} NIL ("ATTACHMENT" ("FILENAME" "{name}")) NIL NIL)',
+            f'Content-Type: {kind.lower()}/{subtype.lower()}; name="{name}"\r\nContent-Transfer-Encoding: base64\r\n'
+            f'Content-Disposition: attachment; filename="{name}"\r\n\r\n', encoded))
+    return found
 
 
 def items(uid: int) -> dict[str, str]:
@@ -84,23 +116,40 @@ def named(uids: str, count: int) -> list[int]:
     return sorted(found & set(range(1, LAST + 1)))
 
 
-def section(uid: int, name: str, start: int | None, length: int | None) -> str:
+def section(uid: int, name: str, start: int | None, length: int | None, account: str) -> str:
     """The part of the email that BODY[name]<start.length> asks for."""
     text = head(uid) + TEXT if name == "" else head(uid) if name.startswith("HEADER") else TEXT
+    if has_files(uid, account):
+        if name.startswith("HEADER"):
+            text = text.replace("text/plain; charset=utf-8", "multipart/mixed; boundary=part")
+        else:
+            number, _, mime = name.partition(".")
+            _, header, content = parts(account)[int(number) - 1]
+            text = header if mime else content
+            if FILES[1][0] in header and not mime:
+                time.sleep(1.5)
     label = f"BODY[{name}]"
     if start is not None:
         text, label = text[start : start + (length or 0)], f"{label}<{start}>"
     return f"{label} {{{len(text)}}}\r\n{text}"
 
 
-def fetched(uid: int, wanted: str) -> str:
+def has_files(uid: int, account: str) -> bool:
+    return uid == 1 and account.startswith("files")
+
+
+def fetched(uid: int, wanted: str, account: str) -> str:
     answers = [f"UID {uid}"]
     known = items(uid)
+    if has_files(uid, account):
+        structures = "".join(structure for structure, _, _ in parts(account))
+        known["BODYSTRUCTURE"] = f'({structures} "MIXED" ("BOUNDARY" "part") NIL NIL NIL)'
+        known["RFC822.SIZE"] = str(sum(len(header + content) for _, header, content in parts(account)))
     for name, start, length, item in re.findall(r"BODY(?:\.PEEK)?\[([^\]]*)\](?:<(\d+)\.(\d+)>)?|([A-Z0-9.]+)", wanted):
         if item in known:
             answers.append(f"{item} {known[item]}")
         elif not item:
-            answers.append(section(uid, name, int(start) if start else None, int(length) if length else None))
+            answers.append(section(uid, name, int(start) if start else None, int(length) if length else None, account))
     return f"* {uid} FETCH ({' '.join(answers)})\r\n"
 
 
@@ -143,7 +192,7 @@ class Imap(Mail):
                 if found[count:] and account.startswith("later"):
                     later.add(account)
             elif fetch := re.match(r"UID FETCH (\S+) (.*)", name):
-                data = "".join(fetched(uid, fetch[2]) for uid in named(fetch[1], count))
+                data = "".join(fetched(uid, fetch[2], account) for uid in named(fetch[1], count))
             elif name == "IDLE":
                 self.say("+ waiting\r\n")
                 self.rfile.readline()

@@ -47,7 +47,7 @@ private struct ToastModifier: ViewModifier {
                         .id(shown.id)
                         .task {
                             AccessibilityNotification.Announcement(shown.text).post()
-                            try? await Task.sleep(for: .seconds(6))
+                            try? await Task.sleep(for: .seconds(Toast.seconds))
                             if !Task.isCancelled, toast?.id == shown.id { toast = nil }
                         }
                 }

@@ -4,16 +4,18 @@ extension XCUIApplication {
     /// The app on a store of its own, empty or with `samples` made-up conversations.
     static func merle(samples: Int = 0, textSize: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-store", UUID().uuidString, "-samples", String(samples), "-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
+        app.launchArguments = ["-store", UUID().uuidString, "-samples", String(samples), "-toast", "60", "-AppleLanguages", "(en)", "-AppleLocale", "en_GB"]
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+        // Else every element a query looks at is written to the test's log, for minutes on a busy Mac.
+        app.launchEnvironment = ["OS_ACTIVITY_MODE": "disable"]
         app.launch()
         return app
     }
 
     /// Signs in to mobile/fake-mail-server.py with `password`.
-    func enterServers(password: String) {
+    func enterServers(as name: String = "bea", password: String) {
         buttons["Get started"].tap()
-        fill(textFields["Email address"], with: "bea@merle.invalid\n")
+        fill(textFields["Email address"], with: "\(name)@merle.invalid\n")
         XCTAssert(secureTextFields["App password"].waitForExistence(timeout: 30))
         fill(secureTextFields["App password"], with: password)
         fill(textFields["Incoming, IMAP"], with: "127.0.0.1")
@@ -23,8 +25,8 @@ extension XCUIApplication {
         buttons["Sign in"].tap()
     }
 
-    func signIn() {
-        enterServers(password: "right-password")
+    func signIn(as name: String = "bea") {
+        enterServers(as: name, password: "right-password")
         XCTAssert(staticTexts["Your mail is here"].waitForExistence(timeout: 30))
     }
 
@@ -37,6 +39,40 @@ extension XCUIApplication {
 
     func row(from name: String) -> XCUIElement {
         buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+    }
+
+    func openMailbox(_ name: String) {
+        XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
+        buttons["Mailboxes"].tap()
+        let mailbox = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssert(mailbox.waitForExistence(timeout: 5))
+        mailbox.tap()
+        XCTAssert(navigationBars[name].waitForExistence(timeout: 5))
+    }
+
+    /// Opens the email whose line has `words`, in the list or under the Inbox's `tab`; it may be further down.
+    func openEmail(_ words: String, in tab: String? = nil) {
+        let row = row(from: words)
+        XCTAssert(buttons["Compose"].waitForExistence(timeout: 15))
+        if let tab { buttons[tab].tap() }
+        // A row that only shows its edge is hittable under the search field, where a tap doesn't reach it.
+        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.midY < frame.height * 0.9) { scroll() }
+        XCTAssert(row.waitForExistence(timeout: 5), "no email \(words)")
+        row.tap()
+        XCTAssert(buttons["More"].waitForExistence(timeout: 10))
+    }
+
+    /// Scrolls half a screen on and stops there: a swipe goes on by itself, further the busier the Mac is.
+    func scroll() {
+        let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        from.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.2)
+    }
+
+    /// Chooses `action` in the reader's More sheet.
+    func more(_ action: String) {
+        buttons["More"].tap()
+        XCTAssert(buttons[action].waitForExistence(timeout: 5), "More has no \(action)")
+        buttons[action].tap()
     }
 
     func text(containing words: String) -> XCUIElement {

@@ -95,6 +95,7 @@ FORMS = ("zero", "one", "two", "few", "many", "other")
 # The forms a count takes in each language, by https://cldr.unicode.org/index/cldr-spec/plural-rules. A test of
 # crates/app/src/texts.rs holds them against the library Merle counts with.
 COUNTS = {
+    "da": {"one", "other"},
     "de": {"one", "other"},
     "es": {"one", "many", "other"},
     "fr": {"one", "many", "other"},

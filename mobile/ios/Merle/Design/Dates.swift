@@ -34,6 +34,12 @@ extension Date {
         return formatted(isThisYear ? day : day.year())
     }
 
+    /// Of the days to come: "15:00" for today, "Friday, 08:00" after.
+    var soon: String {
+        let time = formatted(date: .omitted, time: .shortened)
+        return Calendar.current.isDateInToday(self) ? time : String(localized: "\(formatted(.dateTime.weekday(.wide))), \(time)")
+    }
+
     /// "3 December".
     var longDay: String {
         let day = FormatStyle.dateTime.day().month(.wide)

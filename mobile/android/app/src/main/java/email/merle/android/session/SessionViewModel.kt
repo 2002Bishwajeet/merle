@@ -44,6 +44,7 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     private var isOnScreen = false
     private var syncing: Job? = null
     private var leaving: Job? = null
+    private var waking: Job? = null
 
     init {
         attempt({ error -> _uiState.update { it.copy(phase = Phase.Failed(error.words)) } }) {
@@ -65,6 +66,11 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun isOnScreen(isOnScreen: Boolean) {
         if (isOnScreen == this.isOnScreen) return
         this.isOnScreen = isOnScreen
+        waking?.cancel()
+        if (isOnScreen) {
+            waking = attempt({ mail.tell(it.words) }) { mail.wakeSnoozed() }
+            viewModelScope.launch { mail.takeBackCopies() }
+        }
         if (!isOnScreen) return leave()
         // Back before the sync was ended, which would end what is being sent as well.
         if (leaving?.isActive == true) leaving?.cancel() else restart()

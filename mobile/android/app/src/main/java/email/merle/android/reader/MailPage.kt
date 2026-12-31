@@ -1,9 +1,7 @@
 package email.merle.android.reader
 
 import android.annotation.SuppressLint
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.view.ViewGroup.LayoutParams
 import android.webkit.CookieManager
@@ -45,7 +43,7 @@ fun MailPage(page: String, loadsImages: Boolean, modifier: Modifier = Modifier) 
     }
     key(deaths) {
         AndroidView(
-            factory = { context -> mailWebView(context) { died() } },
+            factory = { context -> mailWebView(context, { died() }) },
             modifier = modifier,
             update = { view ->
                 view.settings.blockNetworkLoads = !loadsImages
@@ -60,7 +58,7 @@ fun MailPage(page: String, loadsImages: Boolean, modifier: Modifier = Modifier) 
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-private fun mailWebView(context: Context, died: () -> Unit) = WebView(context).apply {
+fun mailWebView(context: Context, died: () -> Unit, drawn: (WebView) -> Unit = {}) = WebView(context).apply {
     layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
     isVerticalScrollBarEnabled = false
     CookieManager.getInstance().setAcceptCookie(false)
@@ -77,14 +75,12 @@ private fun mailWebView(context: Context, died: () -> Unit) = WebView(context).a
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.hasGesture() && opens(request.url)) {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, request.url).addCategory(Intent.CATEGORY_BROWSABLE))
-                } catch (_: ActivityNotFoundException) {
-                    // No app on this phone opens such a link.
-                }
+                context.browse(request.url)
             }
             return true
         }
+
+        override fun onPageFinished(view: WebView, url: String?) = drawn(view)
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             died()

@@ -44,7 +44,6 @@ import email.merle.android.reader.ReaderScreen
 import email.merle.android.reader.ReaderViewModel
 import email.merle.android.search.SearchScreen
 import email.merle.android.search.SearchViewModel
-import email.merle.android.session.Link
 import email.merle.android.session.SessionViewModel
 import email.merle.core.AnswerKind
 import email.merle.core.FolderRole
@@ -62,13 +61,11 @@ fun MerleNavHost(
 ) {
     val nav = rememberNavController()
     val current by nav.currentBackStackEntryAsState()
-    val signedIn by session.uiState.collectAsStateWithLifecycle()
     val ended = { ending: Ending ->
         nav.popBackStack()
         when (ending) {
-            Ending.Sent -> if (signedIn.link is Link.Waiting) list.say(Words.Own(R.string.sends_when_online))
             Ending.InDrafts -> list.say(Words.Own(R.string.saved_in_drafts))
-            Ending.Gone -> Unit
+            Ending.Sent, Ending.Gone -> Unit
             is Ending.NotOpened -> list.say(ending.reason)
         }
     }

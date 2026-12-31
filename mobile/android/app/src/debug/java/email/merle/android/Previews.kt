@@ -10,7 +10,9 @@ open class PreviewActivity(private val night: Int, private val textSize: Float) 
             uiMode = night
             fontScale = textSize
         }
-        super.attachBaseContext(base.createConfigurationContext(look))
+        super.attachBaseContext(base)
+        // A base context of the look would do too, but Android prints only over an activity's own.
+        applyOverrideConfiguration(look)
     }
 }
 

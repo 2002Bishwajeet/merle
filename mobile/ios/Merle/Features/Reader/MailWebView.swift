@@ -10,11 +10,7 @@ struct MailWebView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.dataDetectorTypes = []
-        let view = WKWebView(frame: .zero, configuration: configuration)
+        let view = WKWebView.forMail()
         view.navigationDelegate = context.coordinator
         view.allowsLinkPreview = false
         view.isOpaque = false

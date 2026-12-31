@@ -162,14 +162,16 @@ pub(crate) fn attached_files(
     let files = message.attachments.iter().enumerate();
     files
         .filter(|(index, _)| !aside.contains(index))
-        .map(|(index, file)| {
-            let here = file.stored || store.has_cached_part(id, &file.part)?;
-            Ok(attached(index, file, here))
-        })
+        .map(|(index, file)| attached(store, id, index, file))
         .collect()
 }
 
-fn attached(index: usize, file: &Attachment, here: bool) -> AttachedFile {
+pub(crate) fn attached(
+    store: &Store,
+    id: MessageId,
+    index: usize,
+    file: &Attachment,
+) -> Result<AttachedFile, MailError> {
     let name = file_name(file.name.as_deref().unwrap_or_default());
     // What the name says is what the system goes by; senders often declare no more than "a file".
     let content_type = match mail_mime::content_type(&name) {
@@ -179,7 +181,7 @@ fn attached(index: usize, file: &Attachment, here: bool) -> AttachedFile {
     let extension = Path::new(&name).extension();
     let installs = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("apk"))
         || file.content_type == "application/vnd.android.package-archive";
-    AttachedFile {
+    Ok(AttachedFile {
         id: count(index),
         size: count(file.size),
         kind: match mail_mime::FileKind::of(&content_type) {
@@ -190,9 +192,9 @@ fn attached(index: usize, file: &Attachment, here: bool) -> AttachedFile {
         },
         opens: !installs && !mail_mime::is_executable(&name, &file.content_type),
         content_type,
-        here,
+        here: file.stored || store.has_cached_part(id, &file.part)?,
         name,
-    }
+    })
 }
 
 /// `name`, which the sender chose, as [`AttachedFile::name`].

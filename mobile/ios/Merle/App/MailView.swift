@@ -27,7 +27,7 @@ struct MailView: View {
                 openFound: open
             )
             .navigationDestination(for: Place.self) { place in
-                ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list) { message, kind in
+                ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list, session: session) { message, kind in
                     answer(message, kind, of: place.folder.account)
                 }
             }
@@ -101,10 +101,7 @@ struct MailView: View {
     private func ended(_ composer: Composer, _ ending: Composer.Ending) {
         unfinished = nil
         switch ending {
-        case .sent:
-            session.handedOver(composer.draft.id)
-            let waits = if case .waiting = session.link { true } else { false }
-            list.toast = Toast(text: waits ? String(localized: "You're offline. Merle sends it when it's open and online") : String(localized: "Sending"))
+        case .sent: session.handedOver(composer.draft.id)
         case .inDrafts: list.toast = Toast(text: String(localized: "Saved in Drafts"))
         case .gone: break
         }
