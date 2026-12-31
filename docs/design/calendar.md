@@ -18,24 +18,49 @@ This file covers the look and behaviour, not CalDAV, storage or the server.
 
 ## Mail and calendar
 
-*Pictures: [week](calendar/week.webp), [mail-invitation](calendar/mail-invitation.webp), [week-900](calendar/week-900.webp).*
+*Pictures: [week](calendar/week.webp), [mail-invitation](calendar/mail-invitation.webp), [week-900](calendar/week-900.webp); all cases on one sheet in [switch](calendar/switch.webp).*
 
-- **The switch** is two 32 px icon buttons in the top bar after the wordmark: `mail` and `calendar`, 18 px icons, 8 px radius, 4 px apart. The first starts at x = 152, so the pair ends at 220, in line with the sidebar's rows.
-- The shown one has a `selected` fill and a `cta` icon. The other is `mute`, with `active` on hover. Tooltips and accessible names: "Mail", "Calendar". The role is a tab list.
-- **Unread.** While the calendar is shown and Primary has unread mail, the mail icon has an 8 px `unread-dot` at its top right, with a 2 px `frame` ring. It has no number. The calendar icon never has a dot.
-- **Below 1120 px** the switch starts at x = 60, after the mark, and the search field starts at x = 144.
-- **macOS.** The traffic lights take 80 px, so the wordmark gives way to the mark alone. The switch stays at 152.
+- **The switch** is a two-part control at the top of the sidebar, over Compose or New event: `Mail` and `Calendar`, each with its 16 px icon and its name. It is always there, on both sides, in the same place.
+- **Size.** 208 × 32 px, as wide as the sidebar's rows. It starts at y = 48, level with the sheet's top edge.
+- **Look:** that of Day, Week, Month. A `field` track, 8 px radius, 2 px inset; the shown half `sheet` with a 1 px `line` (`chip` in dark and dusk), 6 px radius. Labels are 14/500, `mute` until shown, then `ink`. The shown half's icon is `cta`. Hover makes the other label `ink`.
+- **The halves are equal.** Where a translated name doesn't fit its half, they take their widths from the names instead. Names are never cut.
+- **What it costs.** The first folder starts at y = 132 instead of 108: 24 px, less than one row. The rest is won back in the gaps: the sidebar's 8 px at the top goes, Compose and New event are 36 px instead of 40, and the gap under them is 8 instead of 12. This changes DESIGN.md's Shell.
+
+| y | |
+|---|---|
+| 0 – 48 | top bar, unchanged, with the mark and the wordmark on every system |
+| 48 – 80 | the switch |
+| 88 – 124 | Compose or New event |
+| from 132 | folders, or the small month |
+
+- **Unread.** While the calendar is shown and Primary has unread mail, the mail icon has an 8 px `unread-dot` at its top right, with a 2 px ring in the track's `field`. It has no number. The accessible name says "Mail, unread". Calendar never has a dot.
+- **Rail (below 1120 px).** The two icons stand one over the other in a 40 × 68 px track, in the same place: y = 48, over the 40 px button. Tooltips give the names. The names are lost here, as they are for every folder.
+- **macOS.** The traffic lights are in the top bar and the switch is under it, so nothing gives way.
+- **Without a calendar** the switch still shows both, and Calendar opens the page that sets one up.
+- **Settings** has `Back to mail` in Compose's place. Opened from the calendar it reads `Back to calendar`. The switch is not shown there.
 - **Each side keeps its state**: folder, message and scroll in the mail; view, date, scroll and open event in the calendar.
 - **Search** keeps its place and reads "Search events". Results use the Agenda's rows, with past and coming events together, and open at the next one.
-- **Contacts.** The address book in progress (#162) puts a Contacts row at the foot of the mail's sidebar. It stays there; the calendar's sidebar doesn't repeat it.
+- **Keys.** Ctrl/Cmd-1 and Ctrl/Cmd-2 from anywhere. The switch is a tab list and one stop for Tab, the first in the sidebar; ← and → change sides at once and the focus stays on it.
+- **Contacts stays out of the switch.** The address book (PR #962) keeps the mail's sidebar with its folders and stands in the list's place, so it is a part of the mail. Its row stays at the sidebar's foot, over Settings, and Mail stays the shown half while it is open. The calendar's sidebar has no Contacts row. Three names with icons wouldn't fit 208 px either.
+
+### Considered
+
+| | Found without help | Same place on both sides | Space | Contacts | Limits |
+|---|---|---|---|---|---|
+| **A** Two icons in the top bar | Less sure: two small icons with no names, among the brand and the search | Yes | None | A third icon fits only without the wordmark | On macOS the wordmark has to go |
+| **B** A row at the sidebar's foot | Named, but far from where reading starts, among Contacts and Settings | No: it says Calendar here and Mail there, and is one row up in the mail | One row at the foot | Fits best, as one more row | In a short window the calendars scroll right above "Mail", which reads as one of them |
+| **C** Mail, Calendar over Compose (chosen) | Yes: named, at the top, and it shows where you are | Yes | 24 px | Stays a row at the foot | Icons only in the rail |
+| **D** The names in the top bar | Yes | Yes | None | No room | The wordmark goes everywhere, and on macOS the mark too. "E-Mails" and "Kalender" don't fit beside the traffic lights |
+
+A was the first choice. It lost because its icons have to be learned, and the calendar is new to everyone who uses Merle today.
 
 ## Sidebar
 
 *Pictures: [week](calendar/week.webp), [hidden](calendar/hidden.webp), [read-only](calendar/read-only.webp).*
 
-From the top, in the 232 px sidebar:
+From the top, in the 232 px sidebar, under the switch:
 
-- **`New event`** takes Compose's place and form: 40 px, 10 px radius, `sheet`, 1 px `line`, a `cta` plus icon, label at 500.
+- **`New event`** takes Compose's place and form: 36 px, 10 px radius, `sheet`, 1 px `line`, a `cta` plus icon, label at 500.
 - **Small month.** A 32 px header: "January 2027" at 14/600 and two 28 px arrow buttons. Then weekday initials (24 px, 12/500 `mute`) and always six rows of 28 px, so nothing below it moves. Dates are 12 px tabular, and other months' are `mute`.
   - Today is a 24 px `cta` disc with `cta-ink` at 600.
   - Week: the shown week is a `selected` band, 8 px radius. Day: the shown day has a 1.5 px `cta` ring, unless it is today.
@@ -46,7 +71,7 @@ From the top, in the 232 px sidebar:
   - Hover shows an eye at the end. A read-only calendar has `pencil-off` there, tooltip "You can’t change this calendar".
   - The context menu has `Show only this one`, `Colour` (the six, with marks and names), `Rename…`, `Share…` where the server allows it, and `Remove…`.
 - **Settings** stays at the foot. When the calendars don't fit, they scroll above it.
-- **Rail (56 px, below 1120 px):** New event, a `calendars` icon that opens a popover with the small month and the calendars, and Settings.
+- **Rail (56 px, below 1120 px):** the switch, New event, a `calendars` icon that opens a popover with the small month and the calendars, and Settings.
 
 ## Colours and marks
 
