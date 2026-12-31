@@ -256,11 +256,6 @@ struct ComposerTests {
         await list.choose(try #require(list.folders.first { $0.role == .drafts }))
         #expect(list.draftsHere.map(\.subject) == ["Lisbon"])
     }
-
-    private func until(_ holds: () -> Bool) async throws {
-        for _ in 0..<100 where !holds() { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(holds())
-    }
 }
 
 private extension Mail {

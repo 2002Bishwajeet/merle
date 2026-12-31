@@ -48,7 +48,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Spell check while writing | all | ✓ (#827; before the full launch) |
 | Print a message or save it as a PDF | all | ✓ (#828; before the full launch) |
 | Packaging: Flatpak, AppImage; macOS .app; Windows MSI; auto-update | all | ✓ |
-| Localisation: German, French, Spanish, Portuguese (Brazil), Hindi | all | ✓ (#829, #831, #832; right to left waits for #143) |
+| Localisation: German, French, Spanish, Portuguese (Brazil), Hindi, Danish | all | ✓ (#829, #831, #832, #966; right to left waits for #143) |
 
 ## M3 — Mobile and web
 - Mobile: native apps, SwiftUI for iPhone and Jetpack Compose for Android, over the engine through UniFFI (#393, ADR-0005).

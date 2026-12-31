@@ -2,11 +2,9 @@ package email.merle.android
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -15,6 +13,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOn
@@ -26,18 +25,16 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -56,14 +53,11 @@ import email.merle.core.MailStore
 import email.merle.core.Person
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
-
-private const val SLOW = 30_000L
 
 /** Searching in the app, from the list and back to it. */
 @OptIn(ExperimentalTestApi::class)
@@ -80,8 +74,6 @@ class SearchAppTest {
 
     private fun pressBack() = app.runOnUiThread { app.activity.onBackPressedDispatcher.onBackPressed() }
 
-    private fun waitFor(matcher: SemanticsMatcher) = app.waitUntilAtLeastOneExists(matcher, SLOW)
-
     /** To be tapped, which goes beyond what is drawn. */
     private fun SemanticsNodeInteraction.assertIsBigEnough() = apply {
         val (box, density) = fetchSemanticsNode().run { touchBoundsInRoot to layoutInfo.density }
@@ -92,9 +84,9 @@ class SearchAppTest {
 
     private fun search(mail: MailRepository, text: String? = null) {
         app.setContent { MerleTheme { MerleApp(mail) } }
-        waitFor(hasText("Search mail") and hasClickAction())
+        app.waitFor(hasText("Search mail") and hasClickAction())
         app.onNodeWithText("Search mail").performClick()
-        waitFor(field and isFocused())
+        app.waitFor(field and isFocused())
         if (text != null) app.onNode(field).performTextInput(text)
     }
 
@@ -105,60 +97,60 @@ class SearchAppTest {
     fun aResultOpensAndBackGoesToTheResultsAndThenToTheList() {
         val mail = place.open(samples = 50u)
         search(mail, "minutes")
-        waitFor(row("Marek Dvořák", "Minutes from Thursday"))
+        app.waitFor(row("Marek Dvořák", "Minutes from Thursday"))
         assertTrue(recent(mail).isEmpty())
         app.onNodeWithText("1 message on this phone").assertExists()
         app.onNode(row("Marek Dvořák")).performClick()
-        waitFor(hasText("the caretaker has the plan of the stage", substring = true))
+        app.waitFor(hasText("the caretaker has the plan of the stage", substring = true))
         app.waitUntil(SLOW) { recent(mail) == listOf("minutes") }
         // It doesn't go back to the Inbox.
         app.onNodeWithContentDescription("Back").assertExists()
         pressBack()
-        waitFor(row("Marek Dvořák", "Minutes from Thursday"))
+        app.waitFor(row("Marek Dvořák", "Minutes from Thursday"))
         app.onNode(field).assertTextEquals("minutes").assertIsNotFocused()
         app.onNodeWithContentDescription("Back").performClick()
-        waitFor(hasText("Inbox") and isHeading())
+        app.waitFor(hasText("Inbox") and isHeading())
         app.waitUntilDoesNotExist(field, SLOW)
     }
 
     @Test
     fun aResultInTheMiddleOfAConversationOpensThere() {
         search(place.open(samples = 50u), "book and a half")
-        waitFor(row("Lisbon in March"))
+        app.waitFor(row("Lisbon in March"))
         app.onNode(row("Lisbon in March")).performClick()
-        waitFor(hasText("Eleven hours is a book and a half.", substring = true) and !hasClickAction())
+        app.waitFor(hasText("Eleven hours is a book and a half.", substring = true) and !hasClickAction())
     }
 
     @Test
     fun whatIsArchivedInTheReaderLeavesTheResultsOfItsFolder() {
         search(place.open(samples = 50u), "minutes")
-        waitFor(row("Marek Dvořák"))
+        app.waitFor(row("Marek Dvořák"))
         app.onNodeWithText("Inbox").performClick()
         app.onNodeWithText("Inbox").assertIsOn()
-        waitFor(row("Marek Dvořák"))
+        app.waitFor(row("Marek Dvořák"))
         app.onNode(row("Marek Dvořák")).performClick()
-        waitFor(hasContentDescription("Archive"))
+        app.waitFor(hasContentDescription("Archive"))
         app.onNodeWithContentDescription("Archive").performClick()
-        waitFor(field)
-        waitFor(hasText("Archived"))
-        waitFor(hasText("Nothing on this phone"))
+        app.waitFor(field)
+        app.waitFor(hasText("Archived"))
+        app.waitFor(hasText("Nothing on this phone"))
         app.onNode(row("Marek Dvořák")).assertDoesNotExist()
     }
 
     @Test
     fun aDraftThatIsFoundIsGoneOnWith() {
         search(place.open(samples = 50u), "before I sign")
-        waitFor(row("Questions about the lease"))
+        app.waitFor(row("Questions about the lease"))
         app.onNode(row("Questions about the lease")).performClick()
-        waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject"))
+        app.waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject"))
     }
 
     @Test
     fun ofTwoDraftsInOneConversationTheOneFoundOpens() {
         search(place.open(samples = 50u), "the inventory")
-        waitFor(row("The list of furniture"))
+        app.waitFor(row("The list of furniture"))
         app.onNode(row("The list of furniture")).performClick()
-        waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject") and hasText("The list of furniture"))
+        app.waitFor(SemanticsMatcher.expectValue(SemanticsProperties.HintText, "Subject") and hasText("The list of furniture"))
     }
 
     @Test
@@ -171,17 +163,17 @@ class SearchAppTest {
             app.waitUntil(SLOW) { recent(mail).firstOrNull() == text }
         }
         app.onNodeWithContentDescription("Clear").performClick()
-        waitFor(hasText("Recent") and isHeading())
+        app.waitFor(hasText("Recent") and isHeading())
         app.onNode(field).assertIsFocused()
         app.onNodeWithContentDescription("Remove ferry").assertIsBigEnough().performClick()
         app.waitUntilDoesNotExist(hasText("ferry"), SLOW)
         assertEquals(listOf("invoice", "lisbon"), recent(mail))
         app.onNodeWithText("lisbon").assertIsBigEnough().performClick()
-        waitFor(row("Nora Lindqvist"))
+        app.waitFor(row("Nora Lindqvist"))
         app.onNode(field).assertTextEquals("lisbon").assertIsNotFocused()
         app.waitUntil(SLOW) { recent(mail) == listOf("lisbon", "invoice") }
         app.onNodeWithContentDescription("Clear").performClick()
-        waitFor(hasText("Clear all"))
+        app.waitFor(hasText("Clear all"))
         app.onNodeWithContentDescription("Clear all recent searches").performClick()
         app.waitUntilDoesNotExist(hasText("Recent"), SLOW)
         assertTrue(recent(mail).isEmpty())
@@ -197,12 +189,12 @@ class SearchAppTest {
             val model = runBlocking { SearchViewModel(mail, mail.inbox(), SavedStateHandle()) }
             app.setContent { MerleTheme { SearchScreen(model, { _, _ -> }) {} } }
             app.onNode(field).performTextInput("invoice")
-            waitFor(row("Invoice 1"))
-            waitFor(hasText("Searching the server"))
+            app.waitFor(row("Invoice 1"))
+            app.waitFor(hasText("Searching the server"))
             val rows = listOf(row("Invoice 1,"), row("Invoice 2,"), hasText("2 messages on this phone"))
             val before = rows.map { app.onNode(it).getUnclippedBoundsInRoot() }
             stall.countDown()
-            waitFor(row("Invoice 10", "Not on this phone yet"))
+            app.waitFor(row("Invoice 10", "Not on this phone yet"))
             assertEquals(before, rows.map { app.onNode(it).getUnclippedBoundsInRoot() })
             // Which is all that tells TalkBack of them.
             app.onNode(rows.last()).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "8 messages from the server"))
@@ -241,11 +233,11 @@ class SearchAppTest {
             app.waitUntil(SLOW) { session.uiState.value.link == Link.InStep }
             server.inbox += "Invoice 2"
             app.onNodeWithText("Search mail").performClick()
-            waitFor(field)
+            app.waitFor(field)
             app.onNode(field).performTextInput("invoice")
-            waitFor(row("Invoice 2", "Not on this phone yet"))
+            app.waitFor(row("Invoice 2", "Not on this phone yet"))
             app.onNode(row("Invoice 2")).performClick()
-            waitFor(hasText("It opens once its folder is on this phone.", substring = true))
+            app.waitFor(hasText("It opens once its folder is on this phone.", substring = true))
             app.onNode(field).assertExists()
         }
     }
@@ -253,10 +245,10 @@ class SearchAppTest {
     @Test
     fun aServerThatCannotBeAskedIsSaidQuietlyAndCanBeAskedAgain() {
         search(place.open(samples = 50u), "minutes")
-        waitFor(hasText("Only mail on this phone was searched."))
+        app.waitFor(hasText("Only mail on this phone was searched."))
         app.onNode(row("Marek Dvořák")).assertExists()
         app.onNodeWithText("This phone no longer has the password of bea@example.org.").assertExists()
-        app.onNodeWithText("Search on server").assertIsBigEnough()
+        app.onNodeWithText("Search on server").performScrollTo().assertIsDisplayed().assertIsBigEnough()
     }
 
     @Test
@@ -268,10 +260,10 @@ class SearchAppTest {
             val account = runBlocking { mail.read { it.accounts().single().id } }
             place.passwords.removeAll()
             search(mail, "invoice")
-            waitFor(hasText("Search on server"))
+            app.waitFor(hasText("Search on server"))
             place.passwords.save(account, "secret")
-            app.onNodeWithText("Search on server").performClick()
-            waitFor(row("Invoice 2", "Not on this phone yet"))
+            app.onNodeWithText("Search on server").performScrollTo().assertIsDisplayed().performClick()
+            app.waitFor(row("Invoice 2", "Not on this phone yet"))
         }
     }
 
@@ -280,14 +272,14 @@ class SearchAppTest {
         FakeMailServer("secret").use { server ->
             server.inbox += "Invoice 1"
             search(signedIn(server), "zeppelin")
-            waitFor(hasText("Nothing for “zeppelin”") and isHeading())
+            app.waitFor(hasText("Nothing for “zeppelin”") and isHeading())
             app.onNodeWithText("Search every folder").assertDoesNotExist()
             app.onNodeWithText("Inbox").performClick()
-            waitFor(hasText("Only Inbox was searched."))
+            app.waitFor(hasText("Only Inbox was searched."))
             app.onNodeWithText("Search every folder").performClick()
             app.waitUntilDoesNotExist(hasText("Only Inbox was searched."), SLOW)
             app.onNodeWithText("Every folder").assertIsOn()
-            waitFor(hasText("Nothing for “zeppelin”"))
+            app.waitFor(hasText("Nothing for “zeppelin”"))
             app.onNodeWithText("Clear").performClick()
             app.waitUntilDoesNotExist(hasText("Nothing for “zeppelin”"), SLOW)
             app.onNode(field).assertTextEquals("")
@@ -297,7 +289,7 @@ class SearchAppTest {
     @Test
     fun wordsNoEmailHasTogetherAreSaidToBeSo() {
         search(place.open(samples = 50u), "lease rehearsal")
-        waitFor(hasText("No message here has all of these words. Showing messages with any of them."))
+        app.waitFor(hasText("No message here has all of these words. Showing messages with any of them."))
     }
 
     @Test
@@ -306,19 +298,19 @@ class SearchAppTest {
         val model = runBlocking { SearchViewModel(mail, mail.inbox(), SavedStateHandle()) }
         val screen = StateRestorationTester(app)
         screen.setContent { MerleTheme { SearchScreen(model, { _, _ -> }) {} } }
-        waitFor(field and isFocused())
+        app.waitFor(field and isFocused())
         app.onNode(field).performTextInput("minutes")
         app.onNode(field).performImeAction()
-        waitFor(row("Marek Dvořák"))
+        app.waitFor(row("Marek Dvořák"))
         screen.emulateSavedInstanceStateRestore()
-        waitFor(row("Marek Dvořák"))
+        app.waitFor(row("Marek Dvořák"))
         app.onNode(field).assertTextEquals("minutes").assertIsNotFocused()
     }
 
     @Test
     fun talkBackHearsWhatEachThingIs() {
         search(place.open(samples = 50u), "berths")
-        waitFor(row("Unread", "Nora Lindqvist", "Lisbon in March", "The night train is back"))
+        app.waitFor(row("Unread", "Nora Lindqvist", "Lisbon in March", "The night train is back"))
         app.onNode(row("Nora Lindqvist")).assertHasClickAction()
         // The name isn't the field's description, which TalkBack would read instead of the text.
         app.onNode(field).assertTextEquals("berths").assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription))
@@ -343,19 +335,10 @@ class SearchAppTest {
             ),
         )
         var shown by mutableStateOf(states.first().first)
-        app.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) { MerleTheme { SearchContent(shown, TextFieldState()) {} } }
-        }
+        app.setContent { LargestText { SearchContent(shown, TextFieldState()) {} } }
         for ((state, texts) in states) {
             shown = state
-            for (text in texts) {
-                val drawn = mutableListOf<TextLayoutResult>()
-                val node = app.onNodeWithText(text, useUnmergedTree = true)
-                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(drawn)) }
-                assertFalse(text, drawn.single().run { didOverflowHeight || (0..<lineCount).any { isLineEllipsized(it) || getLineRight(it) > size.width } })
-                val (box, screen) = node.getUnclippedBoundsInRoot() to app.onNode(isRoot()).getUnclippedBoundsInRoot()
-                assertTrue(text, box.left >= 0.dp && box.right <= screen.right)
-            }
+            for (text in texts) app.assertIsNotCutOff(text)
         }
     }
 }

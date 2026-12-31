@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// A sheet with a title and a way to close it, half the screen high until it is pulled up. The system gives it
-/// its glass, so nothing in it paints a background behind everything.
+/// A sheet with a title and a way to close it, half the screen high until it is pulled up unless `detents` say
+/// otherwise. The system gives it its glass, so nothing in it paints a background behind everything.
 struct BottomSheet<Content: View>: View {
     let title: LocalizedStringKey
+    var detents: Set<PresentationDetent> = [.medium, .large]
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
 
@@ -22,6 +23,6 @@ struct BottomSheet<Content: View>: View {
             }
         }
         .foregroundStyle(Color.ink)
-        .presentationDetents([.medium, .large])
+        .presentationDetents(detents)
     }
 }

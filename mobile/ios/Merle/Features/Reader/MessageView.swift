@@ -1,21 +1,25 @@
 import SwiftUI
 
-/// An open email: who it is from, how it is protected, and its text.
+/// An open email: who it is from, how it is protected, its invitation, its text and its files.
 struct MessageView: View {
     let message: OpenedMessage
     let reader: Reader
+    let session: Session
+    let notJunk: () -> Void
     @State private var shown: ProtectionView.Page?
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SenderView(message: message).padding(.top, 12)
+            if message.canUnjunk { JunkNotice(notJunk: notJunk).padding(.top, 12) }
             if let protection = message.protection { TrustView(protection: protection) { shown = $0 } }
+            if let invitation = message.invitation {
+                InvitationView(invitation: invitation, message: message, reader: reader, session: session).padding(.top, 16)
+            }
             ImagesNotice(message: message, reader: reader)
             content.padding(.top, 12)
-            ForEach(Array(message.attachments.enumerated()), id: \.offset) { _, file in
-                AttachmentRow(file: file).padding(.top, 16)
-            }
+            if !message.attachments.isEmpty { FilesView(message: message, reader: reader).padding(.top, 24) }
         }
         .padding(.bottom, 20)
         .sheet(item: $shown) { ProtectionView(message: message, reader: reader, page: $0) }

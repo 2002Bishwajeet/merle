@@ -83,6 +83,12 @@ const ENGLISH: Language = Language {
 pub(crate) const LANGUAGES: &[Language] = &[
     ENGLISH,
     Language {
+        tag: "da",
+        name: "Dansk",
+        beta: true,
+        texts: Texts::Catalogue(include_str!("../locales/da.json")),
+    },
+    Language {
         tag: "de",
         name: "Deutsch",
         beta: true,
@@ -545,12 +551,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn merle_speaks_five_languages_beside_english() {
-        let shown = ["de", "es", "fr", "pt-BR", "hi"].map(|tag| {
+    fn merle_speaks_six_languages_beside_english() {
+        let shown = ["da", "de", "es", "fr", "pt-BR", "hi"].map(|tag| {
             speak(Some(tag));
             (text!("mailbox.inbox").to_string(), library_ok(), in_beta())
         });
         let wanted = [
+            ("Indbakke", "OK"),
             ("Posteingang", "OK"),
             ("Bandeja de entrada", "Aceptar"),
             ("Boîte de réception", "OK"),

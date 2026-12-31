@@ -438,7 +438,7 @@
   "compose.attached.images_total": "Bilder, insgesamt %{size}.",
   "compose.attached.refused": "Viele Mailserver lehnen Nachrichten über %{size} ab.",
   "compose.back_to_panel": "Zurück zum Fenster",
-  "compose.cant_open": "Der Entwurf kann nicht geöffnet werden: %{error}",
+  "compose.cant_open": "Der Entwurf lässt sich nicht öffnen: %{error}",
   "compose.choose_from": "Von einer anderen Adresse senden",
   "compose.close": "Schließen und Entwurf behalten",
   "compose.discard": "Entwurf verwerfen",

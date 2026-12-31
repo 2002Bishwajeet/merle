@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import email.merle.android.design.FailureLine
 import email.merle.android.protection.ProtectionPage
 import email.merle.android.protection.ProtectionSheet
 import email.merle.core.Body
@@ -24,16 +27,23 @@ import email.merle.core.OpenedMessage
 
 /** An open email: who it is from, how it is protected, and its text. */
 @Composable
-fun OpenMessage(message: OpenedMessage, isFetching: Boolean, onAction: (ReaderAction) -> Unit) {
+fun OpenMessage(message: OpenedMessage, state: ReaderUiState, onAction: (ReaderAction) -> Unit) {
     var sheet by rememberSaveable { mutableStateOf<ProtectionPage?>(null) }
     val protection = message.protection
     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)) {
         SenderLine(message)
         if (protection != null) TrustLine(protection, { sheet = ProtectionPage.PROTECTION }, { sheet = ProtectionPage.KEY })
+        if (message.canUnjunk) JunkNotice { onAction(ReaderAction.NotJunk) }
         ImagesNotice(message.images, { onAction(ReaderAction.LoadImages(message)) }, { onAction(ReaderAction.AlwaysLoadImages(message)) })
+        message.invitation?.let { invitation ->
+            val isAnswering = message.id in state.answering
+            InvitationCard(invitation, isAnswering, { onAction(ReaderAction.AnswerInvitation(message, it)) }) { onAction(ReaderAction.OpenFile(message, it)) }
+            val calendar = invitation.calendar?.let { state.files[FileId(message.id, it.id)] }
+            if (calendar is FileState.Failed) FailureLine(calendar.reason, Modifier.padding(top = 8.dp))
+        }
         Box(Modifier.padding(top = 12.dp)) {
             when (val body = message.body) {
-                is Body.NotDownloaded -> MissingText(isFetching) { onAction(ReaderAction.GetText(message)) }
+                is Body.NotDownloaded -> MissingText(message.id in state.fetching) { onAction(ReaderAction.GetText(message)) }
                 is Body.Text -> PlainText(body.paragraphs)
                 is Body.Html -> {
                     // Mail is written for white paper, so in the dark it keeps a white page of its own.
@@ -45,7 +55,14 @@ fun OpenMessage(message: OpenedMessage, isFetching: Boolean, onAction: (ReaderAc
                 }
             }
         }
-        for (file in message.attachments) AttachmentRow(file)
+        if (message.attachments.isNotEmpty()) {
+            OutlinedCard(Modifier.padding(top = 16.dp).fillMaxWidth(), MaterialTheme.shapes.medium) {
+                message.attachments.forEachIndexed { position, file ->
+                    if (position > 0) HorizontalDivider()
+                    FileRow(message, file, state.files[FileId(message.id, file.id)], onAction)
+                }
+            }
+        }
     }
     val page = sheet
     if (protection != null && page != null) {

@@ -1241,7 +1241,7 @@
   "pgp.cannot_sign_itself": "a chave %{key} não pode assinar por si mesma: %{detail}",
   "pgp.expired": "a chave de %{owner} expirou",
   "pgp.failed": "OpenPGP: %{detail}",
-  "pgp.key_too_large": "duas cópias da chave %{key} são grandes demais para serem combinadas",
+  "pgp.key_too_large": "duas cópias da chave %{key} são grandes demais para mesclar",
   "pgp.lookup": "busca da chave: %{detail}",
   "pgp.no_decryption_key": "nenhuma das nossas chaves secretas consegue descriptografar esta mensagem",
   "pgp.no_encryption_subkey": "a chave %{key} não pode criptografar",
