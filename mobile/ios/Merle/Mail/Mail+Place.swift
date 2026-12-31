@@ -21,3 +21,14 @@ extension Mail {
         #endif
     }
 }
+
+extension UserDefaults {
+    /// What the app remembers beside the mail, nothing of it secret. That of a debug build's `-store name` is its own.
+    static var ofThisPhone: UserDefaults {
+        #if DEBUG
+        standard.string(forKey: "store").flatMap(UserDefaults.init(suiteName:)) ?? .standard
+        #else
+        .standard
+        #endif
+    }
+}

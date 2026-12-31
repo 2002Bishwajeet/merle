@@ -1,0 +1,50 @@
+import SwiftUI
+
+/// Whose mail to show, and adding another account.
+struct AccountsView: View {
+    let list: MailList
+    let addAccount: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        BottomSheet(title: "Accounts") {
+            if list.accounts.count > 1 {
+                AccountRow(title: String(localized: "All accounts"), line: unread(of: nil), isSelected: list.scope == nil) {
+                    Icon(.inbox).foregroundStyle(Color.cta)
+                } choose: {
+                    choose(nil)
+                }
+            }
+            ForEach(list.accounts) { account in
+                AccountRow(title: account.person.name, line: line(of: account), isSelected: list.scope == account.id) {
+                    Avatar(account.person)
+                } choose: {
+                    choose(account.id)
+                }
+            }
+            AccountRow(title: String(localized: "Add account")) {
+                Icon(.plus).foregroundStyle(Color.mute)
+            } choose: {
+                addAccount()
+                dismiss()
+            }
+        }
+    }
+
+    private func unread(of account: UInt64?) -> String {
+        let unread = list.unread(of: account)
+        return unread == 0 ? String(localized: "All read") : String(localized: "\(unread) unread")
+    }
+
+    /// The address, unless it is the name already.
+    private func line(of account: MailAccount) -> String {
+        let (person, unread) = (account.person, list.unread(of: account.id))
+        guard person.name != person.email else { return self.unread(of: account.id) }
+        return unread == 0 ? String(localized: "\(person.email), all read") : String(localized: "\(person.email), \(unread) unread")
+    }
+
+    private func choose(_ account: UInt64?) {
+        dismiss()
+        Task { await list.openInbox(of: account) }
+    }
+}

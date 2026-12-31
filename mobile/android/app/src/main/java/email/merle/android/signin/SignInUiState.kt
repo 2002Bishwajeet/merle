@@ -7,12 +7,16 @@ import email.merle.core.FoundServers
 /** Adding an account, a question at a time: which one is asked, and what came of the ones before it. */
 @Immutable
 data class SignInUiState(
+    /** Whether others are there already. */
+    val isAdding: Boolean = false,
     /** The questions so far; none on the welcome. */
     val path: List<Step> = emptyList(),
     val email: String = "",
     val found: FoundServers? = null,
     val isBusy: Boolean = false,
     val failure: Failure? = null,
+    /** The account it became. */
+    val account: ULong? = null,
 ) {
     enum class Step { ADDRESS, PASSWORD, SERVERS, GETTING }
 

@@ -53,9 +53,7 @@ struct ReaderView: View {
         .toolbar { ReaderToolbar(reader: reader, list: list, answer: answerNewest, leave: leave) { showsMore = true } }
         // What was chosen waits for the sheet to go: nothing else can be shown until then.
         .sheet(isPresented: $showsMore, onDismiss: performChosen) {
-            MoreView(reader: reader, folders: list.folders.filter { $0.account == reader.folder.account && $0.id != reader.folder.id }) {
-                try await list.snooze(reader.thread, in: reader.folder, until: $0)
-            } choose: {
+            MoreView(reader: reader, list: list) {
                 chosen = $0
                 showsMore = false
             }
@@ -89,19 +87,18 @@ struct ReaderView: View {
     }
 
     private func perform(_ choice: MoreChoice) {
-        let (thread, folder) = (reader.thread, reader.folder)
         switch choice {
         case .answer(let kind): answerNewest(kind)
         case .snoozed: dismiss()
-        case .move(let other): leave { await list.move(thread, in: folder, to: other) }
+        case .move(let action): leave { await list.act(action, on: [reader.chosen]) }
         case .markUnread:
             leave {
                 await reader.markUnread()
                 await list.refresh()
             }
         case .unsubscribe: asksToUnsubscribe = true
-        case .junk: leave { await list.junk(thread, in: folder) }
-        case .notJunk: leave { await list.notJunk(thread, in: folder) }
+        case .junk: leave { await list.act(.junk, on: [reader.chosen]) }
+        case .notJunk: leave { await list.act(.notJunk, on: [reader.chosen]) }
         case .print:
             guard let newest = reader.newest else { return }
             if newest.decrypted { asksToPrint = true } else { print(newest) }

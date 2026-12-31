@@ -27,17 +27,18 @@ private const val ADDRESS = "address"
 
 /**
  * Adding an account: the address, then its password, and the servers only when they can't be found or don't work.
- * [signedIn] is told once an account is kept.
+ * [signedIn] is told once an account is kept. The welcome is for the first.
  */
 class SignInViewModel(
     private val mail: MailRepository,
     private val saved: SavedStateHandle,
     private val find: suspend (String) -> FoundServers = { withContext(Dispatchers.IO) { findServers(it) } },
-    private val signedIn: suspend () -> Unit,
+    isAdding: Boolean = false,
+    private val signedIn: suspend (ULong) -> Unit,
 ) : ViewModel() {
     // Making an app password takes a trip to the browser, during which Android may end the app.
     private val address: String = saved[ADDRESS] ?: ""
-    private val _uiState = MutableStateFlow(SignInUiState(path = if (address.isEmpty()) emptyList() else listOf(Step.ADDRESS)))
+    private val _uiState = MutableStateFlow(SignInUiState(isAdding, if (address.isEmpty() && !isAdding) emptyList() else listOf(Step.ADDRESS)))
     val uiState: StateFlow<SignInUiState> = _uiState.asStateFlow()
     val fields = SignInFields(address)
 
@@ -70,15 +71,15 @@ class SignInViewModel(
         val email = _uiState.value.email
         val password = fields.password.typed
         val servers = checkForm(email, password, fields.servers, _uiState.value.found?.servers)
-        try {
+        val account = try {
             mail.signIn(email, password, servers)
         } catch (error: Exception) {
             _uiState.update { if (error is MailException.Offline || it.step == Step.SERVERS) it else it.copy(path = it.path + Step.SERVERS) }
             throw error
         }
         fields.password.clearText()
-        signedIn()
-        _uiState.update { it.copy(path = it.path + Step.GETTING) }
+        signedIn(account)
+        _uiState.update { it.copy(path = it.path + Step.GETTING, account = account) }
     }
 
     private fun attempt(work: suspend () -> Unit) {

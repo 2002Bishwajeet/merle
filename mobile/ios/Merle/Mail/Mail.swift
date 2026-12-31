@@ -5,7 +5,8 @@ import Foundation
 actor Mail {
     private let store: MailStore
     private let passwords: Passwords
-    private var running: Syncing?
+    /// The sync of each account that has one.
+    private var running: [UInt64: Syncing] = [:]
     private let queue = DispatchSerialQueue(label: "email.merle.mail", qos: .userInitiated)
 
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
@@ -61,28 +62,84 @@ actor Mail {
         let syncing = try await blocking { [store] in
             try store.startSync(account: account, password: password, watcher: Feed(news: feed))
         }
-        running = syncing
+        running[account] = syncing
         for await one in news { await hear(one) }
-        running = nil
+        running[account] = nil
         try await blocking { syncing.stop() }
     }
 
     /// Checks every folder for new mail now.
-    func checkNow() { running?.refresh() }
+    func checkNow() { running.values.forEach { $0.refresh() } }
 
     // MARK: Lists
 
     func folders() throws -> [Folder] { try store.folders() }
     func tabs() throws -> [InboxTab] { try store.tabs() }
 
-    /// The lines of a folder's list. The days are the phone's own.
-    func lines(of folder: Folder, tab: InboxTab?) throws -> [MailList.Line] {
-        MailList.Line.lines(of: try store.conversations(folder: folder.id, tab: tab?.id), in: .current)
+    /// The lines of a folder's list, or without one of every Inbox. The days are the phone's own.
+    func lines(of folder: Folder?, tab: InboxTab?) throws -> [MailList.Line] {
+        let listed = try folder.map { try store.conversations(folder: $0.id, tab: tab?.id) } ?? store.allInboxes(tab: tab?.id)
+        return MailList.Line.lines(of: listed, in: .current)
     }
 
-    func threads(_ ids: [UInt64], in folder: Folder) throws -> [ThreadSummary] {
-        try store.threads(folder: folder.id, ids: ids)
+    /// The rows of `chosen`, without those that left their folder.
+    func rows(_ chosen: [Chosen]) throws -> [Chosen: ThreadSummary] {
+        var rows: [Chosen: ThreadSummary] = [:]
+        // A folder at a time: a row doesn't say its own, and one conversation can be in two Inboxes.
+        for (folder, chosen) in Dictionary(grouping: chosen, by: \.folder) {
+            for row in try store.rows(chosen: chosen) { rows[Chosen(folder: folder, thread: row.id)] = row }
+        }
+        return rows
     }
+
+    /// What is snoozed, the soonest due first.
+    func snoozed() throws -> [SnoozedThread] { try store.snoozed() }
+
+    // MARK: The Inbox's tabs. A change has the syncs file the Inboxes again.
+
+    func tabSettings() throws -> [TabSettings] { try store.tabSettings() }
+
+    /// Makes a tab called `name` and gives its id.
+    func addTab(_ name: String) throws -> String {
+        defer { wake() }
+        return try store.addTab(name: name)
+    }
+
+    func renameTab(_ tab: String, to name: String) throws {
+        defer { wake() }
+        try store.renameTab(tab: tab, name: name)
+    }
+
+    func hideTab(_ tab: String, _ hidden: Bool) throws {
+        defer { wake() }
+        try store.hideTab(tab: tab, hidden: hidden)
+    }
+
+    func moveTab(_ tab: String, to place: Int) throws {
+        defer { wake() }
+        try store.moveTab(tab: tab, place: UInt32(clamping: place))
+    }
+
+    func learn(_ learns: Bool, in tab: String) throws {
+        defer { wake() }
+        try store.setTabLearns(tab: tab, learns: learns)
+    }
+
+    func setRules(_ rules: [MailRule], of tab: String) throws {
+        defer { wake() }
+        try store.setTabRules(tab: tab, rules: rules)
+    }
+
+    func deleteTab(_ tab: String) throws -> Undoable {
+        defer { wake() }
+        return try store.deleteTab(tab: tab)
+    }
+
+    /// How many conversations of the Inboxes `tab` would list with `rules`.
+    func count(in tab: String, with rules: [MailRule]) throws -> UInt64 { try store.tabWouldHold(tab: tab, rules: rules) }
+
+    /// The tab a conversation of an Inbox is under.
+    func tab(of chosen: Chosen) throws -> String { try store.tabOf(folder: chosen.folder, thread: chosen.thread) }
 
     // MARK: Reading
 
@@ -154,62 +211,45 @@ actor Mail {
         return try store.recentSearches()
     }
 
-    // MARK: Changes, which a running sync takes to the server at once
+    // MARK: Changes, which the running syncs take to the servers at once
 
     func mark(_ message: MessageSummary, read: Bool) throws {
-        defer { running?.wake() }
+        defer { wake() }
         try store.markRead(folder: message.folder, message: message.id, read: read)
     }
 
     func star(_ thread: UInt64, in folder: Folder, _ starred: Bool) throws {
-        defer { running?.wake() }
+        defer { wake() }
         try store.setStarred(folder: folder.id, thread: thread, starred: starred)
     }
 
-    func archive(_ thread: UInt64, in folder: Folder) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.archive(folder: folder.id, thread: thread)
+    /// Does `action` with all of `chosen` at once, and says with which it could.
+    func act(_ action: ListAction, on chosen: [Chosen]) throws -> (change: Undoable, changed: [Chosen]) {
+        defer { wake() }
+        let change = try store.actOn(chosen: chosen, action: action)
+        return (change, change.changed())
     }
 
-    func trash(_ thread: UInt64, in folder: Folder) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.trash(folder: folder.id, thread: thread)
-    }
-
-    func snooze(_ thread: UInt64, in folder: Folder, until: Date) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.snooze(folder: folder.id, thread: thread, until: until)
+    /// Brings what is snoozed back to its folder's list now.
+    func unsnooze(_ chosen: Chosen) throws -> Undoable {
+        defer { wake() }
+        return try store.unsnooze(folder: chosen.folder, thread: chosen.thread)
     }
 
     /// Brings back what was snoozed until now, and says when the next is due.
     func wakeSnoozed() throws -> Date? {
-        defer { running?.wake() }
+        defer { wake() }
         return try store.wakeSnoozed()
     }
 
-    func move(_ thread: UInt64, in folder: Folder, to other: Folder) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.moveTo(folder: folder.id, thread: thread, to: other.id)
-    }
-
-    func junk(_ thread: UInt64, in folder: Folder) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.junk(folder: folder.id, thread: thread)
-    }
-
-    func notJunk(_ thread: UInt64, in folder: Folder) throws -> Undoable {
-        defer { running?.wake() }
-        return try store.notJunk(folder: folder.id, thread: thread)
-    }
-
     func undo(_ change: Undoable) throws {
-        defer { running?.wake() }
+        defer { wake() }
         try store.undo(change: change)
     }
 
     /// Hands an answer to the invitation in `message` over to be sent, and gives its draft.
     func respond(to message: UInt64, _ answer: InvitationAnswer) throws -> UInt64 {
-        defer { running?.wake() }
+        defer { wake() }
         return try store.answerInvitation(message: message, answer: answer)
     }
 
@@ -226,12 +266,12 @@ actor Mail {
 
     /// Sends the message `draft` at another time, or now without one.
     func send(_ draft: UInt64, at time: Date?) throws {
-        defer { running?.wake() }
+        defer { wake() }
         try store.sendAt(draft: draft, at: time)
     }
 
     func deleteScheduled(_ draft: UInt64) throws {
-        defer { running?.wake() }
+        defer { wake() }
         try store.deleteScheduled(draft: draft)
     }
 
@@ -240,7 +280,7 @@ actor Mail {
 
     /// Ends the time to undo of what was sent.
     func sendUndoableNow() throws {
-        defer { running?.wake() }
+        defer { wake() }
         _ = try store.sendUndoableNow()
     }
 
@@ -279,7 +319,7 @@ actor Mail {
         try await blocking { _ = try writing.attach(name: file.lastPathComponent, path: file.path(percentEncoded: false)) }
     }
 
-    func wake() { running?.wake() }
+    func wake() { running.values.forEach { $0.wake() } }
 
     #if DEBUG
     func addSamples(_ count: UInt32) throws { try store.addSampleMail(count: count) }

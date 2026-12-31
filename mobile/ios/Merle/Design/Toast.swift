@@ -4,6 +4,8 @@ import Foundation
 struct Toast {
     let id = UUID()
     let text: String
+    /// It is still being done: this stays until something else is said.
+    var isWorking = false
     var change: Undoable?
     /// The message handed over to be sent that Undo opens again.
     var draft: UInt64?

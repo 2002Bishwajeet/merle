@@ -41,7 +41,7 @@ extension Session {
 
     /// Undoes what `toast` says. A message opens again.
     func undo(_ toast: Toast) async {
-        guard let list else { return }
+        guard let list, toast.id == list.toast?.id else { return }
         if let draft = toast.draft {
             list.toast = nil
             return await write(isUndone: true) { try await list.mail.draft(draft) }

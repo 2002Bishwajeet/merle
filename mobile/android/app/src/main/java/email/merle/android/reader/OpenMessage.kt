@@ -23,6 +23,7 @@ import email.merle.android.design.FailureLine
 import email.merle.android.protection.ProtectionPage
 import email.merle.android.protection.ProtectionSheet
 import email.merle.core.Body
+import email.merle.core.ListAction
 import email.merle.core.OpenedMessage
 
 /** An open email: who it is from, how it is protected, and its text. */
@@ -33,7 +34,7 @@ fun OpenMessage(message: OpenedMessage, state: ReaderUiState, onAction: (ReaderA
     Column(Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 20.dp)) {
         SenderLine(message)
         if (protection != null) TrustLine(protection, { sheet = ProtectionPage.PROTECTION }, { sheet = ProtectionPage.KEY })
-        if (message.canUnjunk) JunkNotice { onAction(ReaderAction.NotJunk) }
+        if (message.canUnjunk) JunkNotice { onAction(ReaderAction.File(ListAction.NotJunk)) }
         ImagesNotice(message.images, { onAction(ReaderAction.LoadImages(message)) }, { onAction(ReaderAction.AlwaysLoadImages(message)) })
         message.invitation?.let { invitation ->
             val isAnswering = message.id in state.answering

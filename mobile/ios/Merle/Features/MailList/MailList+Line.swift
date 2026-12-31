@@ -5,7 +5,9 @@ extension MailList {
     struct Line: Identifiable, Equatable, Sendable {
         enum ID: Hashable, Sendable {
             case day(Date)
-            case thread(UInt64)
+            case thread(Chosen)
+
+            var thread: Chosen? { if case .thread(let chosen) = self { chosen } else { nil } }
         }
 
         let id: ID
@@ -26,7 +28,7 @@ extension MailList.Line {
                 day = its
                 lines.append(Self(id: .day(its.start), position: lines.count))
             }
-            lines.append(Self(id: .thread(conversation.id), position: lines.count))
+            lines.append(Self(id: .thread(Chosen(folder: conversation.folder, thread: conversation.id)), position: lines.count))
         }
         return lines
     }

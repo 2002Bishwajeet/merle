@@ -31,7 +31,8 @@ struct MailListTests {
         let listed = [(1, 0.0), (2, 3_600), (3, 86_400)].map { Listed(id: $0.0, folder: 1, date: noon.addingTimeInterval(-$0.1)) }
         let lines = MailList.Line.lines(of: listed + [Listed(id: 4, folder: 1, date: nil)], in: calendar)
         let day = noon.addingTimeInterval(-43_200)
-        #expect(lines.map(\.id) == [.day(day), .thread(1), .thread(2), .day(day.addingTimeInterval(-86_400)), .thread(3), .thread(4)])
+        let thread = { MailList.Line.ID.thread(Chosen(folder: 1, thread: $0)) }
+        #expect(lines.map(\.id) == [.day(day), thread(1), thread(2), .day(day.addingTimeInterval(-86_400)), thread(3), thread(4)])
         #expect(lines.map(\.position) == Array(0..<6))
     }
 
@@ -41,7 +42,7 @@ struct MailListTests {
         let first = try await thread(list, from: "Inès")
         #expect(first.unread && first.encrypted)
         for position in stride(from: 0, to: 1_000, by: MailList.page) { await list.show(position) }
-        #expect(list.rows[first.id] == nil)
+        #expect(list.rows[list.chosen(first.id)] == nil)
         #expect(list.rows.count <= 2 * MailList.kept)
         let held = Set(list.rows.keys)
         await list.refresh()
@@ -54,7 +55,7 @@ struct MailListTests {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let before = footprint()
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }))
+        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openTabs: {}))
         window.isHidden = false
         try await until { !list.rows.isEmpty }
         try await Task.sleep(for: .seconds(2))
@@ -88,7 +89,7 @@ struct MailListTests {
         #expect(message.protection?.key?.state == .checked)
         await list.refresh()
         #expect(list.folder?.unread == before - 1)
-        #expect(list.rows[reader.thread]?.unread == false)
+        #expect(list.rows[reader.chosen]?.unread == false)
     }
 
     @Test func aKeyMarkedAsCheckedChangesTheLine() async throws {
@@ -144,17 +145,17 @@ struct MailListTests {
         await reader.load()
         #expect(reader.newest != nil)
         await list.refresh()
-        #expect(list.rows[reader.thread]?.unread == true)
+        #expect(list.rows[reader.chosen]?.unread == true)
     }
 
     @Test func markingUnreadLeavesTheConversationUnreadInItsFolder() async throws {
         let list = try await list()
         let reader = try await reader(list, from: "Nora")
         await list.refresh()
-        #expect(list.rows[reader.thread]?.unread == false)
+        #expect(list.rows[reader.chosen]?.unread == false)
         await reader.markUnread()
         await list.refresh()
-        #expect(list.rows[reader.thread]?.unread == true)
+        #expect(list.rows[reader.chosen]?.unread == true)
     }
 
     @Test func earlierEmailsAreFoldedUntilAskedFor() async throws {
@@ -170,11 +171,11 @@ struct MailListTests {
     @Test func anArchivedConversationComesBackWithUndo() async throws {
         let list = try await list()
         let marek = try await thread(list, from: "Marek").id
-        await list.archive(marek, in: try #require(list.folder))
-        #expect(!list.lines.contains { $0.id == .thread(marek) })
+        await list.act(.archive, on: [list.chosen(marek)])
+        #expect(!list.lists(list.chosen(marek)))
         await list.undo(try #require(list.toast))
         #expect(list.toast == nil)
-        #expect(list.lines.contains { $0.id == .thread(marek) })
+        #expect(list.lists(list.chosen(marek)))
     }
 
     @Test func onlyAddressesOfTheWebAndMailBecomeLinks() {
@@ -184,12 +185,11 @@ struct MailListTests {
 
     @Test func whatIsDoneInAReaderIsDoneInItsOwnFolder() async throws {
         let list = try await list()
-        let inbox = try #require(list.folder)
-        let marek = try await thread(list, from: "Marek").id
+        let marek = list.chosen(try await thread(list, from: "Marek").id)
         await list.choose(try #require(list.folders.first { $0.role == .archive }))
-        await list.trash(marek, in: inbox)
+        await list.act(.trash, on: [marek])
         await list.choose(try #require(list.folders.first { $0.role == .trash }))
-        #expect(list.lines.contains { $0.id == .thread(marek) })
+        #expect(list.lists(list.chosen(marek.thread)))
     }
 
     @Test func anotherMailboxShowsItsOwnMail() async throws {
@@ -198,6 +198,6 @@ struct MailListTests {
         await list.choose(try #require(list.folders.first { $0.role == .sent }))
         #expect(list.folder?.role == .sent)
         #expect(list.rows.isEmpty)
-        #expect(!list.lines.contains { $0.id == .thread(marek) })
+        #expect(!list.lists(list.chosen(marek)))
     }
 }

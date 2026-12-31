@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// A new password for an account whose server refused the old one.
+/// A new password for an account whose server refused the old one, or whose own this phone no longer has.
 struct SignInAgainView: View {
     let session: Session
-    let email: String
+    let account: MailAccount
     @State private var password = ""
     @State private var failure: String?
     @State private var isBusy = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        BottomSheet(title: "Sign in again") {
-            Text(email).font(.subheadline).foregroundStyle(Color.mute)
+        BottomSheet(title: session.refusals[account.id] == nil ? "Sign in again" : "Update password") {
+            Text(account.person.email).font(.subheadline).foregroundStyle(Color.mute)
             AppPasswordField(text: $password, failure: failure, submit: enter).padding(.top, 16)
             MainButton("Sign in", busy: isBusy ? "Signing in" : nil, action: enter).padding(.top, 16)
         }
@@ -25,7 +25,7 @@ struct SignInAgainView: View {
         Task {
             do {
                 try checkPassword(password: password)
-                try await session.signInAgain(password: password)
+                try await session.signInAgain(account.id, password: password)
                 dismiss()
             } catch {
                 failure = error.words

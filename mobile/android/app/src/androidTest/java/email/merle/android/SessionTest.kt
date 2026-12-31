@@ -35,8 +35,9 @@ class SessionTest {
 
     @Test
     fun aPhoneWithAnAccountOpensItsInbox() = onMain {
-        val phase = opened(place.open(samples = 20u)).uiState.value.phase
-        assertEquals("bea@example.org", (phase as Phase.SignedIn).account.person.email)
+        val state = opened(place.open(samples = 20u)).uiState.value
+        assertEquals(Phase.SignedIn, state.phase)
+        assertEquals("bea@example.org", state.accounts.single().person.email)
     }
 
     @Test
@@ -191,14 +192,15 @@ class SessionTest {
         assertEquals(Link.Connecting, session.uiState.value.link)
         session.isOnScreen(true)
         val link = session.uiState.until { it.link != Link.Connecting }.link
-        assertEquals(Link.Refused(Words.Said("This phone no longer has the password of bea@example.org.")), link)
+        assertEquals(Link.NoPassword(Words.Said("This phone no longer has the password of bea@example.org.")), link)
     }
 
     @Test
     fun signingInAgainWithoutAPasswordAsksForIt() = onMain {
         val session = opened(place.open(samples = 20u))
-        session.askToSignInAgain()
+        val account = session.uiState.value.accounts.single().id
+        session.askToSignInAgain(account)
         session.signInAgain()
-        assertEquals(SignInAgain(failure = Words.Said("Enter the app password.")), session.uiState.until { it.signInAgain?.isBusy == false }.signInAgain)
+        assertEquals(SignInAgain(account, failure = Words.Said("Enter the app password.")), session.uiState.until { it.signInAgain?.isBusy == false }.signInAgain)
     }
 }

@@ -1410,6 +1410,14 @@ fn pairs(changed: Option<&str>) -> Vec<Changed> {
         .collect()
 }
 
+/// The copy of a message that a move put in a mailbox ahead of the server. The `+` keeps SQLite from going through
+/// all that were moved with it.
+const PUT_BACK: &str = "UPDATE OR IGNORE mailbox_messages SET mailbox_id = ?1, uid = ?2
+     WHERE +mailbox_id = ?3 AND uid IS NULL AND message_id = ?4";
+
+/// The same of what [`PUT_BACK`] couldn't move.
+const LEAVE: &str = "DELETE FROM mailbox_messages WHERE +mailbox_id = ?1 AND uid IS NULL AND message_id = ?2";
+
 /// Puts the messages of a move, as [`messages_at`] found them, back from `to` into `from`, a
 /// mailbox name and the UIDVALIDITY the move was made under. A copy the move dropped, as `to` had
 /// the message already, is made again, so the next sync doesn't take it for new mail.
@@ -1432,18 +1440,13 @@ fn put_back(
         return Ok(());
     };
     let from = id_of(from.0)?.filter(|(_, validity)| *validity == Some(from.1));
-    let mut back = tx.prepare_cached(
-        "UPDATE OR IGNORE mailbox_messages SET mailbox_id = ?1, uid = ?2
-         WHERE mailbox_id = ?3 AND uid IS NULL AND message_id = ?4",
-    )?;
+    let mut back = tx.prepare_cached(PUT_BACK)?;
     let mut again = tx.prepare_cached(
         "INSERT OR IGNORE INTO mailbox_messages (message_id, mailbox_id, uid, flags, keywords)
          SELECT message_id, ?1, ?2, flags, keywords FROM mailbox_messages
          WHERE message_id = ?4 AND mailbox_id IN (?1, ?3) LIMIT 1",
     )?;
-    let mut left = tx.prepare_cached(
-        "DELETE FROM mailbox_messages WHERE mailbox_id = ?1 AND uid IS NULL AND message_id = ?2",
-    )?;
+    let mut left = tx.prepare_cached(LEAVE)?;
     for &(uid, message) in moved {
         if let (Some((from, _)), Some(uid)) = (from, uid)
             && back.execute(params![from, uid.get(), to, message])? == 0
@@ -1711,4 +1714,25 @@ pub(crate) fn queued(row: &Row) -> rusqlite::Result<Action> {
 
 fn unknown(column: usize, value: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, format!("unknown {value:?}").into())
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::{KeySource, Store, TestKey, query_plan};
+
+    #[test]
+    fn a_message_is_put_back_without_going_through_those_moved_with_it() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        for (sql, parameters) in [(PUT_BACK, 4), (LEAVE, 2)] {
+            let plan = query_plan(&store, sql, vec![1u64; parameters]);
+            assert!(
+                plan[0].ends_with("INDEX mailbox_messages_by_message (message_id=?)"),
+                "{plan:?}"
+            );
+        }
+    }
 }
