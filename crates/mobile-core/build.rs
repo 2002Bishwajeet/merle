@@ -25,7 +25,7 @@ fn libraries(edges: &str) -> Result<BTreeSet<String>, Box<dyn Error>> {
     let tree = Command::new(var("CARGO")?)
         .args(["tree", "--locked", "--offline", "--package", "mobile-core"])
         .args(["--edges", edges, "--target", &var("TARGET")?])
-        .args(["--prefix", "none", "--format", "{p}|{l}"])
+        .args(["--color", "never", "--prefix", "none", "--format", "{p}|{l}"])
         .output()?;
     if !tree.status.success() {
         return Err(String::from_utf8_lossy(&tree.stderr).into());
