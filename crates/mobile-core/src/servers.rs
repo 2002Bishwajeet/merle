@@ -76,7 +76,7 @@ pub(crate) fn offline() -> bool {
 /// A name server that never answers can hold a look-up for a minute, and that isn't proof of being offline.
 fn answers_yes_within(limit: Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
     let (answer, answered) = mpsc::channel();
-    std::thread::spawn(move || drop(answer.send(ask())));
+    std::thread::spawn(move || answer.send(ask()));
     answered.recv_timeout(limit).unwrap_or(false)
 }
 
