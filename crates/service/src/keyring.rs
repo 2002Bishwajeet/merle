@@ -9,7 +9,7 @@ use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_ke
 use mail_smime::Certificate;
 use mail_store::{KeptKey, Store};
 
-use crate::openpgp::{contact_key, decide};
+use crate::openpgp::{Keys, contact_key, decide, own_keys};
 
 /// Why something asked of a key wasn't done.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -155,6 +155,28 @@ pub fn import_public_key(store: &mut Store, armored: &str) -> Result<ImportedKey
         store.import_public_key(email, &bytes)?;
     }
     Ok(ImportedKey { addresses, others })
+}
+
+/// Generates a key for `owner`, keeping its secret key in the store. Their mail uses it from now on, even
+/// when an older key that can't be used is extended later.
+pub fn generate(store: &mut Store, owner: &Address) -> Result<PublicKey, Error> {
+    let key = mail_pgp::generate_key(owner, &mut Keys(store))?;
+    store.put_secret_key_first(&key.fingerprint().0)?;
+    Ok(key)
+}
+
+/// Makes the user's key with `fingerprint` expire at `until`, or never. Mail that uses another key goes on
+/// using that one. The key signs itself again: call it off the UI thread.
+pub fn set_expiry(
+    store: &mut Store,
+    fingerprint: &Fingerprint,
+    until: Option<SystemTime>,
+) -> Result<(), Error> {
+    if !mail_uses(&own_keys(store)?, fingerprint, SystemTime::now()) {
+        store.put_secret_key_last(&fingerprint.0)?;
+    }
+    mail_pgp::set_expiry(fingerprint, until, &mut Keys(store))?;
+    Ok(())
 }
 
 /// A backup of one of the user's secret keys, to be put where they choose.
