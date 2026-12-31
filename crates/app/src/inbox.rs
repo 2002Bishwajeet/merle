@@ -4034,8 +4034,7 @@ impl Inbox {
         if let Some(open) = &self.compose
             && open.read(cx).answering() == wanted
         {
-            open.clone()
-                .update(cx, |open, cx| open.focus_where_left(window, cx));
+            open.update(cx, |open, cx| open.focus_where_left(window, cx));
             return;
         }
         if let Some(open) = self
@@ -4312,7 +4311,6 @@ impl Inbox {
             return;
         };
         let corner = self.panel_corner(cx);
-        // One pane shows the message only while it is being read.
         self.reading |= self.one_pane && !self.reader_hidden(cx);
         reply.update(cx, |reply, cx| {
             reply.stand(Stands::Panel(corner));
@@ -4326,9 +4324,9 @@ impl Inbox {
     }
 
     /// Drops the editor of the draft in front, then does `then`, which puts something else in its place:
-    /// a draft of the strip stays open there, a reply under its message in Drafts alone. Typing not in the store yet is
-    /// kept there first, off the UI thread, with the editor open meanwhile; what is asked for last is what
-    /// happens then. A draft that can't be saved stays and asks instead.
+    /// a draft of the strip stays open there, a reply under its message in Drafts alone. Typing not in the
+    /// store yet is kept there first, off the UI thread, with the editor open meanwhile; what is asked for
+    /// last is what happens then. A draft that can't be saved stays and asks instead.
     fn leave_compose(
         &mut self,
         window: &mut Window,

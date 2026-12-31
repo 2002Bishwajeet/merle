@@ -750,7 +750,6 @@ impl Compose {
     /// Has it stand elsewhere. The caller draws it there.
     pub(crate) fn stand(&mut self, stands: Stands) {
         self.stands = stands;
-        // No original is in view over a panel.
         self.quote_shown |= self.floats();
     }
 
@@ -784,15 +783,15 @@ impl Compose {
 
     /// The message as the panel's strip knows it.
     pub(crate) fn as_open(&self, cx: &App) -> OpenDraft {
-        let untouched = self.is_blank() && !self.is_new();
+        let blank = self.is_blank();
         OpenDraft {
             id: self.draft.id,
             account: self.draft.account,
             name: self.name(cx),
-            blank: self.is_blank().then(|| self.draft.to.clone()),
+            blank: blank.then(|| self.draft.to.clone()),
             protection_chosen: self.protection_chosen,
             answers: self.draft.answers,
-            untouched: untouched.then(|| Rc::new(self.draft.clone())),
+            untouched: (blank && !self.is_new()).then(|| Rc::new(self.draft.clone())),
         }
     }
 

@@ -47,9 +47,9 @@ impl OpenDraft {
     }
 }
 
-/// The new messages, and the replies moved out from under their message, in the order they were opened: tabs in its strip, or folded
-/// under the list. Only the one in front has an editor. They stay open while the window is closed, until
-/// Merle quits.
+/// The new messages, and the replies moved out from under their message, in the order they were opened:
+/// tabs in its strip, or folded under the list. Only the one in front has an editor. They stay open while
+/// the window is closed, until Merle quits.
 #[derive(Debug, Default)]
 pub(crate) struct OpenDrafts {
     drafts: Vec<OpenDraft>,
@@ -1046,12 +1046,17 @@ mod tests {
         }
     }
 
-    /// A window of `size` with a reply open under the newest message, which is a page.
-    async fn replying(cx: &mut TestAppContext, size: (f32, f32)) -> Opened {
-        let opened = Opened::new(cx, size, |store| {
+    /// A window of `size` whose newest message is a page.
+    async fn with_page(cx: &mut TestAppContext, size: (f32, f32)) -> Opened {
+        Opened::new(cx, size, |store| {
             crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
         })
-        .await;
+        .await
+    }
+
+    /// [`with_page`] with a reply open under it.
+    async fn replying(cx: &mut TestAppContext, size: (f32, f32)) -> Opened {
+        let opened = with_page(cx, size).await;
         opened.press(cx, &["enter", "r"]);
         opened.settle(cx);
         assert!(
@@ -1168,10 +1173,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn with_replies_in_the_panel_they_open_there_at_once(cx: &mut TestAppContext) {
-        let opened = Opened::new(cx, SIZES[0], |store| {
-            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
-        })
-        .await;
+        let opened = with_page(cx, SIZES[0]).await;
         opened.set(cx, |settings| settings.reply_place = ReplyPlace::Panel);
         opened.press(cx, &["r"]);
         opened.settle(cx);
