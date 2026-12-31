@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import email.merle.android.R
 import email.merle.android.data.MailRepository
+import email.merle.android.data.Notice
 import email.merle.android.data.Words
 import email.merle.android.data.attempt
 import email.merle.android.data.words
@@ -72,23 +73,35 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
             viewModelScope.launch { mail.takeBackCopies() }
         }
         if (!isOnScreen) return leave()
-        // Back before the sync was ended, which would end what is being sent as well.
-        if (leaving?.isActive == true) leaving?.cancel() else restart()
+        if (leaving?.isActive == true) {
+            leaving?.cancel()
+            // The sync goes on with what is being sent, unless it ended meanwhile.
+            if (_uiState.value.link !is Link.Ended) return
+        }
+        restart()
     }
 
     /**
-     * Ends the sync, once what was handed over to be sent went out or can't for now.
+     * Ends the sync, once what was handed over to be sent went out or can't for now. Nobody can undo it any more, so none
+     * of it waits for that.
      * ponytail: the system may freeze an app off the screen before that; the message then waits until it is back.
      * Sending there for sure takes a job of the system's, which comes with the background sync (#913).
      */
     private fun leave() {
         leaving = viewModelScope.launch {
             withTimeoutOrNull(SENDING_MOST) {
+                sendUndoable()
+                if (mail.handingOver.value > 0) {
+                    mail.handingOver.first { it == 0 }
+                    sendUndoable()
+                }
                 combine(mail.sending, uiState) { sending, state -> sending.isEmpty() || state.link.trouble != null }.first { it }
             }
             restart()
         }
     }
+
+    private suspend fun sendUndoable() = attempt({ mail.tell(it.words) }) { mail.sendUndoableNow() }.join()
 
     /** Checks for new mail, and starts a sync that ended again. */
     fun checkNow() {
@@ -114,7 +127,8 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
             is SyncNews.Inbox -> Link.GettingMail(news.stored, news.total)
             is SyncNews.Changed, is SyncNews.NotSent -> return
             is SyncNews.Problem -> return mail.tell(Words.Said(news.words))
-            is SyncNews.Sent -> return mail.tell(Words.Own(R.string.message_sent))
+            is SyncNews.Sent -> return mail.tell(Notice(Words.Own(R.string.message_sent), newsOf = news.draft))
+            is SyncNews.Queued -> return mail.tell(Notice(Words.Own(R.string.message_queued), newsOf = news.draft))
             is SyncNews.InStep -> Link.InStep
             is SyncNews.Waiting -> Link.Waiting(Words.Said(news.reason))
             is SyncNews.Refused -> Link.Refused(Words.Said(news.reason))

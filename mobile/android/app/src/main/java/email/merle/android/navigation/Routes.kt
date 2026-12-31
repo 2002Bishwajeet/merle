@@ -18,9 +18,9 @@ data class ReaderRoute(val folder: Long, val thread: Long, val message: Long? = 
 @Serializable
 data object WriteRoute
 
-/** Going on with a message being written. */
+/** Going on with a message being written; [isUndone] when that takes back its sending. */
 @Serializable
-data class DraftRoute(val draft: Long)
+data class DraftRoute(val draft: Long, val isUndone: Boolean = false)
 
 /** Going on with [message] of a conversation of Drafts, or with its newest; perhaps begun elsewhere. */
 @Serializable

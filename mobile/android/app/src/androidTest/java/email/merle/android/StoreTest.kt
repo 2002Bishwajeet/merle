@@ -52,7 +52,7 @@ class StoreTest {
     @Test
     fun daysHeadTheirConversations() {
         val noon = Instant.parse("2026-12-08T12:00:00Z")
-        val listed = listOf(noon, noon.minusSeconds(3_600), noon.minusSeconds(86_400), null).mapIndexed { n, date -> Listed(n.toULong(), date) }
+        val listed = listOf(noon, noon.minusSeconds(3_600), noon.minusSeconds(86_400), null).mapIndexed { n, date -> Listed(n.toULong(), 1uL, date) }
         val expected = listOf(
             Line.Day(LocalDate.of(2026, 12, 8)), Line.Thread(0u), Line.Thread(1u),
             Line.Day(LocalDate.of(2026, 12, 7)), Line.Thread(2u), Line.Thread(3u),

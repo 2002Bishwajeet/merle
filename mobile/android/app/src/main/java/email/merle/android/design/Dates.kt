@@ -12,13 +12,18 @@ import java.time.ZoneId
 
 // Dates, in the phone's own language and clock.
 
-/** "Today", "Yesterday", "Tuesday 8 December", and with the year outside this one. */
+/** "Today", "Yesterday", "Tomorrow", "Tuesday 8 December", and with the year outside this one. */
 @Composable
 fun dayHeading(day: LocalDate): String = when (day) {
     LocalDate.now() -> stringResource(R.string.today)
     LocalDate.now().minusDays(1) -> stringResource(R.string.yesterday)
+    LocalDate.now().plusDays(1) -> stringResource(R.string.tomorrow)
     else -> formatted(day.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant(), DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_DATE)
 }
+
+/** "Tomorrow, 08:00". */
+@Composable
+fun timeHeading(time: Instant): String = stringResource(R.string.date_and_time, dayHeading(time.atZone(ZoneId.systemDefault()).toLocalDate()), timeOf(time))
 
 /** "08:49". */
 @Composable

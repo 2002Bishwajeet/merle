@@ -187,7 +187,7 @@ class ComposeAppTest {
 
     @Test
     fun whatWasTypedAMomentAgoIsNotDeletedUnasked() {
-        val state = DraftState(encrypted = false, canEncrypt = false, notes = emptyList(), problem = null, question = null, files = emptyList(), blank = true, saved = null)
+        val state = DraftState(encrypted = false, canEncrypt = false, encryption = "", notes = emptyList(), problem = null, question = null, files = emptyList(), blank = true, saved = null)
         val actions = mutableListOf<ComposeAction>()
         app.setContent { MerleTheme { ComposeBar(ComposeUiState(state = state), Letter(RichText("On Thursday", emptyList())), {}, actions::add) } }
         tap("Delete draft")

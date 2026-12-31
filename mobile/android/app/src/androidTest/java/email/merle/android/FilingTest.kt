@@ -3,9 +3,9 @@ package email.merle.android
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Words
+import email.merle.android.design.momentIn
 import email.merle.android.list.Line
 import email.merle.android.list.MailListViewModel
-import email.merle.android.reader.momentIn
 import email.merle.android.session.SessionViewModel
 import email.merle.core.Folder
 import email.merle.core.FolderRole

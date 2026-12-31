@@ -50,13 +50,16 @@ class TestMail : ExternalResource() {
 
 val KEY = ByteArray(32) { 0x11 }
 
-/** View models belong to the main thread. What is typed in one's fields is heard of as it is below a screen. */
+/**
+ * View models belong to the main thread. What is typed in one's fields is heard of as it is below a screen. A test that
+ * waits for what never comes fails.
+ */
 fun onMain(test: suspend CoroutineScope.() -> Unit) = runBlocking(Dispatchers.Main) {
     val written = Channel<Unit>(Channel.CONFLATED)
     val observer = Snapshot.registerGlobalWriteObserver { written.trySend(Unit) }
     val telling = launch { for (one in written) Snapshot.sendApplyNotifications() }
     try {
-        test()
+        withTimeout(120_000) { test() }
     } finally {
         observer.dispose()
         telling.cancel()
@@ -96,4 +99,4 @@ suspend fun eventually(holds: suspend () -> Boolean) = withTimeout(10_000) { whi
 suspend fun <S> StateFlow<S>.until(holds: (S) -> Boolean): S = withTimeout(30_000) { first(holds) }
 
 /** What the user is told next. */
-suspend fun MailRepository.nextTold() = withTimeout(30_000) { told.first() }
+suspend fun MailRepository.nextTold() = withTimeout(30_000) { told.first() }.words
