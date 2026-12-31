@@ -3,6 +3,7 @@
 //! sends its mail, each on a connection and a store connection of its own. What becomes of the
 //! work comes back as [`Report`]s.
 
+pub mod account;
 pub mod approval;
 pub mod autoconfig;
 pub mod avatar;
@@ -14,6 +15,7 @@ pub mod homebase;
 mod inbox;
 pub mod later;
 pub mod meeting;
+pub mod notice;
 pub mod openpgp;
 mod outbox;
 pub mod smime;

@@ -17,7 +17,7 @@ use engine::{
     Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
     Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
     Messages, Protocol, Provider, RuleRun, Secret, ServerHit, ServerSearch, Settings, SyncEvent, ThreadId,
-    TlsMode, UidValidity, Undo, Wake, is_valid_email,
+    TlsMode, UidValidity, Undo, Wake,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FutureExt as _, SharedString, Subscription, Task,
@@ -25,6 +25,7 @@ use gpui_kit::{
 use image::RgbaImage;
 use mail_mime::{Attachment, Invitation};
 use mail_pgp::{Fingerprint, PublicKey};
+use mail_service::account::{self, NotKept, move_default};
 use mail_service::homebase::Kept;
 use mail_service::meeting;
 use mail_service::openpgp::{claim_lookups, find_claimed, find_key};
@@ -258,7 +259,7 @@ impl AccountState {
 
     /// What the sidebar calls the account: the name the user gave it, or its address.
     pub fn label(&self) -> String {
-        self.account.name.clone().unwrap_or_else(|| self.email())
+        account::label(&self.account)
     }
 
     /// Who the account is: the name the user gave it, else the one its mail goes out with, else its
@@ -512,23 +513,6 @@ impl std::fmt::Display for AccountError {
             None => f.write_str(&self.message),
         }
     }
-}
-
-/// Why a change to an account wasn't kept.
-#[derive(Debug, thiserror::Error)]
-pub enum NotKept {
-    #[error("The account was removed.")]
-    Removed,
-    #[error("Enter an email address, such as name@example.org.")]
-    NoAddress,
-    #[error("The account already sends from {0}.")]
-    AlreadySends(String),
-    #[error("The account no longer sends from {0}.")]
-    NoLongerSends(String),
-    #[error("An account needs an address to send from.")]
-    LastIdentity,
-    #[error(transparent)]
-    Store(#[from] mail_store::Error),
 }
 
 pub struct Mail {
@@ -2563,12 +2547,7 @@ impl Mail {
         self.change_account(
             account,
             |account| {
-                let name = Some(name.trim().to_owned()).filter(|name| !name.is_empty());
-                let mut identity = account.identities.default_identity();
-                let email = identity.email.clone();
-                identity.name = name;
-                account.identities.replace(&email, identity);
-                account.name = None;
+                account::rename(account, name);
                 Ok(())
             },
             cx,
@@ -2584,21 +2563,8 @@ impl Mail {
         identity: Identity,
         cx: &mut Context<Self>,
     ) -> Result<(), NotKept> {
-        let email = identity.email.clone();
-        if !is_valid_email(&email) {
-            return Err(NotKept::NoAddress);
-        }
-        self.change_account(
-            account,
-            |account| {
-                let saved = match replacing {
-                    Some(replaced) => account.identities.replace(replaced, identity),
-                    None => account.identities.add(identity),
-                };
-                saved.then_some(()).ok_or(NotKept::AlreadySends(email))
-            },
-            cx,
-        )
+        let change = |account: &mut Account| account::save_identity(account, replacing, identity);
+        self.change_account(account, change, cx)
     }
 
     /// Makes the identity with the address `email` the one `account` starts new messages with.
@@ -2610,11 +2576,7 @@ impl Mail {
     ) -> Result<(), NotKept> {
         self.change_account(
             account,
-            |account| {
-                let set = account.identities.set_default(email);
-                set.then_some(())
-                    .ok_or_else(|| NotKept::NoLongerSends(email.to_owned()))
-            },
+            |account| account::set_default_identity(account, email),
             cx,
         )
     }
@@ -2626,14 +2588,7 @@ impl Mail {
         email: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), NotKept> {
-        self.change_account(
-            account,
-            |account| {
-                let removed = account.identities.remove(email);
-                removed.then_some(()).ok_or(NotKept::LastIdentity)
-            },
-            cx,
-        )
+        self.change_account(account, |account| account::remove_identity(account, email), cx)
     }
 
     /// Keeps `change` to `account` in the store. Its sync goes on as it was.
@@ -2859,31 +2814,11 @@ impl Mail {
                     .iter()
                     .position(|state| state.account.same_login(&account))
             });
-        if let Some(index) = existing {
-            if account.id != self.accounts[index].account.id {
-                let email = account.identities.default_identity().email;
-                account.identities = self.accounts[index].account.identities.clone();
-                move_default(&mut account.identities, email);
-            }
-            account.id = self.accounts[index].account.id;
-            account.name = self.accounts[index].account.name.clone();
-            account.protocol = self.accounts[index].account.protocol;
-            let store_mirrors_server = account.protocol == Protocol::Imap;
-            if store_mirrors_server && !self.accounts[index].account.same_login(&account) {
-                self.store.forget_server(account.id).map_err(said)?;
-            }
-            // Another user's maildrop may give new mail the UIDLs of mail downloaded from this one.
-            if !store_mirrors_server && self.accounts[index].account.username != account.username {
-                self.store
-                    .downloads(account.id)
-                    .and_then(|known| {
-                        let uidls: Vec<_> = known.into_iter().map(|download| download.uidl).collect();
-                        self.store.forget_downloads(account.id, &uidls)
-                    })
-                    .map_err(said)?;
-            }
+        match existing {
+            Some(index) => account::replace(&mut self.store, &self.accounts[index].account, &mut account),
+            None => self.store.save_account(&account),
         }
-        self.store.save_account(&account).map_err(said)?;
+        .map_err(said)?;
         let id = account.id;
         let index = match existing {
             Some(index) => {
@@ -3244,13 +3179,6 @@ impl Mail {
     ) {
         self.receive(vec![Report::Body(account, message, result)], cx);
     }
-}
-
-/// Gives the default identity the address `email`: `false`, changing nothing, when another has it.
-fn move_default(identities: &mut Identities, email: String) -> bool {
-    let default = identities.default_identity();
-    let from = default.email.clone();
-    identities.replace(&from, Identity { email, ..default })
 }
 
 fn protocol_name(account: &Account) -> &'static str {
