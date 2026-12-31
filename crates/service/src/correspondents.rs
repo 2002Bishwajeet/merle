@@ -60,7 +60,7 @@ pub struct KeptKeys {
     pub others: Vec<Correspondent>,
 }
 
-/// Those there are. Call it off the UI thread, as [`correspondents`].
+/// Every certificate and key kept now. Call it off the UI thread, as [`correspondents`].
 pub fn kept_keys(store: &mut Store) -> mail_store::Result<KeptKeys> {
     Ok(KeptKeys {
         own: smime::own_certificates(store)?,
