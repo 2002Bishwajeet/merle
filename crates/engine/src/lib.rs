@@ -5,6 +5,7 @@ pub mod autoconfig;
 mod bodies;
 mod category;
 mod compose;
+pub mod document;
 mod drafts;
 mod error;
 mod identity;
@@ -45,6 +46,7 @@ pub use compose::{
     Answer, AttachedFile, INLINE_TYPES, InlineImage, LARGE_ATTACHMENTS, LocalDraft, is_valid_email,
     mentions_attachment, parse_address, parse_addresses, split_typed,
 };
+pub use document::Document;
 pub use drafts::{DraftSave, SavedDraft, delete_draft, message_id, save_draft};
 pub use error::{Error, Result};
 pub use identity::{Identities, Identity};

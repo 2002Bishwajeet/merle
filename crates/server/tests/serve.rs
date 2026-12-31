@@ -8,9 +8,9 @@ use std::net::TcpListener;
 use std::process::{Command, Output};
 use std::time::{Duration, SystemTime};
 
-use common::{Home, Refusal, Running, account, due, random_secret, refusing, wait_until};
+use common::{Home, Refusal, Running, account, due, person, random_secret, refusing, wait_until};
 use engine::testing::FakeServer;
-use engine::{Account, ImapSession as _, MailboxRole, Protocol};
+use engine::{Account, Action, Document, ImapSession as _, InlineImage, LocalDraft, MailboxRole, Protocol};
 use mail_store::{AgentCall, ClientAction, DATABASE, Holder, SyncLock};
 
 #[test]
@@ -176,6 +176,41 @@ fn a_mail_server_that_repeats_the_password_it_refuses_does_not_get_it_into_the_l
 #[test]
 fn what_a_mail_server_says_of_a_message_it_cannot_send_is_not_logged() {
     keeps_to_itself("UID FETCH", "BAD", false, &["UID 1 is left out of a FETCH: "]);
+}
+
+#[test]
+fn a_draft_owed_to_its_server_is_saved_there_once_and_with_its_images() {
+    let nobody = TcpListener::bind((fixture::HOST, 0)).unwrap();
+    let home = Home::new();
+    let mut account = common::alice();
+    account.port = nobody.local_addr().unwrap().port();
+    drop(nobody);
+    home.save(&account, "secret");
+    let draft = LocalDraft {
+        text: Document::image("chart@x", "chart.png"),
+        inline: vec![InlineImage {
+            content_id: "chart@x".into(),
+            name: "chart.png".into(),
+            content_type: "image/png".into(),
+            data: b"a chart".as_slice().into(),
+        }],
+        ..LocalDraft::new(7, account.id, person(&account.username))
+    };
+    home.store().put_draft(&draft).unwrap();
+    let running = Running::new(&mut home.command());
+    running.wait_for_log("runs, accounts: 1");
+    running.stop("TERM").cleanly();
+
+    let store = home.store();
+    let Some(Action::AppendDraft { message, .. }) =
+        store.next_action(account.id).unwrap().map(|queued| queued.action)
+    else {
+        panic!("no save of the draft is queued");
+    };
+    let images = mail_mime::parse(&message).attachments.into_iter();
+    let images: Vec<_> = images.map(|image| image.content_id).collect();
+    assert_eq!(images, [Some("chart@x".to_owned())]);
+    assert_eq!(store.drafts_owed().unwrap(), Vec::<u64>::new());
 }
 
 #[test]

@@ -40,11 +40,32 @@ pub fn before_sending(draft: &LocalDraft) -> Result<Vec<Check>, Unsendable> {
         checks.push(Check::NoSubject);
     }
     if draft.attachments.is_empty()
-        && (mentions_attachment(&draft.subject) || mentions_attachment(&draft.text))
+        && (mentions_attachment(&draft.subject) || mentions_attachment(draft.text.as_str()))
     {
         checks.push(Check::ForgottenAttachment);
     }
     Ok(checks)
+}
+
+/// The address a link typed as `typed` goes to: one without a scheme is a web page, or a mailbox. `None` for what no
+/// mail app would open.
+pub fn link_address(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    if typed.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let lower = typed.to_ascii_lowercase();
+    if ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme) && lower.len() > scheme.len())
+    {
+        return Some(typed.to_owned());
+    }
+    if is_valid_email(typed) {
+        return Some(format!("mailto:{typed}"));
+    }
+    let host = typed.split(['/', '?', '#']).next()?;
+    (host.contains('.') && !typed.contains("://")).then(|| format!("https://{typed}"))
 }
 
 /// Whether `draft` goes out encrypted and signed unless the user says otherwise: when the
@@ -719,6 +740,27 @@ mod tests {
     }
 
     /// Gives ada a key that expired long ago, and sets auto-encrypt.
+
+    #[test]
+    fn a_link_typed_without_a_scheme_is_a_web_page_or_a_mailbox() {
+        for (typed, address) in [
+            (" https://example.org/a ", Some("https://example.org/a")),
+            ("HTTP://example.org", Some("HTTP://example.org")),
+            ("example.org/a?b", Some("https://example.org/a?b")),
+            ("ada@example.org", Some("mailto:ada@example.org")),
+            ("mailto:ada@example.org", Some("mailto:ada@example.org")),
+            ("javascript:alert(1)", None),
+            ("file:///etc/hosts.txt", None),
+            ("https://", None),
+            ("two words.org", None),
+            ("exam\u{7}ple.org", None),
+            ("word", None),
+            ("word/a.b", None),
+            ("", None),
+        ] {
+            assert_eq!(link_address(typed).as_deref(), address, "{typed}");
+        }
+    }
 
     #[test]
     fn a_complete_draft_is_sent_without_asking() {
