@@ -8,16 +8,23 @@ use std::slice;
 use common::{MemoryStore, address, draft};
 use engine::Address;
 use mail_mime::{
-    Draft, NewAttachment, Pgp, ProtectedPart, build_encrypted, build_message, build_signed, parse,
+    Draft, NewAttachment, Pgp, PgpPayload, ProtectedPart, build_encrypted, build_message, build_signed,
+    parse, pgp_payload,
 };
 use mail_pgp::testing::{TestKey, encrypted_text};
 use mail_pgp::{
     EncryptedTo, Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, encrypted_to,
-    generate_key, open, protect, public_keys,
+    generate_key, open, protect, public_keys, timing_safe_keys,
 };
-use pgp::composed::{ArmorOptions, Deserializable, DetachedSignature, MessageBuilder, SignedSecretKey};
+use pgp::composed::{
+    ArmorOptions, Deserializable, DetachedSignature, Esk, Message, MessageBuilder, SignedPublicSubKey,
+    SignedSecretKey,
+};
 use pgp::crypto::hash::HashAlgorithm;
-use pgp::types::{CompressionAlgorithm, Password};
+use pgp::crypto::public_key::PublicKeyAlgorithm;
+use pgp::packet::{KeyFlags, PublicSubkey};
+use pgp::ser::Serialize as _;
+use pgp::types::{CompressionAlgorithm, KeyDetails as _, KeyVersion, Password, PublicParams};
 
 struct Person {
     address: Address,
@@ -136,6 +143,96 @@ fn encrypted_message_reaches_every_recipient() {
         (opened.encrypted, opened.message.text.as_deref()),
         (true, Some("Meet at noon.\r\n"))
     );
+}
+
+/// What the session key of `raw` is encrypted with, for each key it goes to.
+fn encrypted_with(raw: &[u8]) -> Vec<PublicKeyAlgorithm> {
+    let Some(PgpPayload::Encrypted(armored)) = pgp_payload(raw) else {
+        panic!("not PGP/MIME encrypted");
+    };
+    let (message, _) = Message::from_armor(armored.as_slice()).unwrap();
+    let Message::Encrypted { esk, .. } = message else {
+        panic!("not encrypted");
+    };
+    esk.iter()
+        .map(|esk| match esk {
+            Esk::PublicKeyEncryptedSessionKey(esk) => esk.algorithm().unwrap(),
+            Esk::SymKeyEncryptedSessionKey(_) => panic!("a password"),
+        })
+        .collect()
+}
+
+#[test]
+fn mail_goes_only_to_the_quantum_safe_subkey_of_a_key_that_has_one() {
+    let (ann, bob) = (person("Ann"), person("Bob"));
+    let mut cy_store = MemoryStore::default();
+    let cy = TestKey::new(&["cy@example.org"]).save(&mut cy_store);
+    let mut message = to(&ann, &bob);
+    message.cc = vec![address("Cy", "cy@example.org")];
+    let keys = [bob.kept(), ("cy@example.org".to_owned(), cy)];
+    let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
+    assert_eq!(
+        encrypted_with(&raw),
+        [
+            PublicKeyAlgorithm::MlKem768X25519,
+            PublicKeyAlgorithm::MlKem768X25519,
+            PublicKeyAlgorithm::ECDH
+        ]
+    );
+    for store in [&ann.store, &bob.store, &cy_store] {
+        let opened = open(&raw, &[], store).unwrap();
+        assert_eq!(opened.message.text.as_deref(), Some("Meet at noon.\r\n"));
+    }
+}
+
+#[test]
+fn mail_reaches_a_key_with_a_subkey_of_a_kind_we_do_not_know() {
+    let ann = person("Ann");
+    let mut store = MemoryStore::default();
+    TestKey::new(&["bob@example.org"]).save(&mut store);
+    let secret = SignedSecretKey::from_bytes(store.0[0].1.as_slice()).unwrap();
+    let primary = &secret.primary_key;
+    let unknown = PublicSubkey::new(
+        KeyVersion::V4,
+        PublicKeyAlgorithm::Unknown(99),
+        primary.created_at(),
+        None,
+        PublicParams::Unknown {
+            data: vec![7; 32].into(),
+        },
+    )
+    .unwrap();
+    let mut flags = KeyFlags::default();
+    flags.set_encrypt_comms(true);
+    let binding = unknown
+        .sign(
+            &mut rand::rng(),
+            primary,
+            primary.public_key(),
+            &Password::empty(),
+            flags,
+            None,
+        )
+        .unwrap();
+    let mut bob = secret.to_public_key();
+    bob.public_subkeys
+        .push(SignedPublicSubKey::new(unknown, vec![binding]));
+    let bob = PublicKey::from_bytes(&bob.to_bytes().unwrap()).unwrap();
+
+    let message = draft(ann.address.clone(), address("Bob", "bob@example.org"));
+    let keys = [("bob@example.org".to_owned(), bob)];
+    let raw = protect(&message, Protection::Encrypt, &keys, &ann.store).unwrap();
+    let opened = open(&raw, &[], &store).unwrap();
+    assert_eq!(opened.message.text.as_deref(), Some("Meet at noon.\r\n"));
+}
+
+#[test]
+fn quantum_safe_mail_opens_for_a_caller_over_the_network() {
+    let (_, bob, raw) = ann_to_bob(Protection::Encrypt);
+    let kinds = encrypted_with(&raw);
+    assert!(kinds.iter().all(PublicKeyAlgorithm::is_pqc), "{kinds:?}");
+    let opened = open(&raw, &[], &timing_safe_keys(&bob.store).unwrap()).unwrap();
+    assert_eq!(opened.message.text.as_deref(), Some("Meet at noon.\r\n"));
 }
 
 #[test]
