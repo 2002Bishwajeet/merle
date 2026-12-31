@@ -1135,6 +1135,44 @@ pub fn text_inset() -> Rems {
     rems(10. / REM_SIZE)
 }
 
+/// The room over and under the text of a message being written, which GPUI Kit's fields have too.
+pub fn text_inset_above() -> Pixels {
+    px(8.)
+}
+
+/// How far the items of a list stand in from the text around them, and the room between an item and its mark.
+pub fn list_indent() -> Pixels {
+    px(24.)
+}
+
+pub fn list_mark_gap() -> Pixels {
+    px(8.)
+}
+
+/// How far a quoted line stands in, past its bar.
+pub fn quote_indent() -> Pixels {
+    px(14.)
+}
+
+pub fn quote_bar_width() -> Pixels {
+    px(2.)
+}
+
+/// The most an image in the text of a message being written takes of the pane.
+pub fn inline_image_height() -> Pixels {
+    px(320.)
+}
+
+/// The room kept in the text for an image that isn't there yet, or can't be shown.
+pub fn unknown_image_size() -> Size<Pixels> {
+    size(px(160.), px(120.))
+}
+
+/// The room over and under an image in the text.
+pub fn inline_image_margin() -> Pixels {
+    px(4.)
+}
+
 /// The height of the field an identity's signature is typed in: six lines.
 pub fn signature_height() -> Rems {
     rems(136. / REM_SIZE)

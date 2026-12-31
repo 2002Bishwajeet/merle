@@ -14,6 +14,8 @@
  * and conditions of the chosen license apply to this file.
  */
 
+// Modified by Merle: text comes with the HTML it was copied with (third_party/README.md, #210).
+
 // More info about using the clipboard on X11:
 // https://tronche.com/gui/x/icccm/sec-2.html#s-2.6
 // https://freedesktop.org/wiki/ClipboardManager/
@@ -47,6 +49,7 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+use crate::linux::copied_html::{self, with_html};
 use gpui::{ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
@@ -78,7 +81,7 @@ x11rb::atom_manager! {
         TEXT,
         TEXT_MIME_UNKNOWN: b"text/plain",
 
-        // HTML: b"text/html",
+        HTML: copied_html::MIME_TYPE.as_bytes(),
         // URI_LIST: b"text/uri-list",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
@@ -1070,7 +1073,8 @@ impl Clipboard {
         } else {
             String::from_utf8(result.bytes).map_err(|_| Error::ConversionFailure)?
         };
-        Ok(ClipboardItem::new_string(text))
+        let html = self.inner.read(&[self.inner.atoms.HTML], selection);
+        Ok(with_html(text, html.ok().map(|html| html.bytes)))
     }
 
     pub fn is_owner(&self, selection: ClipboardKind) -> bool {

@@ -25,7 +25,7 @@ pub struct HttpsKeys {
     via: Option<String>,
 }
 
-const MAX_KEY_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_KEY_BYTES: usize = 1024 * 1024;
 
 impl HttpsKeys {
     fn new(via: Option<String>) -> Self {
@@ -67,7 +67,7 @@ impl KeyClient for HttpsKeys {
                 response
                     .body_mut()
                     .with_config()
-                    .limit(MAX_KEY_BYTES)
+                    .limit(MAX_KEY_BYTES as u64)
                     .read_to_vec()
                     .map_err(fail)?,
             )),

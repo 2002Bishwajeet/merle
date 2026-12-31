@@ -1729,6 +1729,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_language_nobody_has_read_is_in_beta_and_links_to_how_to_correct_it(cx: &mut TestAppContext) {
+        let opened = open_settings(cx, one_account).await;
+        opened.show(Area::Appearance, cx);
+        let pick = |language: &str, cx: &mut TestAppContext| {
+            opened.click("language", cx);
+            opened.click(language, cx);
+            let said = opened.says("language", cx).unwrap();
+            said.split_once(": ").unwrap().1.to_owned()
+        };
+        assert_eq!(pick("language-en", cx), "English");
+        assert!(opened.find("correct-language", cx).is_none());
+
+        assert_eq!(pick("language-de", cx), "Deutsch · Beta");
+        assert_eq!(
+            label(&opened, "language-beta", cx).as_deref(),
+            Some("Noch niemand, der diese Sprache spricht, hat ihre Texte geprüft.")
+        );
+        opened.click("correct-language", cx);
+        let page = cx.opened_url().unwrap();
+        let file = page.rsplit_once("/blob/main/").unwrap().1;
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(file)
+                .exists(),
+            "{page}"
+        );
+    }
+
+    #[gpui_kit::test]
     async fn a_change_of_any_kind_shows_saved(cx: &mut TestAppContext) {
         let opened = open_settings(cx, one_account).await;
         let mut stamped = Vec::new();
