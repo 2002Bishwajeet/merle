@@ -4291,6 +4291,8 @@ impl Inbox {
             && let Some(beside) = self.open_drafts.remove(id)
             && to_neighbour
         {
+            // No key is heard by the editor that goes, and the neighbour takes a read to come.
+            self.focus_beside(window, cx);
             self.reopen_draft(beside, large, window, cx);
             return;
         }
