@@ -4374,6 +4374,7 @@ impl Inbox {
             && let Some(beside) = self.open_drafts.remove(id)
             && to_neighbour
         {
+            self.focus_beside(window, cx);
             self.reopen_draft(beside, large, window, cx);
             return;
         }
