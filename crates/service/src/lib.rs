@@ -10,6 +10,7 @@ pub mod avatar;
 pub mod compose;
 pub mod contacts;
 pub mod correspondents;
+pub mod dav;
 pub mod diagnostics;
 mod download;
 mod fetch;
@@ -22,6 +23,8 @@ pub mod notice;
 pub mod openpgp;
 mod outbox;
 pub mod rules;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+mod senders;
 pub mod smime;
 #[cfg(test)]
 mod tests;

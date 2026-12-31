@@ -139,6 +139,41 @@ async fn a_contact_is_added_found_edited_and_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn whoever_the_user_adds_by_hand_is_a_sender_they_know(cx: &mut TestAppContext) {
+    const ZOE: &str = "zoe@example.org";
+    const HOME: &str = "zoe@home.example";
+    let demo = open(cx, |store| {
+        store
+            .import_cards("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ann\r\nEMAIL:ann@example.org\r\nEND:VCARD\r\n")
+            .unwrap();
+    })
+    .await;
+    let knows = |cx: &mut TestAppContext| {
+        [ZOE, HOME, "ann@example.org"]
+            .map(|email| cx.update(|cx| demo.mail.read(cx).store().knows(email).unwrap()))
+    };
+    let save = |edited: Option<&mail_store::KeptContact>, emails: &[&str], cx: &mut TestAppContext| {
+        let zoe = contact("Zoe Marsh", emails);
+        let id = demo
+            .mail
+            .update(cx, |mail, cx| mail.save_contact(edited, &zoe, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| demo.mail.read(cx).store().book_contact(id).unwrap().unwrap())
+    };
+    let added = save(None, &[ZOE], cx);
+    assert_eq!(
+        knows(cx),
+        [true, false, false],
+        "a file says nothing of whom the user knows"
+    );
+    let removing = cx.update(|cx| demo.mail.read(cx).remove_known_sender(ZOE.into(), cx));
+    removing.await.unwrap();
+    save(Some(&added), &[ZOE, HOME], cx);
+    assert_eq!(knows(cx), [false, true, false], "only the new address is added");
+}
+
+#[gpui_kit::test]
 async fn what_is_wrong_with_a_contact_is_in_view_in_a_low_window(cx: &mut TestAppContext) {
     let demo = open(cx, |_| {}).await;
     cx.simulate_window_resize(demo.window, theme::narrow_window_size());

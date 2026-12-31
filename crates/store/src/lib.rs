@@ -36,6 +36,7 @@ mod tab_preview;
 mod tabs;
 mod templates;
 mod thread;
+mod trust;
 mod writer;
 
 use std::fs::File;
@@ -91,6 +92,7 @@ pub use settings::{KeptKey, KeyBackup};
 pub use tab_preview::{TabPreview, TakenBy};
 pub use tabs::DeletedTab;
 pub use templates::Template;
+pub use trust::{KnownSender, MessageTrust};
 pub use writer::{Holder, SyncLock};
 
 /// Store errors. Messages are owned strings so the enum crosses FFI unchanged (ADR-0005).
@@ -238,7 +240,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0067_subject_order.sql"),
     include_str!("../migrations/0068_draft_formatting.sql"),
     include_str!("../migrations/0069_address_book.sql"),
-    include_str!("../migrations/0070_templates.sql"),
+    include_str!("../migrations/0070_trust.sql"),
+    include_str!("../migrations/0071_templates.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

@@ -45,7 +45,7 @@ pub struct FormerCategory {
 
 /// What the header of a message says that filing it asks for.
 #[derive(Debug, Clone, Default)]
-struct Header {
+pub(crate) struct Header {
     marks: HeaderMarks,
     list_id: Option<String>,
 }
@@ -281,7 +281,7 @@ fn file(store: &mut Store, verdicts: &[Verdict]) -> Result<()> {
     let tx = store.write()?;
     let mut filed = Vec::with_capacity(verdicts.len());
     for verdict in verdicts {
-        keep_header(&tx, verdict)?;
+        keep_header(&tx, verdict.message, verdict.header.as_ref())?;
         if !tabs::exists(&tx, verdict.category)? {
             continue;
         }
@@ -299,14 +299,25 @@ fn file(store: &mut Store, verdicts: &[Verdict]) -> Result<()> {
     Ok(())
 }
 
-fn keep_header(tx: &Transaction, verdict: &Verdict) -> Result<()> {
-    if let Some(header) = &verdict.header {
+/// What the stored header of `message` says, unless that is kept already.
+pub(crate) fn header_to_keep(conn: &Connection, message: MessageId) -> Result<Option<Header>> {
+    let is_lacking = conn
+        .prepare_cached("SELECT 1 FROM messages WHERE id = ?1 AND (header_marks IS NULL OR list_id IS NULL)")?
+        .exists([message.0])?;
+    if !is_lacking {
+        return Ok(None);
+    }
+    Ok(inflated_body(conn, message)?.as_deref().map(Header::of))
+}
+
+pub(crate) fn keep_header(tx: &Transaction, message: MessageId, header: Option<&Header>) -> Result<()> {
+    if let Some(header) = header {
         tx.prepare_cached(
             "UPDATE messages SET header_marks = coalesce(header_marks, ?2), list_id = coalesce(list_id, ?3)
              WHERE id = ?1",
         )?
         .execute(params![
-            verdict.message.0,
+            message.0,
             mark_bits(header.marks),
             header.list_id.as_deref().unwrap_or_default()
         ])?;
@@ -346,7 +357,7 @@ fn file_again(store: &mut Store, account: AccountId, limit: usize) -> Result<Fil
         }
         let mut filed = Vec::new();
         for verdict in &verdicts {
-            keep_header(&tx, verdict)?;
+            keep_header(&tx, verdict.message, verdict.header.as_ref())?;
             let changed = tx
                 .prepare_cached(&format!(
                     "UPDATE messages AS m SET category = ?2

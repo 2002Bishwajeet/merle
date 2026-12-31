@@ -1,18 +1,19 @@
-//! Settings › Compose: how a message starts, the language its spelling is checked in, and the identities it
-//! is sent from.
+//! Settings › Compose: where a message opens and how it starts, the language its spelling is checked in, and
+//! the identities it is sent from.
 
-use engine::SpellCheck;
+use engine::{ComposePlace, ReplyPlace, SpellCheck};
 use gpui_kit::{
     AppContext as _, Context, InteractiveElement as _, ParentElement as _, Role,
-    StatefulInteractiveElement as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
 };
 
 use super::SettingsScreen;
-use super::controls::{Group, Row};
+use super::controls::{Choice, Group, Row, rows, tiles};
 use crate::spelling::Languages;
+use crate::theme::{self, pictures};
 
 impl SettingsScreen {
-    pub(super) fn compose(&self, cx: &Context<Self>) -> Vec<Group> {
+    pub(super) fn compose(&self, window: &Window, cx: &Context<Self>) -> Vec<Group> {
         let plain = self.mail.read(cx).settings().compose_plain;
         let plain = self
             .switch_row(
@@ -25,9 +26,83 @@ impl SettingsScreen {
             )
             .note(text!("compose_settings.plain_note"));
         vec![
-            Group::default().child(plain).child(self.spell_check(cx)),
+            self.place(window, cx),
+            Group::default().child(rows([self.replies(cx), plain, self.spell_check(cx)], cx)),
             self.identities(cx),
         ]
+    }
+
+    /// Where a new message opens.
+    fn place(&self, window: &Window, cx: &Context<Self>) -> Group {
+        let place = self.mail.read(cx).settings().compose_place;
+        let places = [
+            (
+                ComposePlace::Beside,
+                text!("compose_settings.beside"),
+                text!("compose_settings.beside_note"),
+            ),
+            (
+                ComposePlace::RightCorner,
+                text!("compose_settings.right_corner"),
+                text!("compose_settings.right_corner_note"),
+            ),
+            (
+                ComposePlace::Large,
+                text!("compose_settings.large"),
+                text!("compose_settings.large_note"),
+            ),
+            (
+                ComposePlace::InReader,
+                text!("compose_settings.in_reader"),
+                text!("compose_settings.in_reader_note"),
+            ),
+        ];
+        let values: Vec<_> = places.iter().map(|&(value, ..)| value).collect();
+        let chosen = values.iter().position(|&value| value == place);
+        let choose = self.choose(
+            "compose-place",
+            values,
+            |settings, place| settings.compose_place = place,
+            cx,
+        );
+        let choices = places
+            .into_iter()
+            .map(|(value, name, note)| {
+                let choice = Choice::new(format!("compose-place-{}", value.key()), name, note);
+                (choice, pictures::compose_picture(value, cx))
+            })
+            .collect();
+        let columns = if theme::one_pane(window) { 2 } else { 4 };
+        Group::new(text!("compose_settings.new_messages"))
+            .child(
+                tiles(
+                    "compose-place",
+                    choices,
+                    chosen,
+                    theme::settings_tile_height(),
+                    &choose,
+                    cx,
+                )
+                .grid()
+                .grid_cols(columns),
+            )
+            .children(self.failed("compose-place", cx))
+    }
+
+    /// Where a reply opens.
+    fn replies(&self, cx: &Context<Self>) -> Row {
+        let under = text!("compose_settings.under_message");
+        self.menu_setting(
+            ("reply-place", text!("compose_settings.replies")),
+            (ReplyPlace::UnderMessage, under.clone()),
+            &[(
+                ReplyPlace::UnderMessage,
+                ReplyPlace::UnderMessage.key().to_owned(),
+                under,
+            )],
+            |settings, place| settings.reply_place = place,
+            cx,
+        )
     }
 
     /// The language of spelling, and which dictionary it lacks.

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::ImapSession as _;
 use engine::autoconfig::{self, Found};
 use engine::oauth::{self, Grant, SignIn};
+use engine::trust::{AccountTrust, KnownBy};
 use engine::{
     Acceptance, Account, AccountId, Action, Address, Attendance, Category, Credential, Error, IconNumber,
     Identities, Identity, InboxChange, InlineImage, LocalDraft, Mailbox, MailboxId, MailboxRole, MessageId,
@@ -320,6 +321,8 @@ pub enum MailEvent {
     Changed,
     /// A body asked for with [`Mail::body`] arrived, or failed to.
     Body(MessageId),
+    /// Who this message is from was checked, as asked with [`Mail::check_sender`].
+    Checked(MessageId),
     /// Sync stored new mail in an Inbox, or saw Inbox mail read, moved or deleted.
     Inbox(InboxChange),
     /// The server refused a change, which is undone at the next sync, or a mailbox didn't sync: a
@@ -384,12 +387,14 @@ impl Bodies {
                 return Ok(None);
             };
             let envelope = store.message(message)?.map_or_default(|stored| stored.envelope);
-            Ok(Some(openpgp::read(
-                raw,
-                envelope.from.first(),
-                envelope.date,
-                store,
-            )))
+            let from = envelope.from.first();
+            let mut readable = openpgp::read(raw, from, envelope.date, store);
+            if let Some(from) = from {
+                readable.trust.sender = openpgp::sender(store, message, from, readable.signer.as_ref())
+                    .inspect_err(|error| log::warn!("who a message is from can't be read: {error}"))
+                    .ok();
+            }
+            Ok(Some(readable))
         })
         .map_err(said)
     }
@@ -1337,9 +1342,49 @@ impl Mail {
         self.store.suggest(prefix, SUGGESTIONS).unwrap_or_default()
     }
 
+    /// Changes whom the user knows, off the UI thread: the tier of all their mail may change with it.
+    fn change_known<T: Send + 'static>(
+        &self,
+        change: impl FnOnce(&mut Store) -> mail_store::Result<T> + Send + 'static,
+        cx: &App,
+    ) -> Task<mail_store::Result<T>> {
+        let bodies = self.bodies();
+        cx.background_spawn(async move { bodies.with_store(change) })
+    }
+
     /// Stops suggesting `email` until it is written to again.
-    pub fn forget_contact(&mut self, email: &str) -> mail_store::Result<()> {
-        self.store.forget_contact(email)
+    pub fn forget_contact(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.forget_contact(&email), cx)
+    }
+
+    /// Adds `email` to the senders the user knows. Says whether they can be known.
+    pub(crate) fn know_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<bool>> {
+        let now = SystemTime::now();
+        self.change_known(move |store| store.know_sender(&email, KnownBy::Added, now), cx)
+    }
+
+    pub(crate) fn remove_known_sender(&self, email: String, cx: &App) -> Task<mail_store::Result<()>> {
+        self.change_known(move |store| store.remove_known_sender(&email), cx)
+    }
+
+    /// Keeps `email` from becoming known by being written to, unless it is known already.
+    pub(crate) fn keep_unknown(&mut self, email: &str) -> mail_store::Result<()> {
+        match self.store.knows(email)? {
+            true => Ok(()),
+            false => self.store.remove_known_sender(email),
+        }
+    }
+
+    pub(crate) fn set_account_trust(
+        &mut self,
+        account: AccountId,
+        trust: &AccountTrust,
+    ) -> mail_store::Result<()> {
+        self.store.set_account_trust(account, trust)?;
+        if let Some(worker) = self.worker(account) {
+            worker.check_senders();
+        }
+        Ok(())
     }
 
     /// An id for a new draft, above any the store tracks.
@@ -2097,6 +2142,13 @@ impl Mail {
     pub fn download_anyway(&mut self, account: AccountId, message: MessageId) -> BodyState {
         self.fetches.remove(&message);
         self.request_body(account, message, u64::MAX)
+    }
+
+    /// Has `account`'s worker check who `message`, which the user opened, is from.
+    pub fn check_sender(&self, account: AccountId, message: MessageId) {
+        if let Some(worker) = self.worker(account) {
+            worker.check_sender(message);
+        }
     }
 
     fn request_body(&mut self, account: AccountId, message: MessageId, up_to: u64) -> BodyState {
@@ -2962,6 +3014,7 @@ impl Mail {
                     self.fetches.remove(&message);
                     cx.emit(MailEvent::Body(message));
                 }
+                Report::Checked(message) => cx.emit(MailEvent::Checked(message)),
                 Report::Inbox(change) => cx.emit(MailEvent::Inbox(change)),
                 Report::Filtered => {
                     reported = true;

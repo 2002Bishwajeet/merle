@@ -8,6 +8,24 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 
+/// A request, as the server got it.
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub body: String,
+    headers: Vec<(String, String)>,
+}
+
+impl Request {
+    /// The value of the header `name`, in any case.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let mut headers = self.headers.iter();
+        headers
+            .find(|(header, _)| header.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+}
+
 pub struct HttpServer {
     pub addr: SocketAddr,
     requested: Arc<Mutex<Vec<String>>>,
@@ -25,6 +43,16 @@ impl HttpServer {
 
     /// Answers each request with the status and body that `answer` makes of its path and body.
     pub fn answering(mut answer: impl FnMut(&str, &str) -> (u16, Vec<u8>) + Send + 'static) -> HttpServer {
+        Self::serving(move |request| {
+            let (status, body) = answer(&request.path, &request.body);
+            (status, String::new(), body)
+        })
+    }
+
+    /// Answers each request with the status, header lines (each ending in CRLF) and body that `answer` makes of it.
+    pub fn serving(
+        mut answer: impl FnMut(&Request) -> (u16, String, Vec<u8>) + Send + 'static,
+    ) -> HttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a free local port");
         let addr = listener.local_addr().expect("a bound listener has an address");
         let requested = Arc::new(Mutex::new(Vec::new()));
@@ -37,23 +65,33 @@ impl HttpServer {
                 if reader.read_line(&mut request).is_err() {
                     continue;
                 }
-                let mut header = String::new();
-                let mut length = 0;
-                while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
-                    let lower = header.to_ascii_lowercase();
-                    if let Some(value) = lower.strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap_or(0);
+                let mut line = String::new();
+                let mut headers = Vec::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    if let Some((name, value)) = line.split_once(':') {
+                        headers.push((name.to_owned(), value.trim().to_owned()));
                     }
-                    header.clear();
+                    line.clear();
                 }
+                let mut words = request.split(' ').map(str::to_owned);
+                let mut request = Request {
+                    method: words.next().unwrap_or_default(),
+                    path: words.next().unwrap_or_default(),
+                    body: String::new(),
+                    headers,
+                };
+                let length = request.header("content-length");
+                let length = length.and_then(|length| length.parse().ok()).unwrap_or(0);
                 // Closing with some of the request unread resets the connection, and may lose the answer.
                 let mut sent = Vec::new();
                 drop(reader.take(length).read_to_end(&mut sent));
-                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
-                let (status, body) = answer(&path, &String::from_utf8_lossy(&sent));
-                log.lock().expect("no test panics while holding it").push(path);
+                request.body = String::from_utf8_lossy(&sent).into_owned();
+                let (status, lines, body) = answer(&request);
+                log.lock()
+                    .expect("no test panics while holding it")
+                    .push(request.path);
                 let head = format!(
-                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nLocation: /redirected\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status} Fixture\r\n{lines}Content-Length: {}\r\nLocation: /redirected\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 drop(stream.write_all(&[head.into_bytes(), body].concat()));
