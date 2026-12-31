@@ -18,6 +18,8 @@ use mail_pgp::{
     Error, Fingerprint, Opened, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key,
     has_passphrase, import_secret_key, open, protect, set_expiry,
 };
+use pgp::composed::{Deserializable as _, SignedPublicKey};
+use pgp::types::KeyDetails as _;
 use photo::{JPEG_96, merle_key, photos, public_bytes, public_with_photo};
 
 const ALICE_PASSPHRASE: &str = "alice-passphrase";
@@ -647,13 +649,16 @@ fn imports_a_gpg_key_whose_signing_subkey_has_a_leading_zero() {
 
 /// GnuPG knows no subkey of RFC 9980, so it has to take the other one.
 #[test]
-fn gpg_encrypts_to_a_key_we_make() {
+fn gpg_encrypts_to_a_key_with_a_quantum_safe_subkey() {
     let Some(gpg) = GnuPg::with_alice("generated") else {
         return;
     };
     let mut store = MemoryStore::default();
     let key = generate_key(&address("Ann", "ann@example.org"), &mut store).unwrap();
-    gpg.import("ann.asc", &key.to_armored().unwrap());
+    let armored = key.to_armored().unwrap();
+    let (given, _) = SignedPublicKey::from_string(&armored).unwrap();
+    assert!(given.public_subkeys.iter().any(|key| key.algorithm().is_pqc()));
+    gpg.import("ann.asc", &armored);
     let entity = gpg.write("entity", b"Content-Type: text/plain\r\n\r\nMeet at noon.\r\n");
     let output = gpg.run(&[
         "--armor",

@@ -227,9 +227,12 @@ fn mail_reaches_a_key_with_a_subkey_of_a_kind_we_do_not_know() {
 }
 
 #[test]
-fn a_generated_key_decrypts_for_a_caller_over_the_network() {
-    let ann = person("Ann");
-    assert_eq!(timing_safe_keys(&ann.store).unwrap().0.len(), 1);
+fn quantum_safe_mail_opens_for_a_caller_over_the_network() {
+    let (_, bob, raw) = ann_to_bob(Protection::Encrypt);
+    let kinds = encrypted_with(&raw);
+    assert!(kinds.iter().all(PublicKeyAlgorithm::is_pqc), "{kinds:?}");
+    let opened = open(&raw, &[], &timing_safe_keys(&bob.store).unwrap()).unwrap();
+    assert_eq!(opened.message.text.as_deref(), Some("Meet at noon.\r\n"));
 }
 
 #[test]
