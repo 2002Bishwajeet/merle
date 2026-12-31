@@ -312,10 +312,19 @@ async fn contacts_sync_is_turned_on_and_off_in_settings(cx: &mut TestAppContext)
     );
     press(&demo, cx, keys::SELECT_ALL);
     type_text(&demo, cx, &format!("{}/book/", server.base()));
-    press_button(&demo, cx, id("sync-contacts"));
+    cx.update_window(demo.window, |_, window, cx| {
+        window.press("enter", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
     wait_for(&demo, cx, |demo, cx| {
         says(demo, cx, id("contacts-sync")).is_some_and(|line| line.contains("Last synced"))
     });
+    assert_eq!(
+        server.requested(),
+        ["/book/"; 2],
+        "one search and one sync, though Enter was pressed twice"
+    );
 
     let add = |demo: &Demo, cx: &mut TestAppContext, name: &str| {
         demo.mail

@@ -276,6 +276,11 @@ impl Store {
     /// are the same ones if it syncs again. Follow the end of a sync with [`Store::let_go_of_contacts`].
     pub fn set_contacts_server(&mut self, account: AccountId, url: Option<&str>) -> Result<()> {
         let tx = self.write()?;
+        if let Some(url) = url
+            && syncs_with(&tx, account, url)?
+        {
+            return Ok(());
+        }
         end_sync(&tx, account)?;
         if let Some(url) = url {
             let_all_go(&tx)?;
@@ -1070,7 +1075,9 @@ mod tests {
         assert_eq!(versions(&book), [at("/a.vcf", "3")]);
 
         book.store.pass_over_card(ACCOUNT, BOOK, "/b.vcf", "2").unwrap();
+        book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
         assert_eq!(versions(&book), [at("/a.vcf", "3"), at("/b.vcf", "2")]);
+        book.end_sync();
         book.store.set_contacts_server(ACCOUNT, Some(BOOK)).unwrap();
         assert!(
             versions(&book).is_empty(),

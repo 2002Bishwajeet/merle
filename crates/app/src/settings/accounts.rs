@@ -496,7 +496,7 @@ impl SettingsScreen {
             mail.store().contacts_server(id).ok().flatten(),
         );
         let looking = self.contacts_checks.get(&id);
-        let running = matches!(looking, Some(Check::Running)) || sync.running(id);
+        let running = self.syncing_contacts(id, cx);
         let failed = match looking {
             Some(Check::Failed(why)) => Some(why.clone()),
             _ => sync.failed(id).filter(|_| server.is_some()).map(reason),
@@ -567,11 +567,19 @@ impl SettingsScreen {
         Some(v_flex().w_full().gap(space.md).child(row).children(field))
     }
 
+    fn syncing_contacts(&self, account: AccountId, cx: &Context<Self>) -> bool {
+        matches!(self.contacts_checks.get(&account), Some(Check::Running))
+            || self.mail.read(cx).contacts_sync().running(account)
+    }
+
     /// Looks for the open account's address book where it usually is, or on the server typed, and syncs with
     /// it from then on. Without one, asks for its server.
     fn start_contacts_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.account else { return };
         let account = open.account;
+        if self.syncing_contacts(account, cx) {
+            return;
+        }
         let mail = self.mail.read(cx);
         let Some(usual) = mail.account(account).map(|saved| usual_server(saved).to_owned()) else {
             return;

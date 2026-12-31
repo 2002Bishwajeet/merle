@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
 
 use engine::{Account, BookContact, Identities, Identity, Protocol, SmtpServer, TlsMode};
 use fixture::HttpServer;
@@ -432,6 +432,58 @@ fn what_the_user_does_during_an_upload_counts_for_the_contacts_still_to_be_sent(
         let sent = sent.iter().filter(|path| path.ends_with(".vcf")).count();
         assert_eq!((sent, store.book("").unwrap().len()), (1, left), "{what}");
     }
+}
+
+#[test]
+fn a_server_started_again_during_the_first_sync_is_sent_none_of_its_own_contacts() {
+    let (dir, mut store) = store();
+    let database = dir.path().join("mail.db");
+    let base = Arc::new(OnceLock::new());
+    let started_at = base.clone();
+    let names: Vec<String> = (100..101 + BATCH).map(|n| n.to_string()).collect();
+    let listed = names.clone();
+    let mut multigets = 0;
+    let server = HttpServer::answering(move |path, body| {
+        if path != "/book/" {
+            return (201, Vec::new());
+        }
+        let etag = "<getetag>\"1\"</getetag>";
+        let href = |name: &str| format!("/book/{name}.vcf");
+        if !body.contains("addressbook-multiget") {
+            let listed = listed.iter().map(|name| response(&href(name), etag));
+            let all: String = std::iter::once(response("/book/", BOOK)).chain(listed).collect();
+            return (207, multistatus(&all));
+        }
+        multigets += 1;
+        if multigets == 2 {
+            Store::open(&database, &key())
+                .unwrap()
+                .set_contacts_server(ACCOUNT, started_at.get().map(String::as_str))
+                .unwrap();
+        }
+        let asked = listed
+            .iter()
+            .filter(|name| body.contains(&format!(">{}<", href(name))));
+        let answers: String = asked
+            .map(|name| {
+                let card = format!("BEGIN:VCARD\nVERSION:3.0\nUID:{name}\nFN:{name}\nEND:VCARD\n");
+                let prop = format!("{etag}<C:address-data>{card}</C:address-data>");
+                response(&href(name), &prop)
+            })
+            .collect();
+        (207, multistatus(&answers))
+    });
+    let book = base.get_or_init(|| format!("{}/book/", server.base()));
+    store.set_contacts_server(ACCOUNT, Some(book)).unwrap();
+
+    assert_eq!(sync(&mut store, ACCOUNT, "me", &password()), Ok(()));
+    let asked = server.requested();
+    assert_eq!(
+        asked, ["/book/"; 3],
+        "the list and two multigets, and no card is sent"
+    );
+    let kept: Vec<String> = store.book("").unwrap().into_iter().map(|row| row.name).collect();
+    assert_eq!(kept, names);
 }
 
 #[test]
