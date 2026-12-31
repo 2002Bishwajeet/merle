@@ -390,7 +390,7 @@ impl<'c> Planned<'c> {
         *steps = steps.checked_sub(cost)?;
         let most = u64::try_from(spare)
             .unwrap_or(u64::MAX)
-            .saturating_add(excluded.count.saturating_mul(rule.steps(DAY)))
+            .saturating_add(excluded.count().saturating_mul(rule.steps(DAY)))
             .saturating_add(rule.steps(before.saturating_add(after)))
             .min(cost);
 
@@ -512,7 +512,6 @@ impl Later {
 struct Excluded {
     days: HashSet<Date>,
     times: HashSet<Timestamp>,
-    count: u64,
 }
 
 impl Excluded {
@@ -520,14 +519,12 @@ impl Excluded {
         let mut excluded = Excluded {
             days: HashSet::new(),
             times: HashSet::new(),
-            count: 0,
         };
         for date in series.written.excluded.iter().flat_map(Property::each) {
             let clock = date.clock(zones);
             let Some(written) = date.written(&clock) else {
                 continue;
             };
-            excluded.count += 1;
             if matches!(clock, Clock::Days) || matches!(series.clock, Clock::Days) {
                 excluded.days.insert(written.date());
             } else {
@@ -536,6 +533,11 @@ impl Excluded {
             }
         }
         excluded
+    }
+
+    /// The most days and times that can be left out.
+    fn count(&self) -> u64 {
+        u64::try_from(self.days.len().saturating_add(self.times.len())).unwrap_or(u64::MAX)
     }
 
     fn has(&self, day: Date, at: Timestamp) -> bool {
