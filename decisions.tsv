@@ -1,0 +1,4 @@
+ts	phase	decision	why	evidence	result
+1798713464	start	fresh branch at origin/main, no earlier work	trail empty	f30a76e2	-
+1798713464	diagnose	45 driver-binary runs of the flow pass, incl. delayed worker threads and 12 local times of day	the failing flow line was cut off in the CI log	CI run 52801079489 attempt 1	not reproduced
+1798713464	diagnose	run the test 400 times on CI to catch the panic message	GUI tests run on CI only	.harness/verify.sh	pending
