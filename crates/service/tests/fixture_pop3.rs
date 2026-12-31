@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use engine::trust::{AccountTrust, AuthStatus};
 use engine::{
     Account, AccountId, Address, Credential, Error, Flags, Identities, Identity, ImapSession as _,
     InboxChange, LocalDraft, MailboxRole, Pop3Session as _, Protocol, SyncEvent, TlsMode, Wake,
@@ -217,6 +218,47 @@ fn the_worker_moves_new_junk_and_announces_only_the_good_mail() {
         (arrived, running.subjects(MailboxRole::Junk)),
         (vec![Some("Good".to_owned())], vec![Some("Spam".to_owned())])
     );
+}
+
+#[test]
+fn the_worker_checks_who_mail_is_from_as_it_arrives_and_when_it_is_opened() {
+    if !fresh_fixture() {
+        return;
+    }
+    let mut running = Running::start(ALICE.password);
+    running.wait_until_up_to_date();
+    let mut store = Running::open(&running.database).unwrap();
+    let trust = AccountTrust {
+        authserv_ids: vec!["mx.rust-mail.test".into()],
+        lookups: false,
+    };
+    store.set_account_trust(ACCOUNT, &trust).unwrap();
+    let checked = "Authentication-Results: mx.rust-mail.test; dkim=none\r\n\
+                   Received: from out.example.org by mx.rust-mail.test with ESMTPS id 1\r\n";
+    running.runtime.block_on(deliver_with("Checked", checked));
+    running.worker.ask(Wake::Everything);
+    let message = running.wait_for(|report| match report {
+        Report::Inbox(InboxChange::Arrived(mail)) => {
+            let key = &mail[0].key;
+            Some(store.message_at(key.mailbox, key.uid).unwrap().unwrap().id)
+        }
+        _ => None,
+    });
+    let checking = async {
+        loop {
+            match store.trust(message).unwrap().authentication.status {
+                AuthStatus::Unchecked => tokio::time::sleep(Duration::from_millis(20)).await,
+                found => return found,
+            }
+        }
+    };
+    let found = running
+        .runtime
+        .block_on(async { tokio::time::timeout(PATIENCE, checking).await });
+    assert_eq!(found, Ok(AuthStatus::Unverified));
+
+    running.worker.check_sender(message);
+    running.wait_for(|report| matches!(report, Report::Checked(id) if id == message).then_some(()));
 }
 
 #[test]

@@ -9,6 +9,7 @@ use crate::download::{Downloads, download_files, download_inline_images};
 use crate::fetch::{BodyRequest, fetch_bodies};
 use crate::inbox::{file_inbox, filter_inbox};
 use crate::outbox::send_drafts;
+use crate::senders::{SystemDns, check_senders};
 use crate::worker::{IDLE_STORE, WAKE_CHECK, Wakes, next_check, next_wake, stopped};
 use crate::{Download, Report, Status, Worker, wait_for};
 
@@ -207,7 +208,8 @@ fn idle_jobs_close_their_store_connections() {
     let (bodies, body_requests) = unbounded_channel();
     let (files, files_wanted) = unbounded_channel();
     let (inline, inline_wanted) = unbounded_channel();
-    let (due, wake) = (Notify::new(), Notify::new());
+    let (_senders, opened_messages) = unbounded_channel();
+    let (due, wake, arrived) = (Notify::new(), Notify::new(), Notify::new());
     let downloads = Downloads { files, inline };
     let request = BodyRequest {
         message: MessageId(1),
@@ -226,6 +228,14 @@ fn idle_jobs_close_their_store_connections() {
             filter_inbox(account, Some(|| login.connect()), keys, changed, &wake, &reports),
             file_inbox(account, &login, keys, &due, &wake, &reports),
             fetch_bodies(account, &login, keys.0, keys.1, body_requests, &reports),
+            check_senders(
+                &login.account,
+                keys,
+                &SystemDns,
+                opened_messages,
+                &arrived,
+                &reports
+            ),
             download_files(&login, keys, files_wanted),
             download_inline_images(&login, keys, inline_wanted),
             send_drafts(&login, &submission, keys.0, keys.1, (&wake, asked), &reports),

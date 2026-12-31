@@ -20,7 +20,7 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 
 pub use client::{Connection, Imap, Reply, Untagged, message, multiappend};
-pub use http::HttpServer;
+pub use http::{HttpServer, Request};
 pub use leak::shows;
 
 /// The fixture listens on localhost only.
@@ -34,7 +34,7 @@ pub const POP3S_PORT: u16 = 31995;
 /// POP3 in plain text until STLS.
 pub const POP3_PORT: u16 = 31110;
 
-/// CardDAV, in plain HTTP.
+/// CardDAV and CalDAV, in plain HTTP.
 pub const HTTP_PORT: u16 = 31080;
 
 /// A fixture login. The username is the email address.

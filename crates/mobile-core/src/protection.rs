@@ -27,7 +27,7 @@ impl From<Tone> for TrustTone {
     fn from(tone: Tone) -> Self {
         match tone {
             Tone::Ok => Self::Good,
-            Tone::Unchecked => Self::Unchecked,
+            Tone::Plain | Tone::Unchecked => Self::Unchecked,
             Tone::Failed => Self::Failed,
         }
     }

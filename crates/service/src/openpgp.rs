@@ -4,16 +4,16 @@
 use std::fmt;
 use std::time::SystemTime;
 
-use engine::{Acceptance, Address, KeyOrigin, LocalDraft};
+use engine::{Acceptance, Address, KeyOrigin, LocalDraft, MessageId};
 use mail_mime::{Draft, ParsedMessage, build_message};
 use mail_pgp::{
     Error, Fingerprint, KeyClient, Opened, Protection, PublicKey, ReadOnlyKeys, SecretKeyStore,
-    SignatureStatus, Unusable, own_encryption_key, own_signing_key,
+    SignatureCheck, SignatureStatus, Unusable, own_encryption_key, own_signing_key,
 };
 use mail_store::Store;
 use zeroize::Zeroizing;
 
-use crate::trust::{Signature, Trust, Undecryptable};
+use crate::trust::{Sender, Signature, Trust, Undecryptable};
 use crate::{Unprotected, smime};
 
 /// The store as rPGP's key store: secret keys stay inside the encrypted database.
@@ -88,6 +88,15 @@ pub struct Readable {
     pub raw: Vec<u8>,
     pub message: ParsedMessage,
     pub trust: Trust,
+    /// Unless S/MIME protects it.
+    pub signer: Option<Signer>,
+}
+
+/// Which key signed a message, and which the user verified for its sender.
+#[derive(Debug, Default)]
+pub struct Signer {
+    signed: Option<SignatureCheck>,
+    verified: Option<Fingerprint>,
 }
 
 /// Reads the raw message `raw` from `from`, sent at `date`: first keeps the key its Autocrypt
@@ -108,6 +117,12 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
         return smime::read(raw, from, store, &mail_smime::system_roots());
     }
     let contact = from.and_then(|from| contact_key(store, &from.email));
+    let verified = contact
+        .as_ref()
+        .filter(|contact| contact.acceptance == Acceptance::Verified)
+        .zip(from)
+        .filter(|(contact, from)| contact.key.has_email(&from.email))
+        .map(|(contact, _)| contact.key.fingerprint());
     let mut keyring = own.clone();
     keyring.extend(contact.iter().map(|contact| contact.key.clone()));
     match mail_pgp::open(&raw, &keyring, &Keys(store)) {
@@ -121,6 +136,11 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
             Readable {
                 raw: opened.entity.unwrap_or(raw),
                 message: opened.message,
+                signer: Some(Signer {
+                    // Anyone could have put an attachment beside what the key signed.
+                    signed: opened.signature.filter(|_| !trust.unprotected_attachments),
+                    verified,
+                }),
                 trust,
             }
         }
@@ -133,8 +153,40 @@ pub fn read(raw: Vec<u8>, from: Option<&Address>, date: Option<SystemTime>, stor
                 missing_key: matches!(error, Error::NoDecryptionKey),
                 ..Trust::default()
             },
+            signer: Some(Signer {
+                signed: None,
+                verified,
+            }),
         },
     }
+}
+
+/// Who `message` is from, `from` as it says, once `store` has which key `signer` found signed it.
+pub fn sender(
+    store: &mut Store,
+    message: MessageId,
+    from: &Address,
+    signer: Option<&Signer>,
+) -> mail_store::Result<Sender> {
+    if let Some(signer) = signer {
+        let verified = signer.verified.as_ref();
+        store.pin_key(&from.email, verified.map(|key| key.0.as_str()))?;
+        match &signer.signed {
+            Some(SignatureCheck {
+                status: SignatureStatus::Valid,
+                signer: Some(key),
+            }) => store.signed_by(message, Some(&key.0))?,
+            Some(check) if check.status == SignatureStatus::UnknownKey => store.signed_by(message, None)?,
+            _ => {}
+        }
+    }
+    let trust = store.trust(message)?;
+    Ok(Sender {
+        address: from.email.clone(),
+        own: store.is_own(&from.email)?,
+        tier: trust.tier,
+        found: trust.authentication,
+    })
 }
 
 fn undecryptable(error: &Error) -> Undecryptable {

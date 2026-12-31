@@ -1,22 +1,23 @@
 //! The panel a new message is written in (docs/DESIGN.md, "Compose"): it floats over the window, so
-//! the message beside it stays readable. Here are its place and size, its top strip, and Large, the
-//! same message over a scrim in the middle of the window.
+//! the message beside it stays readable. Here are its place and size, its top strip, which drags it to
+//! the other corner, and Large, the same message over a scrim in the middle of the window.
 
-use engine::{AccountId, Address};
+use engine::{AccountId, Address, ComposeCorner, ComposePlace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Entity, FontWeight, Global,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, ease_out_quint, point,
-    prelude::FluentBuilder as _, size,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Bounds, Context, DragMoveEvent, Empty,
+    Entity, FontWeight, Global, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, container_query, div, ease_out_quint, point, prelude::FluentBuilder as _,
+    size,
 };
 
 use crate::components::{Hint, Hinted as _};
 use crate::compose::{self, Close, Compose};
-use crate::inbox::Inbox;
+use crate::inbox::{Inbox, MoveCompose};
 use crate::inbox_tabs::{fit, more_button, more_width};
 use crate::theme::{self, StyledText as _, TextRole, label_width};
 
@@ -123,36 +124,68 @@ pub(crate) enum StripEvent {
     Step { forward: bool },
 }
 
-/// Where the panel stands in `window`: at the bottom left over the sidebar and the list, at the
-/// bottom right where one pane is shown, or in Large in the middle.
-pub(crate) fn place(window: &Window, large: bool) -> Bounds<Pixels> {
-    let (viewport, rem_size) = (window.viewport_size(), window.rem_size());
-    let one_pane = theme::one_pane(window);
-    let (most, inset) = if large {
-        (theme::compose_large_size(), theme::compose_large_inset())
-    } else {
-        (
-            theme::compose_panel_size(one_pane),
-            theme::compose_panel_inset(one_pane),
-        )
-    };
-    let panel = size(
-        most.width
-            .to_pixels(rem_size)
-            .min(viewport.width - inset.width * 2.),
-        most.height
-            .to_pixels(rem_size)
-            .min(viewport.height - inset.height * 2.),
-    );
-    let spare = size(viewport.width - panel.width, viewport.height - panel.height);
-    let origin = if large {
-        point(spare.width / 2., spare.height / 2.)
-    } else if one_pane {
-        point(spare.width - inset.width, spare.height - inset.height)
-    } else {
-        point(inset.width, spare.height - inset.height)
-    };
-    Bounds::new(origin, panel)
+/// Where an open message stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// In the panel, in this bottom corner of the window. A window of one pane has only the right one,
+    /// and shows this one again once it is wider.
+    Panel(ComposeCorner),
+    /// In the middle over the scrim. From there it goes back to the panel in this corner.
+    Large(ComposeCorner),
+    /// In the sheet, in place of the message read.
+    Reader,
+}
+
+impl Stands {
+    /// Where the panel of a message that stands so is in `window`, if it has one.
+    fn place(self, window: &Window) -> Option<Bounds<Pixels>> {
+        let (viewport, rem_size) = (window.viewport_size(), window.rem_size());
+        let one_pane = theme::one_pane(window);
+        let (most, inset) = match self {
+            Stands::Panel(corner) => (
+                theme::compose_panel_size(corner, one_pane),
+                theme::compose_panel_inset(corner, one_pane),
+            ),
+            Stands::Large(_) => (theme::compose_large_size(), theme::compose_large_inset()),
+            Stands::Reader => return None,
+        };
+        let panel = size(
+            most.width
+                .to_pixels(rem_size)
+                .min(viewport.width - inset.width * 2.),
+            most.height
+                .to_pixels(rem_size)
+                .min(viewport.height - inset.height * 2.),
+        );
+        let spare = size(viewport.width - panel.width, viewport.height - panel.height);
+        let origin = match self {
+            Stands::Large(_) => point(spare.width / 2., spare.height / 2.),
+            Stands::Panel(ComposeCorner::Left) if !one_pane => {
+                point(inset.width, spare.height - inset.height)
+            }
+            _ => point(spare.width - inset.width, spare.height - inset.height),
+        };
+        Some(Bounds::new(origin, panel))
+    }
+}
+
+/// The panel is being dragged by its strip.
+struct MovePanel;
+
+/// Where the pointer has hold of the panel, and where it has dragged it.
+#[derive(Debug, Default)]
+pub(crate) struct DraggedPanel {
+    /// The pointer's place in the panel when it was pressed.
+    held: Point<Pixels>,
+    /// The panel's top left corner, until it is let go.
+    origin: Option<Point<Pixels>>,
+}
+
+impl DraggedPanel {
+    /// The panel is back where it stands.
+    pub(crate) fn stop(&mut self) {
+        self.origin = None;
+    }
 }
 
 /// How the panel gets to its place, or leaves it.
@@ -171,7 +204,7 @@ pub(crate) fn over<E: ParentElement>(
     compose: &Entity<Compose>,
     place: Bounds<Pixels>,
     motion: Motion,
-    cx: &App,
+    cx: &Context<Inbox>,
 ) -> E {
     let theme = cx.theme();
     let message = compose.read(cx);
@@ -200,6 +233,18 @@ pub(crate) fn over<E: ParentElement>(
         .rounded(theme::sheet_radius())
         .shadow(theme::floating_shadow(theme))
         .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                this.panel_dragged.held = event.position - place.origin;
+            }),
+        )
+        .on_drag_move(cx.listener(Inbox::drag_panel))
+        .capture_any_mouse_up(cx.listener(|this, _, window, cx| this.let_go_of_panel(window, cx)))
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| this.let_go_of_panel(window, cx)),
+        )
         .child(compose.clone())
         .when(sinks, |panel| panel.child(div().absolute().inset_0().occlude()));
     let panel = if motion == Motion::Still {
@@ -221,8 +266,9 @@ pub(crate) fn over<E: ParentElement>(
     shell.children(scrim).child(panel)
 }
 
-/// The top strip of `message` in its panel: its name, or a tab for each open draft, then Minimise, Large
-/// or the way back from it, and Close, which with several drafts stands on the tab.
+/// The top strip of the new `message`: its name, or a tab for each open draft, then Minimise, Large or the
+/// way back from it, and Close, which with several drafts stands on the tab. In the reader's place there is
+/// no Large. What of it is no button and no tab drags the panel, where there is another corner.
 pub(crate) fn strip(
     message: &Compose,
     window: &Window,
@@ -231,6 +277,7 @@ pub(crate) fn strip(
     let theme = cx.theme();
     let space = theme.spacing_tokens();
     let large = message.is_large();
+    let drags = matches!(message.stands(), Stands::Panel(_)) && !theme::one_pane(window);
     let button = |id: &'static str, icon: IconName, label: SharedString| {
         Button::new(id)
             .ghost()
@@ -262,23 +309,40 @@ pub(crate) fn strip(
         .pr(space.lg)
         .gap(space.xs)
         .bg(theme.muted)
-        .rounded_t(theme::sheet_radius() - theme::hairline());
-    let buttons = [
-        button("compose-minimise", IconName::Minus, minimise.clone())
-            .hint(by_escape(minimise, !large), cx)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Fold))),
+        .rounded_t(theme::sheet_radius() - theme::hairline())
+        // A press goes on in the field the message was left in, so typing does too once the panel is let go.
+        .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+            this.focus_where_left(window, cx);
+            window.prevent_default();
+        }))
+        .when(drags, |strip| {
+            strip
+                .cursor_grab()
+                .on_drag(MovePanel, |_, _, _, cx| cx.new(|_| Empty))
+        });
+    let fold = button("compose-minimise", IconName::Minus, minimise.clone())
+        .hint(by_escape(minimise, !large), cx)
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Fold)));
+    let resize = message.floats().then(|| {
         button("compose-large", icon, resize.clone())
             .hint(by_escape(resize, large), cx)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_large(window, cx))),
-    ];
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_large(window, cx)))
+    });
+    let close = (!several).then(|| close_button(theme::control_height(), cx));
+    let buttons = h_flex()
+        .flex_none()
+        .gap(space.xs)
+        .occlude()
+        .child(fold)
+        .children(resize)
+        .children(close);
     if several {
-        let taken = theme::control_height().to_pixels(window.rem_size()) * 2.
-            + space.xl
-            + space.lg
-            + space.xs * 2.
-            + theme::hairline() * 2.;
-        let room = place(window, large).size.width - taken;
-        return strip.child(tabs(message, room, window, cx)).children(buttons);
+        let this = cx.weak_entity();
+        let tabs = container_query(move |room, window, cx| {
+            this.update(cx, |this, cx| tabs(this, room.width, window, cx))
+                .unwrap_or_else(|_| div().into_any_element())
+        });
+        return strip.child(tabs.flex_1().min_w_0()).child(buttons);
     }
     let name = message.name(cx);
     strip
@@ -293,8 +357,7 @@ pub(crate) fn strip(
                 .text_role(TextRole::Label)
                 .child(name),
         )
-        .children(buttons)
-        .child(close_button(theme::control_height(), cx))
+        .child(buttons)
 }
 
 fn close_button(size: gpui_kit::Rems, cx: &mut Context<Compose>) -> Button {
@@ -362,6 +425,7 @@ fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compo
             if tab != at {
                 return draft_button(("compose-tab", id), name, whole[tab] > widest, cx)
                     .role(Role::Tab)
+                    .occlude()
                     .h(height)
                     .w(widths[tab])
                     .px(space.md)
@@ -375,6 +439,7 @@ fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compo
                 .role(Role::Tab)
                 .aria_label(name.clone())
                 .aria_selected(true)
+                .occlude()
                 .h(height)
                 .w(widths[tab])
                 .min_w_0()
@@ -398,7 +463,7 @@ fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compo
         .collect();
     let this = cx.weak_entity();
     let more = (!others.is_empty()).then(|| {
-        div().h(height).flex().items_center().child(more_drafts(
+        div().h(height).flex().items_center().occlude().child(more_drafts(
             "compose-more",
             others,
             move |id, _, cx| {
@@ -412,9 +477,7 @@ fn tabs(message: &Compose, room: Pixels, window: &Window, cx: &mut Context<Compo
         .test_support()
         .role(Role::TabList)
         .aria_label(text!("compose.open_drafts"))
-        .flex_1()
-        .min_w_0()
-        .h_full()
+        .size_full()
         .items_end()
         .children(tabs)
         .children(more)
@@ -482,6 +545,103 @@ fn share(widths: &[Pixels], room: Pixels) -> Vec<Pixels> {
 }
 
 impl Inbox {
+    /// Where a new message opens: as chosen in Settings, or in its panel where one pane is shown, or where
+    /// something else stands in the reader's place.
+    pub(crate) fn opens_at(&self, window: &Window, cx: &App) -> Stands {
+        let settings = self.mail().read(cx).settings();
+        let corner = match settings.compose_place {
+            ComposePlace::Beside => ComposeCorner::Left,
+            ComposePlace::RightCorner => ComposeCorner::Right,
+            ComposePlace::Large | ComposePlace::InReader => settings.compose_corner,
+        };
+        match settings.compose_place {
+            _ if theme::one_pane(window) => Stands::Panel(corner),
+            ComposePlace::Large => Stands::Large(corner),
+            ComposePlace::InReader if self.shows_mail() => Stands::Reader,
+            _ => Stands::Panel(corner),
+        }
+    }
+
+    /// Where the panel of the message that `stands` so is drawn, under the pointer while that drags it.
+    pub(crate) fn place_panel(&self, stands: Stands, window: &Window) -> Option<Bounds<Pixels>> {
+        let place = stands.place(window)?;
+        let origin = self.panel_dragged.origin.unwrap_or(place.origin);
+        Some(Bounds::new(origin, place.size))
+    }
+
+    /// Has the panel follow the pointer, inside the window.
+    fn drag_panel(&mut self, event: &DragMoveEvent<MovePanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.panel_place else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let within = |at: Pixels, spare: Pixels| at.min(spare).max(Pixels::ZERO);
+        let to = event.event.position - self.panel_dragged.held;
+        self.panel_dragged.origin = Some(point(
+            within(to.x, viewport.width - place.size.width),
+            within(to.y, viewport.height - place.size.height),
+        ));
+        cx.notify();
+    }
+
+    /// Lets go of the panel, which goes to the corner nearer to it.
+    fn let_go_of_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (Some(origin), Some(place)) = (self.panel_dragged.origin.take(), self.panel_place) else {
+            return;
+        };
+        let middle = origin.x + place.size.width / 2.;
+        let corner = match middle < window.viewport_size().width / 2. {
+            true => ComposeCorner::Left,
+            false => ComposeCorner::Right,
+        };
+        self.move_panel(corner, cx);
+    }
+
+    /// The corner the panel can go to: none in Large, nor where one pane is shown.
+    pub(crate) fn other_corner(&self, cx: &App) -> Option<ComposeCorner> {
+        let panel = self.panel(cx).filter(|_| !self.one_pane)?;
+        match panel.read(cx).stands() {
+            Stands::Panel(ComposeCorner::Left) => Some(ComposeCorner::Right),
+            Stands::Panel(ComposeCorner::Right) => Some(ComposeCorner::Left),
+            Stands::Large(_) | Stands::Reader => None,
+        }
+    }
+
+    pub(crate) fn move_compose(&mut self, _: &MoveCompose, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(corner) = self.other_corner(cx) {
+            self.move_panel(corner, cx);
+        }
+    }
+
+    /// Takes the panel to `corner`, where it opens from now on.
+    fn move_panel(&mut self, corner: ComposeCorner, cx: &mut Context<Self>) {
+        if let Some(panel) = self.panel(cx).cloned() {
+            panel.update(cx, |panel, _| panel.stand(Stands::Panel(corner)));
+        }
+        let place = match corner {
+            ComposeCorner::Left => ComposePlace::Beside,
+            ComposeCorner::Right => ComposePlace::RightCorner,
+        };
+        let saved = self.mail().clone().update(cx, |mail, cx| {
+            mail.change_settings(
+                |settings| {
+                    settings.compose_corner = corner;
+                    if matches!(
+                        settings.compose_place,
+                        ComposePlace::Beside | ComposePlace::RightCorner
+                    ) {
+                        settings.compose_place = place;
+                    }
+                },
+                cx,
+            )
+        });
+        if let Err(error) = saved {
+            log::warn!("can't save the corner of the compose panel: {error}");
+        }
+        cx.notify();
+    }
+
     /// The drafts folded away, in a strip under what stands in a column `column` wide.
     pub(crate) fn render_folded(
         &self,
@@ -571,12 +731,12 @@ impl Inbox {
 mod tests {
     use std::time::Duration;
 
-    use engine::{AccountId, LocalDraft, MailboxRole, MessageId};
+    use engine::{AccountId, LocalDraft, MailboxRole, MessageId, Settings};
     use gpui_kit::component::WindowExt as _;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AnyWindowHandle, AppContext as _, ClipboardItem, ElementId, Focusable as _, Point, ScrollDelta, Size,
-        TestAppContext, WindowBounds, WindowOptions, px,
+        AnyWindowHandle, ClipboardItem, ElementId, Focusable as _, Point, ScrollDelta, Size, TestAppContext,
+        WindowBounds, WindowOptions, px,
     };
     use mail_store::Store;
 
@@ -706,10 +866,29 @@ mod tests {
             self.bounds(cx, "compose-panel").is_some()
         }
 
-        /// Presses `C`, beside the panel if it is open, and writes `subject` and `text` where they say
+        /// How far the panel stands from the left and the top of the window, and its width.
+        fn stands(&self, cx: &mut TestAppContext) -> Option<[f32; 3]> {
+            self.settle(cx);
+            let place = self.bounds(cx, "compose-panel")?;
+            Some([place.left(), place.top(), place.size.width].map(f32::from))
+        }
+
+        fn settings(&self, cx: &mut TestAppContext) -> Settings {
+            cx.update(|cx| self.inbox.read(cx).mail().read(cx).store().settings().unwrap())
+        }
+
+        fn set(&self, cx: &mut TestAppContext, change: impl FnOnce(&mut Settings)) {
+            cx.update(|cx| {
+                let mail = self.inbox.read(cx).mail().clone();
+                mail.update(cx, |mail, cx| mail.change_settings(change, cx))
+                    .unwrap();
+            });
+        }
+
+        /// Presses `C`, outside the message being written, and writes `subject` and `text` where they say
         /// something. The draft's id.
         fn compose(&self, cx: &mut TestAppContext, subject: &str, text: &str) -> u64 {
-            if self.is_open(cx) {
+            if self.focus(cx) == "panel" {
                 self.press(cx, &["f6"]);
             }
             self.press(cx, &["c"]);
@@ -1374,6 +1553,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn what_is_opened_while_the_neighbour_is_read_stays_in_front(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        opened.press(cx, &["ctrl-tab"]);
+        cx.update_window(opened.window, |_, window, cx| window.click("compose-close", cx))
+            .unwrap();
+        cx.update_window(opened.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("c", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let front = opened.front(cx).expect("a new message is open");
+        assert!(
+            ![first, second].contains(&front),
+            "the neighbour isn't put over it"
+        );
+        assert_eq!(opened.open(cx), [second, front]);
+    }
+
+    #[gpui_kit::test]
     async fn typing_while_the_draft_is_kept_for_a_switch_is_kept_too(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         let first = opened.compose(cx, "Lisbon", "At noon");
@@ -1687,6 +1888,267 @@ mod tests {
             let shown = within(cx, "folded-drafts", "folded-draft", "folded-more");
             assert_eq!(shown, [drafts[0], drafts[9]]);
             opened.click(cx, ("folded-draft", drafts[9]));
+        }
+    }
+
+    /// Where the panel stands at 1280×800, as [`Opened::stands`] says it.
+    const LEFT: Option<[f32; 3]> = Some([16., 320., 600.]);
+    const RIGHT: Option<[f32; 3]> = Some([724., 312., 540.]);
+    const LARGE: Option<[f32; 3]> = Some([200., 50., 880.]);
+
+    #[gpui_kit::test]
+    async fn the_strip_drags_the_panel_to_the_nearer_corner_where_it_opens_after_a_restart(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.compose(cx, "Lisbon", "At noon");
+        let drag = |cx: &mut TestAppContext, to: Point<Pixels>| {
+            let strip = opened.bounds(cx, "compose-strip").expect("open");
+            opened.act(cx, |window, cx| window.drag(strip.center(), to, cx));
+            opened.stands(cx)
+        };
+        assert_eq!(drag(cx, at(600., 100.)), LEFT, "the left corner is still nearer");
+        assert_eq!(drag(cx, at(700., 500.)), RIGHT);
+        opened.write(cx, "!");
+        assert_eq!(
+            opened.text(cx).as_deref(),
+            Some("At noon!"),
+            "typing goes on where it was"
+        );
+        opened.compose(cx, "Lunch", "");
+        assert_eq!(opened.stands(cx), RIGHT, "the next one opens there");
+
+        let Opened {
+            _directory: directory,
+            window,
+            inbox,
+        } = opened;
+        drop(inbox);
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        let profile = crate::Profile::scratch(directory.path());
+        let mail = cx.update(|cx| {
+            cx.set_global(OpenDrafts::default());
+            Mail::open(profile, cx).unwrap()
+        });
+        let again = Opened::window(cx, directory, mail, SIZES[0]).await;
+        again.compose(cx, "", "");
+        assert_eq!(again.stands(cx), RIGHT, "over a restart");
+        assert_eq!(again.settings(cx).compose_place, ComposePlace::RightCorner);
+        let strip = again.bounds(cx, "compose-strip").expect("open").center();
+        again.act(cx, |window, cx| {
+            window.drag(strip, strip - at(600., 0.), cx);
+        });
+        assert_eq!(again.stands(cx), LEFT, "and back");
+        assert_eq!(again.settings(cx).compose_place, ComposePlace::Beside);
+    }
+
+    #[gpui_kit::test]
+    async fn esc_puts_a_dragged_panel_back_and_no_click_button_or_tab_drags_it(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "See you there");
+        let second = opened.compose(cx, "Lunch", "At noon");
+        let before = opened.settings(cx);
+        let strip = opened.bounds(cx, "compose-strip").expect("open").center();
+        let carry = |cx: &mut TestAppContext, by: f32| {
+            opened.act(cx, |window, cx| {
+                window.pointer_move(strip + at(by, 0.), Some(MouseButton::Left), cx);
+            });
+            opened.stands(cx).expect("open")[0]
+        };
+        opened.act(cx, |window, cx| window.pointer_down(strip, MouseButton::Left, cx));
+        carry(cx, 10.);
+        assert_eq!(
+            [carry(cx, 100.), carry(cx, 640.), carry(cx, 900.)],
+            [116., 656., 680.],
+            "it follows the pointer from where it was taken, inside the window"
+        );
+        opened.press(cx, &["escape"]);
+        assert_eq!(opened.stands(cx), LEFT);
+        carry(cx, 800.);
+        opened.act(cx, |window, cx| {
+            window.pointer_up(strip + at(800., 0.), MouseButton::Left, cx);
+        });
+        assert_eq!(
+            (opened.stands(cx), opened.front(cx)),
+            (LEFT, Some(second)),
+            "the drag has ended, and the panel is open"
+        );
+
+        opened.press(cx, &["f6"]);
+        let beside = opened.focus(cx);
+        opened.click(cx, "compose-strip");
+        assert_eq!(
+            (opened.stands(cx), beside, opened.focus(cx)),
+            (LEFT, "list", "panel"),
+            "a click is no drag, and goes back to the message"
+        );
+        let parts: [ElementId; 4] = [
+            "compose-minimise".into(),
+            "compose-large".into(),
+            ("compose-tab", first).into(),
+            ("compose-tab", second).into(),
+        ];
+        for part in parts {
+            let from = opened.bounds(cx, part.clone()).expect("in the strip").center();
+            opened.act(cx, |window, cx| window.drag(from, at(1000., 400.), cx));
+            assert_eq!(
+                (opened.stands(cx), opened.front(cx)),
+                (LEFT, Some(second)),
+                "{part:?}"
+            );
+        }
+        assert_eq!(opened.settings(cx), before, "nothing was chosen");
+    }
+
+    #[gpui_kit::test]
+    async fn the_palette_moves_the_panel_to_the_other_corner(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.press(cx, &["c"]);
+        for (corner, stands) in [(ComposeCorner::Right, RIGHT), (ComposeCorner::Left, LEFT)] {
+            opened.press(cx, &[keys::PALETTE]);
+            opened.write(cx, "other corner");
+            opened.press(cx, &["enter"]);
+            assert_eq!(
+                (opened.stands(cx), opened.settings(cx).compose_corner),
+                (stands, corner)
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn the_next_message_opens_where_the_tile_says_and_an_open_one_stays(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        opened.compose(cx, "Lisbon", "");
+        let compose_settings =
+            ElementId::NamedChild(std::sync::Arc::new("settings/Compose".into()), "0-0".into());
+        for (tile, before, next) in [
+            ("compose-place-right_corner", LEFT, RIGHT),
+            ("compose-place-beside", RIGHT, LEFT),
+            ("compose-place-large", LEFT, LARGE),
+            ("compose-place-in_reader", LEFT, None),
+            ("compose-place-beside", None, LEFT),
+        ] {
+            opened.act(cx, |window, cx| {
+                window.dispatch_action(Box::new(OpenSettings), cx);
+            });
+            // The panel covers the row from its middle down.
+            opened.act(cx, |window, cx| {
+                window.click_at(compose_settings.clone(), at(8., 4.), cx);
+            });
+            opened.click(cx, tile);
+            assert_eq!(opened.stands(cx), before, "{tile}: the open one stays");
+            opened.click(cx, "settings-back");
+            assert_eq!(opened.stands(cx), before, "{tile}: and does once Settings close");
+            opened.compose(cx, "Lunch", "");
+            assert_eq!(opened.stands(cx), next, "{tile}");
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn in_the_reader_a_new_message_has_the_same_fields_and_folds_to_the_same_strip(
+        cx: &mut TestAppContext,
+    ) {
+        let opened = Opened::new(cx, SIZES[0], |store| {
+            crate::demo::deliver(store, PAGE.as_bytes()).unwrap().unwrap();
+        })
+        .await;
+        let parts = |cx: &mut TestAppContext| {
+            [
+                "compose-strip",
+                "compose-name",
+                "compose-to",
+                "compose-show-cc",
+                "compose-subject",
+                "compose-body",
+                "compose-send",
+                "compose-attach",
+                "compose-formatting",
+                "compose-encrypt",
+                "compose-discard",
+                "compose-minimise",
+                "compose-close",
+            ]
+            .map(|part| opened.bounds(cx, part).is_some())
+        };
+        let message = opened.shown(cx).expect("the newest message is shown");
+        let read = |cx: &mut TestAppContext| opened.bounds(cx, ("message-body", message.0)).is_some();
+        opened.press(cx, &["c"]);
+        assert_eq!((parts(cx), read(cx)), ([true; 13], true), "in the panel");
+        opened.press(cx, &["escape"]);
+        opened.set(cx, |settings| settings.compose_place = ComposePlace::InReader);
+
+        let first = opened.compose(cx, "Lisbon", "See you there");
+        assert_eq!((parts(cx), read(cx)), ([true; 13], false), "in the reader");
+        let sheet = opened.bounds(cx, "sheet").expect("beside the list");
+        let pane = opened.bounds(cx, "compose").expect("open");
+        assert!(
+            sheet.contains(&pane.center()) && pane.size.width > sheet.size.width - theme::hairline() * 4.
+        );
+        assert!(!opened.is_open(cx), "there is no panel");
+
+        opened.press(cx, &["escape"]);
+        opened.settle(cx);
+        assert_eq!(opened.seen(cx, "folded-draft", &[first]), [first]);
+        assert_eq!((opened.front(cx), opened.focus(cx)), (None, "list"));
+        opened.click(cx, ("folded-draft", first));
+        assert_eq!(
+            (opened.front(cx), opened.text(cx).as_deref(), opened.focus(cx)),
+            (Some(first), Some("See you there"), "panel")
+        );
+        opened.press(cx, &["f6", "c"]);
+        let second = opened.front(cx).expect("open");
+        opened.settle(cx);
+        assert_eq!(opened.seen(cx, "compose-tab", &[first, second]), [first, second]);
+        opened.press(cx, &["ctrl-tab"]);
+        assert_eq!((opened.front(cx), opened.is_open(cx)), (Some(first), false));
+
+        opened.press(cx, &["f6", "j"]);
+        assert_eq!(opened.front(cx), Some(first), "J only goes to the next message");
+        opened.press(cx, &["enter"]);
+        opened.settle(cx);
+        assert_ne!(opened.shown(cx), Some(message));
+        assert_eq!(
+            opened.front(cx),
+            None,
+            "Enter opens it in place of the one written"
+        );
+        assert_eq!(
+            opened.seen(cx, "folded-draft", &[first, second]),
+            [first, second],
+            "nothing is lost"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn one_pane_always_opens_it_at_the_bottom_right_and_keeps_the_choice(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[2], |_| {}).await;
+        for &place in ComposePlace::ALL {
+            for &corner in ComposeCorner::ALL {
+                opened.set(cx, |settings| {
+                    (settings.compose_place, settings.compose_corner) = (place, corner);
+                });
+                let chosen = opened.settings(cx);
+                opened.press(cx, &["c"]);
+                assert_eq!(
+                    opened.stands(cx),
+                    Some([324., 244., 560.]),
+                    "{place:?} {corner:?}"
+                );
+                let strip = opened.bounds(cx, "compose-strip").expect("open").center();
+                opened.act(cx, |window, cx| window.drag(strip, at(100., 400.), cx));
+                opened.act(cx, |window, cx| {
+                    window.dispatch_action(Box::new(MoveCompose), cx);
+                });
+                assert_eq!(
+                    opened.stands(cx),
+                    Some([324., 244., 560.]),
+                    "there is one corner only"
+                );
+                assert_eq!(opened.settings(cx), chosen);
+                opened.press(cx, &["escape"]);
+            }
         }
     }
 }
