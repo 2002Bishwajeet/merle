@@ -369,12 +369,12 @@ pub(crate) fn read_lines<'t>(text: &'t str, mut each: impl FnMut(&'t str, Proper
     zones
 }
 
-/// One line of a calendar: `name;params:value`.
+/// One line of a calendar or a vCard: `name;params:value`.
 #[derive(Clone, Copy)]
 pub(crate) struct Property<'t> {
-    pub name: &'t str,
-    pub params: &'t str,
-    pub value: &'t str,
+    pub(crate) name: &'t str,
+    pub(crate) params: &'t str,
+    pub(crate) value: &'t str,
 }
 
 /// How a property tells the time.
@@ -392,7 +392,7 @@ pub(crate) enum Clock<'c> {
 
 impl Clock<'_> {
     /// When it shows `at`.
-    pub fn moment(&self, at: DateTime) -> Option<Moment> {
+    pub(crate) fn moment(&self, at: DateTime) -> Option<Moment> {
         let (known, zone) = match self {
             Clock::Days => return Some(Moment::Day(at.date())),
             Clock::Utc => return Some(Moment::At(Offset::UTC.to_timestamp(at).ok()?)),
@@ -416,7 +416,7 @@ impl Clock<'_> {
     }
 
     /// What it shows `at` that time, for one of a zone that is known here.
-    pub fn shows(&self, at: Timestamp) -> Option<DateTime> {
+    pub(crate) fn shows(&self, at: Timestamp) -> Option<DateTime> {
         match self {
             Clock::Utc => Some(Offset::UTC.to_datetime(at)),
             Clock::Known(zone, _) => Some(at.to_zoned_datetime(zone.clone()).datetime()),
@@ -430,7 +430,7 @@ impl Clock<'_> {
 }
 
 impl<'t> Property<'t> {
-    fn read(line: &'t str) -> Option<Property<'t>> {
+    pub(crate) fn read(line: &'t str) -> Option<Property<'t>> {
         let named = line.find([';', ':'])?;
         let (name, rest) = line.split_at(named);
         let mut quoted = false;
@@ -446,7 +446,7 @@ impl<'t> Property<'t> {
     }
 
     /// Each date of a list of them.
-    pub fn each(&self) -> impl Iterator<Item = Property<'t>> + use<'t> {
+    pub(crate) fn each(&self) -> impl Iterator<Item = Property<'t>> + use<'t> {
         let dates = *self;
         dates.value.split(',').map(move |value| Property {
             value: value.trim(),
@@ -454,30 +454,34 @@ impl<'t> Property<'t> {
         })
     }
 
-    pub fn is(&self, name: &str) -> bool {
+    pub(crate) fn is(&self, name: &str) -> bool {
         self.name.eq_ignore_ascii_case(name)
     }
 
-    pub fn param(&self, name: &str) -> Option<&'t str> {
+    /// Its parameters as they are written, after an empty one.
+    pub(crate) fn each_param(&self) -> impl Iterator<Item = &'t str> + use<'t> {
         let mut quoted = false;
-        self.params
-            .split(|c| {
-                quoted ^= c == '"';
-                c == ';' && !quoted
-            })
+        self.params.split(move |c| {
+            quoted ^= c == '"';
+            c == ';' && !quoted
+        })
+    }
+
+    pub(crate) fn param(&self, name: &str) -> Option<&'t str> {
+        self.each_param()
             .filter_map(|param| param.split_once('='))
             .find(|(named, _)| named.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.trim_matches('"'))
     }
 
     /// When it says, in the zone it names, which one of `zones` may describe.
-    pub fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
+    pub(crate) fn moment(&self, zones: &[Zone<'_>]) -> Option<Moment> {
         let clock = self.clock(zones);
         clock.moment(self.written(&clock)?)
     }
 
     /// The clock its time is told by.
-    pub fn clock<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
+    pub(crate) fn clock<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
     where
         't: 'c,
     {
@@ -494,7 +498,7 @@ impl<'t> Property<'t> {
     }
 
     /// The clock of the zone it names, which one of `zones` may describe.
-    pub fn zone<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
+    pub(crate) fn zone<'c>(&self, zones: &'c [Zone<'c>]) -> Clock<'c>
     where
         't: 'c,
     {
@@ -514,7 +518,7 @@ impl<'t> Property<'t> {
     }
 
     /// What its `clock` shows, midnight for a day.
-    pub fn written(&self, clock: &Clock<'_>) -> Option<DateTime> {
+    pub(crate) fn written(&self, clock: &Clock<'_>) -> Option<DateTime> {
         match clock {
             Clock::Days => {
                 let day = Date::strptime("%Y%m%d", self.value).ok()?;
@@ -526,7 +530,7 @@ impl<'t> Property<'t> {
     }
 
     /// Who is invited, for someone and not a room or a thing.
-    pub fn guest(&self) -> Option<Address> {
+    pub(crate) fn guest(&self) -> Option<Address> {
         let thing = self
             .param("CUTYPE")
             .is_some_and(|kind| kind.eq_ignore_ascii_case("ROOM") || kind.eq_ignore_ascii_case("RESOURCE"));
@@ -534,7 +538,7 @@ impl<'t> Property<'t> {
     }
 
     /// The person a `mailto:` names.
-    pub fn person(&self) -> Option<Address> {
+    pub(crate) fn person(&self) -> Option<Address> {
         let mailto = self
             .value
             .get(..7)
@@ -856,7 +860,7 @@ pub(crate) fn unescaped(text: &str) -> String {
     out
 }
 
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if matches!(c, '\\' | ';' | ',') {
@@ -887,7 +891,7 @@ fn moment_line(name: &str, moment: &Moment) -> String {
 }
 
 /// `line` with its line end, folded so that none is longer than [`MAX_LINE`] bytes.
-fn folded(line: &str) -> String {
+pub(crate) fn folded(line: &str) -> String {
     let mut out = String::with_capacity(line.len() + 2);
     let mut rest = line;
     let mut room = MAX_LINE;

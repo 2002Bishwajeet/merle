@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use crate::outbox::{files_queued, queued_on};
 use crate::parts::section;
 use crate::places::encoding_name;
-use crate::{Error, Result, Store, contacts, meetings, pop3, thread};
+use crate::{Error, Result, Store, address_book, contacts, meetings, pop3, thread};
 
 /// A stored message with one of its mailbox copies: the first one stored. `uid`, `flags` and
 /// `modseq` are that copy's.
@@ -69,6 +69,7 @@ fn save_account_on(tx: &Transaction<'_>, account: &Account) -> Result<()> {
         Protocol::Imap => ("imap", None),
         Protocol::Pop3 { delete_after_days } => ("pop3", delete_after_days),
     };
+    address_book::end_sync_of_another_login(tx, account)?;
     tx.execute(
         "INSERT INTO accounts (id, host, port, tls, username, name, smtp_host, smtp_port, smtp_tls,
          smtp_username, protocol, pop3_delete_after_days, oauth)
@@ -119,7 +120,8 @@ fn save_account_on(tx: &Transaction<'_>, account: &Account) -> Result<()> {
 
 impl Store {
     /// Inserts or replaces the account and its identities. A POP3 account gets its local
-    /// mailboxes. An account new to the store starts closed to agents.
+    /// mailboxes. An account new to the store starts closed to agents. One that signs in as another from now
+    /// on no longer syncs its contacts.
     pub fn save_account(&mut self, account: &Account) -> Result<()> {
         let tx = self.write()?;
         save_account_on(&tx, account)?;

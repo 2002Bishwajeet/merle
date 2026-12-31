@@ -707,7 +707,7 @@ fn in_view(
 
 /// How it stands with a person's key, as their row says it. A key the user rejected isn't checked: its
 /// row says so once it is open.
-fn standing(person: &Correspondent) -> Standing {
+pub(crate) fn standing(person: &Correspondent) -> Standing {
     let both = person.certificate.is_some();
     let checked = |key: &ContactKey| key.acceptance == Acceptance::Verified;
     let (icon, words) = match &person.key {
