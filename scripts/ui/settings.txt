@@ -3,7 +3,7 @@
 # settings-<step>-<area>-<appearance>.png). Open the account, whose last button is Remove. Pick
 # compact rows and a green accent, see "Saved", and see the list change once back in the mail;
 # look at the tabs in Inbox, choose whose photos show (#700) and pick the size that waits (#671);
-# write new messages in plain text and switch back (#56); generate a key, find a contact's key
+# look at where new messages open (#685), write them in plain text and switch back (#56); generate a key, find a contact's key
 # online and accept it, and open the import form; turn agents on, look at what they may see and at the question before they see an account (#744);
 # look at About before and after a check for updates, copy the details for a report and scroll to the
 # credits (#674), then look at a check that failed and at an update ready to install (#273). Then add an account whose server the
@@ -77,7 +77,12 @@ screenshot settings-04-notifications-dark.png
 appearance light
 screenshot settings-04-notifications-light.png
 click settings/Compose
+expect-label compose-place-beside Beside the message. Read on while you write
+click compose-place-in_reader
+click compose-place-beside
+expect-label reply-place Replies: Under the message
 click plain-text-default
+wait 300
 screenshot settings-04b-compose-light.png
 appearance dark
 screenshot settings-04b-compose-dark.png

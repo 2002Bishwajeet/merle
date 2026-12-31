@@ -38,14 +38,25 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 url = "2"
 zeroize = "1"
 
-# Mail exchanger lookups for account autoconfig. It reads an iPhone's DNS settings with calls Apple keeps to
+# Mail exchanger lookups for account autoconfig, and those for who mail is from. It reads an iPhone's DNS settings with calls Apple keeps to
 # itself, and an Android phone's through a Java context the app doesn't give it.
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 hickory-resolver = "0.26"
+# Verifies DKIM signatures (src/senders.rs), with the keys looked up here rather than by itself. It always brings
+# hickory-resolver along.
+mail-auth = { version = "0.17", default-features = false, features = ["dns-hickory", "rust-crypto"] }
+# Reads the header of what is verified as `mail-mime` does for the reader.
+mail-parser = "1"
+# A signature that ran out, which mail-auth doesn't verify; the versions it already builds.
+base64 = "0.22"
+ed25519-dalek = "3"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["testing"] }
 fixture = { path = "../fixture" }
+# Keys that sign what the tests verify.
+mail-auth = { version = "0.17", default-features = false, features = ["generate"] }
 # `TestKey`, for a key with a user ID that nothing signed.
 mail-pgp = { path = "../pgp", features = ["testing"] }
 # `Ca`, for an S/MIME certificate of alice's.
@@ -54,6 +65,8 @@ mail-smime = { path = "../smime", features = ["testing"] }
 mail-smtp = { path = "../smtp", features = ["testing"] }
 # `Store::open_new`.
 mail-store = { path = "../store", features = ["testing"] }
+# Damages a stored message.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 # A paused clock, for what happens after a while.
 tokio = { version = "1", features = ["test-util"] }
 

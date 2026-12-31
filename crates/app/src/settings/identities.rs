@@ -1,6 +1,9 @@
 //! Settings › Compose, Identities: the addresses each account sends from, with the name and the
 //! signature mail from each goes out with (docs/DESIGN.md, "Settings").
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use engine::{AccountId, Identity};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -9,13 +12,13 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, AnyElement, AppContext as _, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
+    ParentElement as _, Rems, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
 use super::SettingsScreen;
 use super::accounts::item;
-use super::controls::{Group, form_buttons, labelled, on_screen, rows};
+use super::controls::{Group, form_buttons, labelled, on_screen, reveal, rows};
 use crate::components::{Hint, Hinted as _, error_line, muted_line};
 use crate::mail::AccountState;
 use crate::reasons::said;
@@ -30,6 +33,8 @@ pub(super) struct IdentityForm {
     email: Entity<InputState>,
     signature: Entity<TextareaState>,
     error: Option<SharedString>,
+    /// Whether it has come into view, since it opened or was last refused.
+    in_view: Rc<Cell<bool>>,
     _events: [Subscription; 2],
 }
 
@@ -69,7 +74,9 @@ impl SettingsScreen {
                         .is_some_and(|old| old.email == identity.email) =>
                 {
                     let space = cx.theme().spacing_tokens();
-                    identity_form(form, cx).py(space.lg).into_any_element()
+                    identity_form(form, &self.scroll, cx)
+                        .py(space.lg)
+                        .into_any_element()
                 }
                 _ => {
                     let is_default = identity.email == default.email;
@@ -79,7 +86,7 @@ impl SettingsScreen {
             })
             .collect();
         let last = match form {
-            Some(form) if form.editing.is_none() => identity_form(form, cx).into_any_element(),
+            Some(form) if form.editing.is_none() => identity_form(form, &self.scroll, cx).into_any_element(),
             _ => h_flex()
                 .child(
                     Button::new(SharedString::from(format!("add-identity-{}", account.0)))
@@ -147,6 +154,7 @@ impl SettingsScreen {
             email,
             signature,
             error: None,
+            in_view: Rc::default(),
             _events: events,
         });
         cx.notify();
@@ -180,6 +188,7 @@ impl SettingsScreen {
             Err(problem) => {
                 if let Some(form) = &mut self.identity {
                     form.error = Some(said(problem).into());
+                    form.in_view.set(false);
                     form.email.update(cx, |email, cx| email.focus(window, cx));
                 }
                 cx.notify();
@@ -327,7 +336,7 @@ fn identity_row(
         .child(menu)
 }
 
-fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
+fn identity_form(form: &IdentityForm, view: &ScrollHandle, cx: &Context<SettingsScreen>) -> Div {
     let space = cx.theme().spacing_tokens();
     let input = |id: &'static str, label: SharedString, input: &Entity<InputState>| {
         labelled(
@@ -341,6 +350,7 @@ fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
         )
     };
     v_flex()
+        .relative()
         .w_full()
         .gap(space.lg)
         .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_identity(window, cx)))
@@ -376,4 +386,5 @@ fn identity_form(form: &IdentityForm, cx: &Context<SettingsScreen>) -> Div {
             SettingsScreen::save_identity,
             cx,
         ))
+        .child(reveal(view, &form.in_view, Rems::default(), cx))
 }

@@ -164,6 +164,7 @@ pub fn keep_mail(mail: Entity<Mail>, cx: &mut App) {
         }
         MailEvent::Inbox(change) => desktop::mail_changed(change.clone(), cx),
         MailEvent::Body(_)
+        | MailEvent::Checked(_)
         | MailEvent::Problem(_)
         | MailEvent::RulesRan(..)
         | MailEvent::Contacts

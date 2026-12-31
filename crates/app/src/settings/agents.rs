@@ -10,7 +10,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{Table, TableCell, TableHead, TableRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex,
 };
@@ -20,7 +19,9 @@ use gpui_kit::{
     Task, TestSupportExt as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use super::controls::{Choice, Group, Row, done, labelled, radios, reveal, rows};
+use super::controls::{
+    Choice, Group, Row, add_field, done, fold_button, labelled, radios, removable_chip, reveal, rows,
+};
 use super::{Area, SettingsEvent, SettingsScreen};
 use crate::agents::{self, Activity, LATELY, LOG_PAGE, folder_label};
 use crate::components::{Avatar, muted_line, small_button};
@@ -487,29 +488,21 @@ impl SettingsScreen {
 
     /// What no level allows, behind a button: the folders agents see, encrypted mail and changes.
     fn agents_extras(&self, id: AccountId, folders: &[Mailbox], cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
         let open = self.extras_open;
-        let icon = match open {
-            true => IconName::ChevronDown,
-            false => IconName::ChevronRight,
-        };
-        let button = Button::new(SharedString::from(format!("agents-extras-{}", id.0)))
-            .ghost()
-            .ml(-space.sm)
-            .px(space.sm)
-            .icon(Icon::new(icon))
-            .label(text!("agents.extras"))
-            .text_color(theme.muted_foreground)
-            .aria_expanded(open)
-            .on_click(cx.listener(|this, _, _, cx| {
+        let button = fold_button(
+            format!("agents-extras-{}", id.0),
+            text!("agents.extras"),
+            open,
+            cx.listener(|this, _, _, cx| {
                 this.extras_open = !this.extras_open;
                 cx.notify();
-            }));
+            }),
+            cx,
+        );
         v_flex()
             .w_full()
-            .gap(space.lg)
-            .child(h_flex().child(button))
+            .gap(cx.theme().spacing_tokens().lg)
+            .child(button)
             .when(open, |extras| extras.children(self.extras(id, folders, cx)))
     }
 
@@ -659,22 +652,12 @@ impl SettingsScreen {
     fn allowlist(&self, cx: &Context<Self>) -> Group {
         let space = cx.theme().spacing_tokens();
         let recipients = &self.mail.read(cx).settings().agents.recipients;
-        let add = h_flex()
-            .w_full()
-            .gap(space.sm)
-            .child(
-                div()
-                    .id("agents-recipient-address")
-                    .test_support()
-                    .flex_1()
-                    .child(Input::new(&self.allow).min_h(theme::form_control_height())),
-            )
-            .child(
-                Button::new("agents-recipient-add")
-                    .outline()
-                    .label(text!("agents.add"))
-                    .on_click(cx.listener(|this, _, window, cx| this.allow_recipient(window, cx))),
-            );
+        let add = add_field(
+            "agents-recipient",
+            &self.allow,
+            cx.listener(|this, _, window, cx| this.allow_recipient(window, cx)),
+            cx,
+        );
         let list = match recipients.is_empty() {
             true => muted_line(text!("agents.writes_to_nobody"), cx),
             false => h_flex()
@@ -690,34 +673,20 @@ impl SettingsScreen {
     }
 
     fn recipient_chip(&self, email: &str, cx: &Context<Self>) -> Div {
-        let theme = cx.theme();
-        let space = theme.spacing_tokens();
         let removed = email.to_owned();
-        h_flex()
-            .max_w_full()
-            .h(theme::agents_chip_height())
-            .pl(space.md)
-            .pr(space.xs)
-            .gap(space.xs)
-            .rounded_full()
-            .bg(theme.secondary)
-            .text_role(TextRole::Chrome)
-            .child(div().min_w_0().truncate().child(email.to_owned()))
-            .child(
-                Button::new(SharedString::from(format!("agents-recipient-{email}")))
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Close))
-                    .tooltip(text!("dialog.remove"))
-                    .accessibility_label(text!("agents.remove_person", email = email))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.save(
-                            RECIPIENTS,
-                            |settings| settings.agents.allow_recipient(&removed, false),
-                            cx,
-                        );
-                    })),
-            )
+        removable_chip(
+            format!("agents-recipient-{email}"),
+            email,
+            text!("agents.remove_person", email = email),
+            cx.listener(move |this, _, _, cx| {
+                this.save(
+                    RECIPIENTS,
+                    |settings| settings.agents.allow_recipient(&removed, false),
+                    cx,
+                );
+            }),
+            cx,
+        )
     }
 
     /// Adds the address typed in to the agents' recipient allowlist.

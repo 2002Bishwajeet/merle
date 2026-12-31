@@ -21,6 +21,8 @@ use crate::download::{Downloads, FileWanted, InlineWanted, download_files, downl
 use crate::fetch::{BodyRequest, answer_within, fetch_bodies};
 use crate::inbox::{file_inbox, filter_inbox};
 use crate::outbox::{RoundAsked, Sending, SmtpLogin, Submission, send_drafts};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use crate::senders::{SystemDns, check_senders};
 
 /// Long enough for a server to search a large mailbox.
 const SERVER_SEARCH_TIMEOUT: Duration = Duration::from_secs(120);
@@ -122,6 +124,8 @@ pub enum Report {
     Filtered,
     /// A newer request came in before the download started, so it never did.
     Skipped(MessageId),
+    /// Who sent the message asked about with [`Worker::check_sender`] is known now.
+    Checked(MessageId),
     /// A send round is about to send the drafts it took, which can no longer be taken back.
     Delivering,
     /// What became of the drafts a send round tried.
@@ -298,6 +302,8 @@ pub struct Worker {
     send: Arc<Notify>,
     rounds: UnboundedSender<RoundAsked>,
     bodies: UnboundedSender<BodyRequest>,
+    senders: UnboundedSender<MessageId>,
+    arrived: Arc<Notify>,
     downloads: Downloads,
     task: tokio::task::JoinHandle<()>,
 }
@@ -320,15 +326,17 @@ impl Worker {
         let send = Arc::new(Notify::new());
         let (rounds, asked) = unbounded_channel();
         let (bodies, requests) = unbounded_channel();
+        let (senders, opened_messages) = unbounded_channel();
+        let arrived = Arc::new(Notify::new());
         let (files, files_wanted) = unbounded_channel();
         let (inline, inline_wanted) = unbounded_channel();
         let work = run(
             login.clone(),
             submission,
-            database,
-            key,
+            (database, key),
             (wake.clone(), (send.clone(), asked)),
             (requests, (files_wanted, inline_wanted)),
+            (opened_messages, arrived.clone()),
             reports,
         );
         Worker {
@@ -337,6 +345,8 @@ impl Worker {
             send,
             rounds,
             bodies,
+            senders,
+            arrived,
             downloads: Downloads { files, inline },
             task: runtime.spawn(work),
         }
@@ -379,6 +389,16 @@ impl Worker {
     /// Asks for the body of `message` if it is at most `up_to` bytes; false when the worker is gone.
     pub fn fetch_body(&self, message: MessageId, up_to: u64) -> bool {
         self.bodies.send(BodyRequest { message, up_to }).is_ok()
+    }
+
+    /// Checks who `message`, which the user opened, is from, if nobody has yet.
+    pub fn check_sender(&self, message: MessageId) {
+        self.senders.send(message).ok();
+    }
+
+    /// Checks who the mail nobody could check is from, as the account trusts more now.
+    pub fn check_senders(&self) {
+        self.arrived.notify_one();
     }
 
     pub fn downloads(&self) -> Downloads {
@@ -426,13 +446,13 @@ pub fn runtime() -> Runtime {
 async fn run(
     login: Login,
     submission: Submission,
-    database: PathBuf,
-    key: Key,
+    (database, key): (PathBuf, Key),
     (wake, send): (Arc<Wakes>, (Arc<Notify>, UnboundedReceiver<RoundAsked>)),
     (requests, (files, inline)): (
         UnboundedReceiver<BodyRequest>,
         (UnboundedReceiver<FileWanted>, UnboundedReceiver<InlineWanted>),
     ),
+    (opened_messages, arrived): (UnboundedReceiver<MessageId>, Arc<Notify>),
     reports: UnboundedSender<Report>,
 ) {
     let account = submission.account.id;
@@ -451,6 +471,7 @@ async fn run(
             // A failure brings no mail, and filing would sign in to the server that sync leaves alone.
             if !matches!(event, SyncEvent::Retrying { .. }) {
                 due.notify_one();
+                arrived.notify_one();
             }
             drop(reports.send(Report::Sync(account, event)));
         };
@@ -483,6 +504,18 @@ async fn run(
         };
         drop(reports.send(Report::Stopped(account, stopped(&error, &pacing))));
     };
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    let checking = check_senders(
+        &login.account,
+        (&database, &key),
+        &SystemDns,
+        opened_messages,
+        &arrived,
+        &reports,
+    );
+    // ponytail: nobody is checked on phones, as what verifies DKIM brings a resolver they can't have (Cargo.toml).
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let checking = async { drop(opened_messages) };
     tokio::join!(
         sync,
         filter_inbox(
@@ -495,6 +528,7 @@ async fn run(
         ),
         file_inbox(account, &login, (&database, &key), &due, &wake.notify, &reports),
         fetch_bodies(account, &login, &database, &key, requests, &reports),
+        checking,
         download_files(&login, (&database, &key), files),
         download_inline_images(&login, (&database, &key), inline),
         send_drafts(&login, &submission, &database, &key, (&send.0, send.1), &reports)

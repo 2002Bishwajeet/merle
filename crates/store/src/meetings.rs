@@ -162,6 +162,14 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Whether `draft`, not sent yet, says the user's answer to an invitation.
+    pub fn answers_meeting(&self, draft: u64) -> Result<bool> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT 1 FROM meeting_answers WHERE draft = ?1")?
+            .exists([draft])?)
+    }
 }
 
 pub(crate) fn note(conn: &Connection, id: MessageId, invitation: &Invitation) -> Result<()> {

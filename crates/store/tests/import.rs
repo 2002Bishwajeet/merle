@@ -303,6 +303,15 @@ fn imported_mail_belongs_to_no_account_and_queues_nothing() {
 }
 
 #[test]
+fn nobody_is_to_check_who_imported_mail_is_from() {
+    let (source, mut fixture) = source();
+    import(&mut fixture.store, source.path());
+    let due = "SELECT count(*), sum(due) FROM auth_results";
+    let due = database(&fixture).query_row(due, [], |row| Ok((row.get(0)?, row.get(1)?)));
+    assert_eq!(due.unwrap(), (3, 0));
+}
+
+#[test]
 fn imported_mail_is_found_by_its_text_and_encrypted_on_disk() {
     let (source, mut fixture) = source();
     import(&mut fixture.store, source.path());
