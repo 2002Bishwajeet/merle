@@ -193,6 +193,25 @@ struct ComposerTests {
         #expect(again.state.files.map(\.size) == [8_000_000])
     }
 
+    @Test func theFirstChoiceOfWhenToSendCounts() async throws {
+        let composer = try await Mail.withSamples().newMessage()
+        composer.typed[.to] = "nora@example.org"
+        let file = URL.temporaryDirectory.appending(path: "Long film.mov")
+        try Data(repeating: 0x20, count: 8_000_000).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        composer.attach(file)
+        let now = Task.immediate { await composer.send() }
+        #expect(composer.isSending)
+        let later = Task.immediate { await composer.send(at: .now.addingTimeInterval(86_400)) }
+        await now.value
+        await later.value
+        #expect(composer.asks)
+        #expect(composer.time == nil)
+        #expect(!composer.isSending)
+        await composer.send(at: composer.time, asItIs: true)
+        #expect(composer.isSent)
+    }
+
     @Test func aFileThatCannotBeAttachedStopsTheSending() async throws {
         let composer = try await Mail.withSamples().newMessage()
         composer.typed[.to] = "nora@example.org"

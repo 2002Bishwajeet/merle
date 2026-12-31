@@ -43,6 +43,8 @@ final class Composer: Identifiable {
     var asks = false
     /// When to send it, if not now.
     private(set) var time: Date?
+    /// Whether it is on its way out, which may wait for files. No other time can be chosen meanwhile.
+    private(set) var isSending = false
     private(set) var recipients: [Recipient] = []
     /// The addresses whose keys are being looked for online.
     private(set) var searched: Set<String> = []
@@ -233,6 +235,9 @@ final class Composer: Identifiable {
 
     /// Hands the message over to be sent, now or at `time`, unless something stops it or has to be asked first.
     func send(at time: Date? = nil, asItIs: Bool = false) async {
+        guard !isSending else { return }
+        isSending = true
+        defer { isSending = false }
         self.time = time
         await attached()
         // A file that couldn't be attached is told first.

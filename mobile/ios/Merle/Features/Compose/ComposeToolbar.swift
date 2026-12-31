@@ -17,7 +17,9 @@ struct ComposeToolbar: ToolbarContent {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        ToolbarItem(placement: .topBarTrailing) { Button("Send later", image: .calendarClock, action: sendLater) }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Send later", image: .calendarClock, action: sendLater).disabled(composer.isSending)
+        }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {
             Button(action: send) {
@@ -28,6 +30,7 @@ struct ComposeToolbar: ToolbarContent {
                 .foregroundStyle(Color.ctaInk)
             }
             .buttonStyle(.glassProminent)
+            .disabled(composer.isSending)
         }
     }
 }
