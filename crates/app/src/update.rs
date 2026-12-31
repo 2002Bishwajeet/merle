@@ -23,6 +23,7 @@ use gpui_kit::{
     WeakEntity, Window,
 };
 use jiff::tz::TimeZone;
+use rustls::crypto::aws_lc_rs;
 use tempfile::NamedTempFile;
 
 use crate::format;
@@ -210,6 +211,8 @@ fn find_newest(current: &Version, channel: UpdateChannel, config: &Config) -> Re
 /// vouches for, so a changed manifest can't offer an older package as a newer release. Blocks, so
 /// run it off the UI thread. The requests carry no version, platform or other identifier.
 fn find(current: &Version, config: Config) -> Result<Option<Update>, Error> {
+    // cargo-packager-updater's own, `ring`, has no quantum-safe key exchange. Set already from the second check on.
+    aws_lc_rs::default_provider().install_default().ok();
     let signed = signed_release(&config)?;
     if !newer(current, &signed.version) {
         return Ok(None);
@@ -1484,6 +1487,15 @@ mod tests {
         let update = find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
         assert!(update.is_some());
         assert_eq!(std::env::vars_os().collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn a_check_offers_a_quantum_safe_key_exchange_first() {
+        let signer = Signer::new();
+        let server = release("0.4.0", signer.sign(PACKAGE), PACKAGE);
+        find(&version("0.1.0"), server.config(&signer.public_key())).unwrap();
+        let used = rustls::crypto::CryptoProvider::get_default().expect("the check chose one");
+        assert_eq!(used.kx_groups[0].name(), rustls::NamedGroup::X25519MLKEM768);
     }
 
     #[test]

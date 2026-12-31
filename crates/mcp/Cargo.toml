@@ -40,7 +40,7 @@ quick-xml = "0.41"
 # Checks what a passkey signed (#380).
 ring = "0.17"
 rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
