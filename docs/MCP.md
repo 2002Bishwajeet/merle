@@ -372,7 +372,7 @@ an `Origin`, or for another host, is refused.
 
 A message encrypted to an RSA key is not decrypted over HTTP, whatever the settings say: the server still uses a
 library for S/MIME whose RSA takes a time that could tell a caller about the key. OpenPGP keys on Curve25519,
-which Merle makes, and on P-256, P-384 and P-521 are decrypted. Keys of any other kind are not.
+with or without the quantum-safe subkey that Merle's have, and on P-256, P-384 and P-521 are decrypted. Keys of any other kind are not.
 
 ## From elsewhere, through a gateway
 
