@@ -1553,6 +1553,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn what_is_opened_while_the_neighbour_is_read_stays_in_front(cx: &mut TestAppContext) {
+        let opened = Opened::new(cx, SIZES[0], |_| {}).await;
+        let first = opened.compose(cx, "Lisbon", "At noon");
+        let second = opened.compose(cx, "Lunch", "At one");
+        opened.press(cx, &["ctrl-tab"]);
+        cx.update_window(opened.window, |_, window, cx| window.click("compose-close", cx))
+            .unwrap();
+        cx.update_window(opened.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("c", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let front = opened.front(cx).expect("a new message is open");
+        assert!(
+            ![first, second].contains(&front),
+            "the neighbour isn't put over it"
+        );
+        assert_eq!(opened.open(cx), [second, front]);
+    }
+
+    #[gpui_kit::test]
     async fn typing_while_the_draft_is_kept_for_a_switch_is_kept_too(cx: &mut TestAppContext) {
         let opened = Opened::new(cx, SIZES[0], |_| {}).await;
         let first = opened.compose(cx, "Lisbon", "At noon");

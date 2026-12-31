@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use engine::{Account, AccountId, BookContact, ContactId, Secret};
-use gpui_kit::{AppContext as _, Context, Task};
+use gpui_kit::{AppContext as _, Context, Task, TaskExt as _};
 use mail_service::contacts::{self, Error};
 use mail_store::{BookImport, KeptContact, Store};
 
@@ -55,7 +55,7 @@ impl Mail {
     }
 
     /// Adds `contact`, or makes the changes since `edited` was read to that one. It is added too if that one
-    /// is gone by now, as when its server deleted it.
+    /// is gone by now, as when its server deleted it. The addresses that are new are of someone the user knows.
     pub(crate) fn save_contact(
         &mut self,
         edited: Option<&KeptContact>,
@@ -74,6 +74,13 @@ impl Mail {
             }
             None => self.store.add_to_book(contact),
         };
+        if saved.is_ok() {
+            let had = edited.map_or(&[][..], |edited| &edited.contact.emails);
+            let is_new = |email: &&String| !had.iter().any(|had| had.eq_ignore_ascii_case(email));
+            for email in contact.emails.iter().filter(is_new) {
+                self.know_sender(email.clone(), cx).detach_and_log_err(cx);
+            }
+        }
         self.contacts_edited(cx);
         saved.map_err(said)
     }

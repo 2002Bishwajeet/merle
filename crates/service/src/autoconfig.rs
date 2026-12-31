@@ -44,6 +44,12 @@ impl Default for HttpNet {
     }
 }
 
+/// A resolver with the system's settings as they are now: a laptop changes networks.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+pub(crate) fn system_resolver() -> Option<hickory_resolver::TokioResolver> {
+    hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()
+}
+
 impl Net for HttpNet {
     fn get(&self, url: &str) -> Option<String> {
         let agent = if url.starts_with("https://") {
@@ -72,7 +78,6 @@ impl Net for HttpNet {
 
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     fn mx(&self, domain: &str) -> Option<String> {
-        use hickory_resolver::Resolver;
         use hickory_resolver::proto::rr::RData;
 
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -80,7 +85,7 @@ impl Net for HttpNet {
             .build()
             .ok()?;
         runtime.block_on(async {
-            let resolver = Resolver::builder_tokio().ok()?.build().ok()?;
+            let resolver = system_resolver()?;
             let lookup = tokio::time::timeout(TIMEOUT, resolver.mx_lookup(format!("{domain}.")))
                 .await
                 .ok()?

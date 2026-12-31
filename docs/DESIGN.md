@@ -19,7 +19,7 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
 3. **Unread is read at a glance.** Unread rows set the sender and subject at 600 in `ink`, and read rows at 400. The dot is a second cue, not the only one.
 4. **Keyboard everything, quietly.** Every action has a key, and the mouse is optional. Keys are shown in three places only: the command palette (Ctrl/Cmd-K), menus, and the keyboard sheet that `?` opens. Buttons, fields, tooltips, toasts and empty pages don't show them, unless `Show keys on buttons` is on in Settings › Appearance; it is off by default (owner, 25 Dec 2026). See Keys.
 5. **Instant.** Every interaction responds within one frame from local state, and the network catches up in the background. No spinners for local actions. Sync shows real counts, never a bare "Syncing…".
-6. **Trust is visible when it means something.** Encrypted or signed mail shows a trust line in the reader header ("Encrypted · Signed by Alice"). A failed or unverified signature shows in `error`, or with a warning glyph, plus its action. Plain mail shows no trust line at all, because a line that is always there teaches people to ignore it. Blocked remote content shows a quiet one-line bar, not a warning.
+6. **Trust is visible when it means something.** Encrypted or signed mail shows a trust line in the reader header ("Encrypted · Signed by Alice"). A failed or unverified signature shows in `error`, or with a warning glyph, plus its action. Mail whose sender was checked shows who they are ("Known sender · alice@example.org · Signed by example.org"), and in `error` when it isn't as the user knows them. Plain mail nobody checked shows no line at all, because a line that is always there teaches people to ignore it. Blocked remote content shows a quiet one-line bar, not a warning.
 7. **Agents are visible too.** Drafts or actions made through MCP carry a small "via agent" marker, and the activity log is one click away.
 8. **Placed space, not leftover space.** Content columns have a maximum width (reader body 640 px, settings column 720 px). Controls sit next to their labels, never 1,000 px away.
 
@@ -92,7 +92,8 @@ This file sets the product-level choices. Everything else follows GPUI Kit's Des
     - "to me" or the recipients in `mute` below the name;
     - the date right-aligned in `mute`: "Today, 08:49".
   - Unsubscribe is a quiet text button next to the sender.
-- **Trust line**, only for encrypted or signed mail, under the sender. It reads "Encrypted · Signed by Alice", in `ok` with a seal glyph. A failed signature is in `error` at 500, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line. When none of the user's keys opens a message to a Homebase account, the small outline button `Get the new key from Homebase` is under the line; it reads "Asking Homebase…" meanwhile, and a second click starts over.
+- **Sender line**, once who the mail is from was checked, under the sender: how far the sender is known, the whole address, and the domain that signed for it. "Verified key" and "Known sender" are in `ok` with a seal glyph; "Domain confirmed", "Sent automatically" and "Domain not confirmed" in `mute` with an info glyph; "Not as you know this sender" and "Probably forged" in `error` at 500. Its tooltip says what DKIM came to, and that SPF isn't checked locally. The user's own mail has none, unless it is forged.
+- **Trust line**, only for encrypted or signed mail, under that. It reads "Encrypted · Signed by Alice", in `ok` with a seal glyph. A failed signature is in `error` at 500, and a "key not verified" state is in `mute` with a warning glyph and a `Review key` button on the same line. When none of the user's keys opens a message to a Homebase account, the small outline button `Get the new key from Homebase` is under the line; it reads "Asking Homebase…" meanwhile, and a second click starts over.
 - **Column.** Everything in the reader starts at one left edge, 36 px in, under the toolbar's first icon. The column is at most 836 px wide, its sides included, and stays at the left of a wide window.
 - **Body.** 15 px, 1.7 line height, max 640 px (about 70 characters). Mail that sets its own colours sits on a white card, 12 px round with a 1 px `line` edge, which reaches 12 px past the column so its text keeps the column's edge.
 - **Thread.** The other messages of a thread fold to 56 px lines, split by 1 px `line` rules: avatar, sender at 500 (600 unread), how it starts, and when. Earlier ones come between the subject and the sender, later ones under the body. Over four messages, only the first and the last two are listed, around "3 more messages".
@@ -211,7 +212,8 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
 - a `field` band, "Email carries no photo, so each person's app looks for one.", with two circles as others see them: `Apps that ask Gravatar`, `Everyone else`. A circle is the photo only where Merle knows it is there, and the letter otherwise;
 - `On Gravatar` ("Found for this address. Change it at gravatar.com.", or "Not found." or "Not looked up yet." with `Look now`). Merle puts no photo in the user's key: Autocrypt has no room for one and public key directories strip it (`docs/PRIOR-ART.md`, "Photos inside OpenPGP keys");
 - `Contacts` ("Keep your contacts in step with this account's address book." with `Sync contacts`, then "In step with mail.example.org. Last synced 08:52." with `Stop syncing` and `Sync now`). The field for a server of its own shows only once the usual one has no address book. An account signed in with OAuth has no such row;
-- `Servers and password…`, `Test the connection`, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button.
+- `Servers and password…`, `Test the connection` with how it went under it, and at the end `Remove…` in `error`, which asks in a dialog that names the account, with a solid `error` button;
+- who tells the user who the account's mail is from, nobody at first: a server that seems to check it, with `Trust it`; and folded behind `How senders are checked`, the switch `Look up signing keys`, which says that the network learns whom they get mail from, and the names of the servers trusted, as chips.
 
 `Add account` and `Import mail…` are the last rows.
 
@@ -232,6 +234,7 @@ It opens in the sheet, with the shell kept and the sidebar replaced by the setti
   - `Ask for each message`: "Senders can't see that you opened their mail. This is how Merle comes."
   - `Always load`: "Senders can see when you open their mail, and your IP address." It applies at once, to the open message too. Senders allowed before are kept for when the user goes back to asking.
 - `Logos of companies`: "Asks the company's own domain, only when its mail proves it came from there." Off by default.
+- `Senders you know`, the last first: the address over how the user knows them and since when ("You wrote to them · since 3 December"), with `Remove`, and a field to add one. Five show; the rest scroll.
 - Junk mail: the filter on this computer, and trusting the server's; per account once there are several.
 - `Wait before downloading`, with its size.
 

@@ -226,7 +226,7 @@ They go through the same queue as the app's own actions: the store shows the cha
 the app makes it on the IMAP server once it is online. A POP3 account's mailboxes are local, so
 only the local copy changes. `move` takes a mailbox of each message's own account by name, as
 `list_mailboxes` shows it, or `archive` for the account's Archive mailbox; it moves only to
-mailboxes agents see, and never into Junk or Trash. `trash` moves messages to the account's
+mailboxes agents see, and never into Junk, Trash or Sent, whose mail counts as the user's own. `trash` moves messages to the account's
 Trash, even where agents don't see it, and a message already there stays. Agents never delete: no tool expunges or sets
 `\Deleted`. Only `\Seen`, `\Flagged` and user keywords change; a keyword is an IMAP atom of at most
 64 characters, and system flags, junk keywords (`$Junk`, `$NotJunk`, `Junk`, `NonJunk`,
@@ -245,7 +245,7 @@ tool off for the account, or took the account to Nothing or hid a mailbox the me
 it is refused (`tool_off`) and changes nothing.
 
 A refused change answers with JSON: `refused` is one of `tool_off`, `agents_off`,
-`too_many_messages`, `no_such_message`, `not_synced`, `no_visible_mailbox`, `junk`, `use_trash`,
+`too_many_messages`, `no_such_message`, `not_synced`, `no_visible_mailbox`, `junk`, `sent`, `use_trash`,
 `system_flag`, `bad_keyword`, `reserved_keyword`, `rate_limited`, `no_such_change`,
 `already_undone` or `cannot_undo`, and `message` says why. Over a limit it also has `retry_at`
 and `retry_after_seconds`.

@@ -24,8 +24,8 @@ WITHOUT_TEXTS = {
 }
 # Names, and what is typed or read by a program: the same in every language.
 IN_EVERY_LANGUAGE = {
-    "Merle", "Merle ", "merle", "Homebase", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "example.org", "List-Id",
-    "{} MB", "{} KB", "Ctrl Z", "© 2026 Merle contributors · AGPL-3.0-or-later",
+    "Merle", "Merle ", "merle", "Homebase", "Inter", "Autocrypt", "HTML", "TLS", "STARTTLS", "name@example.org", "example.org",
+    "mx.example.org", "List-Id", "{} MB", "{} KB", "Ctrl Z", "© 2026 Merle contributors · AGPL-3.0-or-later",
 }
 # Literals by file that no screen shows: ids, key contexts, protocols, the log.
 NOT_SHOWN = {
