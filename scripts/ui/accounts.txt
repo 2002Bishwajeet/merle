@@ -2,13 +2,13 @@
 # its tooltip and menu; that account open in Settings (#681), with its Gravatar found, with no name
 # and with an address of 60 characters, whose Gravatar was never looked up; then five accounts, in
 # the menu and in Settings, each in another state, one of them given another name in its open row,
-# then with how its senders are checked unfolded; the page for a new password, whose server no
-# lookup finds; editing an account; and adding one, which asks for the address, then signs in with a
-# password, at Google (its button under the pointer, and while the browser is open), at Microsoft,
-# at servers that have to be checked first or at ones typed in, over IMAP or POP3; a sixth account,
-# whose POP3 mailbox another app holds; and ten accounts in Settings, the last one open. The mail of
-# an account that is in shows in fixture/alice.txt. At 1280x800, then at 900x700 without the
-# etching. Light and dark.
+# then with how its senders are checked unfolded; two senders made known in Settings › Inbox; the
+# page for a new password, whose server no lookup finds; editing an account; and adding one, which
+# asks for the address, then signs in with a password, at Google (its button under the pointer, and
+# while the browser is open), at Microsoft, at servers that have to be checked first or at ones
+# typed in, over IMAP or POP3; a sixth account, whose POP3 mailbox another app holds; and ten
+# accounts in Settings, the last one open. The mail of an account that is in shows in
+# fixture/alice.txt. At 1280x800, then at 900x700 without the etching. Light and dark.
 resize 1280x800
 seed 30
 status refused
@@ -129,6 +129,21 @@ wait 300
 screenshot accounts-06-junk-dark.png
 appearance light
 screenshot accounts-06-junk-light.png
+click known-sender-address
+type bob@example.net
+click known-sender-add
+wait-idle
+expect known-bob@example.net
+click known-sender-address
+type carol@example.net
+click known-sender-add
+wait-idle
+expect known-carol@example.net
+expect-gone failed/known-senders
+screenshot accounts-06-known-light.png
+appearance dark
+screenshot accounts-06-known-dark.png
+appearance light
 click settings/Accounts
 click fix-account-1
 wait-idle
