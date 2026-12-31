@@ -308,7 +308,9 @@ impl Editor {
     /// The offset nearest to `position` in the window.
     pub fn offset_at(&self, position: Point<Pixels>) -> usize {
         let layout = self.layout.as_ref();
-        layout.map_or(0, |layout| layout.offset_at(position - self.text_origin))
+        let offset = layout.map_or(0, |layout| layout.offset_at(position - self.text_origin));
+        // The text may have changed since it was laid out.
+        self.document.as_str().floor_char_boundary(offset)
     }
 
     /// Where the caret is drawn in the window.
@@ -429,8 +431,7 @@ impl Editor {
         self.selection = anchor.min(head)..anchor.max(head);
         self.reversed = head < anchor;
         self.step = None;
-        self.composed = None;
-        self.stale = true;
+        self.stale |= self.composed.take().is_some();
         self.moved(cx);
     }
 
@@ -630,7 +631,8 @@ impl Editor {
         }
         self.remember(false);
         if action.shift && !self.plain {
-            self.put(self.selection.clone(), &LINE_BREAK.to_string().into(), cx);
+            let with = self.written(&LINE_BREAK.to_string(), &self.selection);
+            self.put(self.selection.clone(), &with, cx);
             return;
         }
         let typing = self.typing.take();
@@ -1172,6 +1174,7 @@ impl Editor {
 
 #[cfg(test)]
 mod tests {
+    use engine::document::Mark;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, Entity, TestAppContext, WindowOptions};
 
@@ -1295,6 +1298,19 @@ mod tests {
         );
         press(window, &["home", "up", "up", "home", "backspace"], cx);
         assert!(html(&editor, cx).starts_with("<p>milk</p>\n<ol>\n<li>eggs"));
+
+        // What is typed after either is bold when what was typed before it is.
+        for (enter, expected) in [
+            ("enter", "<p><strong>one</strong><br>\n<strong>two</strong></p>\n"),
+            ("shift-enter", "<p><strong>one<br>\ntwo</strong></p>\n"),
+        ] {
+            press(window, &[SELECT_ALL, "backspace"], cx);
+            cx.update(|cx| editor.update(cx, |editor, cx| editor.toggle_style(Style::Bold, cx)));
+            write(window, "one", cx);
+            press(window, &[enter], cx);
+            write(window, "two", cx);
+            assert_eq!(html(&editor, cx), expected);
+        }
     }
 
     #[gpui_kit::test]
@@ -1382,6 +1398,95 @@ mod tests {
         assert_eq!(drawn(window, &editor, cx), [text("Hé かな")]);
         press(window, &[command!("z")], cx);
         assert_eq!(drawn(window, &editor, cx), [text("Hé ")]);
+    }
+
+    #[gpui_kit::test]
+    async fn marks_are_drawn_on_every_line_they_reach(cx: &mut TestAppContext) {
+        let marks = [
+            (0, 13, Style::Bold),
+            (2, 5, Style::Italic),
+            (8, 11, Style::Italic),
+        ];
+        let marks = marks.map(|(start, end, style)| Mark { start, end, style });
+        let written = "one two\nthree\nfour https://a.example".to_owned();
+        let document = Document::from_parts(written, Vec::new(), marks.into());
+        let (window, editor) = opened(document, cx).await;
+        let run = |text: &str, bold, italic, link| Drawn::Text {
+            text: text.to_owned(),
+            bold,
+            italic,
+            link,
+        };
+        assert_eq!(
+            drawn(window, &editor, cx),
+            [
+                run("on", true, false, false),
+                run("e t", true, true, false),
+                run("wo", true, false, false),
+                run("thr", true, true, false),
+                run("ee", true, false, false),
+                run("four ", false, false, false),
+                run("https://a.example", false, false, true),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn the_text_is_laid_out_again_only_when_it_looks_different(cx: &mut TestAppContext) {
+        let (window, editor) = opened("Hé ", cx).await;
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.select(0, 1, cx);
+                assert!(!editor.stale);
+                editor.replace_and_mark_text_in_range(None, "か", None, window, cx);
+            });
+        })
+        .unwrap();
+        frame(window, cx);
+        cx.update(|cx| {
+            editor.update(cx, |editor, cx| {
+                assert!(!editor.stale);
+                editor.move_to_end(cx);
+                assert!(editor.stale, "what was composed is underlined no more");
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn the_mouse_can_move_over_text_that_was_shortened_since_it_was_drawn(cx: &mut TestAppContext) {
+        let (window, editor) = opened("one two three", cx).await;
+        cx.update_window(window, |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                let end = editor.bounds_at(editor.value().len()).unwrap().center();
+                let start = editor.bounds_at(0).unwrap().center();
+                let press = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: start,
+                    click_count: 1,
+                    ..MouseDownEvent::default()
+                };
+                editor.mouse_down(&press, window, cx);
+                editor.dragged_to(end, cx);
+                assert_eq!(editor.selected_range(), 0..13);
+                // Three bytes each, so the end of the old text is within one of them.
+                editor.replace_text_in_range(None, "かなかなか", window, cx);
+                editor.dragged_to(end, cx);
+                assert_eq!(editor.selected_range(), 0..12);
+                editor.replace_text_in_range(None, "", window, cx);
+                editor.dragged_to(end, cx);
+                assert_eq!(editor.selected_range(), 0..3);
+                editor.mouse_down(
+                    &MouseDownEvent {
+                        position: end,
+                        click_count: 2,
+                        ..press
+                    },
+                    window,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

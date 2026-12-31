@@ -1,6 +1,7 @@
 //! Where each line of the text is drawn: shaped, wrapped to the width, and placed under the one before it.
 
 use std::collections::HashMap;
+use std::iter::Peekable;
 use std::ops::Range;
 
 use engine::document::{Block, Document, LINE_BREAK, Style};
@@ -138,36 +139,80 @@ fn rows_high(rows: usize, line_height: Pixels) -> Pixels {
     line_height * f32::from(u16::try_from(rows).unwrap_or(u16::MAX))
 }
 
-/// The runs of the bytes `part` of `document`, one for each stretch that looks the same.
-fn runs(
-    document: &Document,
-    part: &Range<usize>,
-    block: Block,
-    overlays: &Overlays<'_>,
-    look: &Look,
-) -> Vec<TextRun> {
-    let touches = |range: &&Range<usize>| range.start < part.end && part.start < range.end;
-    let marks: Vec<_> = document
-        .marks()
-        .iter()
-        .map(|mark| (mark.start..mark.end, &mark.style))
-        .filter(|(range, _)| touches(&range))
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind<'a> {
+    Marked(&'a Style),
+    Linked,
+    Misspelt,
+    Composed,
+}
+
+/// The bytes that something is drawn over.
+#[derive(Debug)]
+struct Cover<'a> {
+    range: Range<usize>,
+    kind: Kind<'a>,
+}
+
+/// All that is drawn over `document`, by where it starts.
+fn covers<'a>(document: &'a Document, overlays: &Overlays<'a>) -> Vec<Cover<'a>> {
+    let marks = document.marks().iter().map(|mark| Cover {
+        range: mark.start..mark.end,
+        kind: Kind::Marked(&mark.style),
+    });
+    let each = |ranges: &'a [Range<usize>], kind| {
+        ranges.iter().map(move |range| Cover {
+            range: range.clone(),
+            kind,
+        })
+    };
+    let mut covers: Vec<_> = marks
+        .chain(each(overlays.links, Kind::Linked))
+        .chain(each(overlays.misspelt, Kind::Misspelt))
+        .chain(each(
+            overlays.composed.map_or(&[], std::slice::from_ref),
+            Kind::Composed,
+        ))
         .collect();
-    let links: Vec<_> = overlays.links.iter().filter(touches).collect();
-    let misspelt: Vec<_> = overlays.misspelt.iter().filter(touches).collect();
-    let composed = overlays.composed.filter(touches);
-    let mut cuts: Vec<usize> = marks
+    covers.sort_by_key(|cover| cover.range.start);
+    covers
+}
+
+/// Finds the covers of one part of the text after another without looking at all of them for each.
+struct Walk<'a, I: Iterator<Item = &'a Cover<'a>>> {
+    ahead: Peekable<I>,
+    over: Vec<&'a Cover<'a>>,
+}
+
+impl<'a, I: Iterator<Item = &'a Cover<'a>>> Walk<'a, I> {
+    /// Over `covers`, by where they start.
+    fn new(covers: impl IntoIterator<IntoIter = I>) -> Self {
+        Self {
+            ahead: covers.into_iter().peekable(),
+            over: Vec::new(),
+        }
+    }
+
+    /// The covers that reach into `part`, which starts no earlier than the last one ended.
+    fn to(&mut self, part: &Range<usize>) -> &[&'a Cover<'a>] {
+        while let Some(cover) = self.ahead.next_if(|cover| cover.range.start < part.end) {
+            self.over.push(cover);
+        }
+        self.over.retain(|cover| cover.range.end > part.start);
+        &self.over
+    }
+}
+
+/// The runs of the bytes `part` with `over` drawn over them, one for each stretch that looks the same.
+fn runs<'a>(part: &Range<usize>, block: Block, over: &[&'a Cover<'a>], look: &Look) -> Vec<TextRun> {
+    let mut cuts: Vec<usize> = over
         .iter()
-        .map(|(range, _)| range)
-        .chain(links.iter().chain(&misspelt).copied())
-        .chain(composed)
-        .flat_map(|range| [range.start, range.end])
+        .flat_map(|cover| [cover.range.start, cover.range.end])
         .map(|cut| cut.clamp(part.start, part.end))
         .chain([part.start, part.end])
         .collect();
     cuts.sort_unstable();
     cuts.dedup();
-    let covers = |range: &Range<usize>, at: usize| range.contains(&at);
     let straight = |color| UnderlineStyle {
         thickness: theme::hairline(),
         color: Some(color),
@@ -177,32 +222,29 @@ fn runs(
         Block::Quote => look.muted,
         Block::Paragraph | Block::Bullet | Block::Number => look.text,
     };
+    let mut walk = Walk::new(over.iter().copied());
     cuts.windows(2)
         .map(|cut| {
-            let at = cut[0];
-            let has = |style: &Style| {
-                marks
-                    .iter()
-                    .any(|(range, held)| *held == style && covers(range, at))
-            };
-            let linked = links.iter().any(|range| covers(range, at));
+            let over = walk.to(&(cut[0]..cut[1]));
+            let has = |kind: Kind<'_>| over.iter().any(|cover| cover.kind == kind);
+            let linked = has(Kind::Linked);
             let color = if linked { look.link } else { color };
             let mut font = look.font.clone();
-            if has(&Style::Bold) {
+            if has(Kind::Marked(&Style::Bold)) {
                 font.weight = FontWeight::SEMIBOLD;
             }
-            if has(&Style::Italic) {
+            if has(Kind::Marked(&Style::Italic)) {
                 font.style = FontStyle::Italic;
             }
-            let underline = if composed.is_some_and(|range| covers(range, at)) {
+            let underline = if has(Kind::Composed) {
                 Some(straight(color))
-            } else if misspelt.iter().any(|range| covers(range, at)) {
+            } else if has(Kind::Misspelt) {
                 Some(look.misspelt)
             } else {
                 linked.then(|| straight(color))
             };
             TextRun {
-                len: cut[1] - at,
+                len: cut[1] - cut[0],
                 font,
                 color,
                 background_color: None,
@@ -211,6 +253,18 @@ fn runs(
             }
         })
         .collect()
+}
+
+/// What `runs` are of the bytes `part` of theirs.
+fn runs_within(runs: &[TextRun], part: &Range<usize>) -> Vec<TextRun> {
+    let mut end = 0;
+    let within = runs.iter().filter_map(|run| {
+        let start = end;
+        end += run.len;
+        let len = end.min(part.end).saturating_sub(start.max(part.start));
+        (len > 0).then(|| TextRun { len, ..run.clone() })
+    });
+    within.collect()
 }
 
 impl Layout {
@@ -228,6 +282,8 @@ impl Layout {
         let mut before = before
             .filter(|before| before.width == width && before.look == look)
             .map_or_else(Vec::new, |before| before.lines);
+        let covers = covers(document, overlays);
+        let mut walk = Walk::new(&covers);
         let mut lines: Vec<Line> = document
             .lines()
             .map(|line| {
@@ -235,11 +291,10 @@ impl Layout {
                 let room = width - indent(line.block);
                 let mut images = Vec::new();
                 let mut pieces = Vec::new();
-                for mark in document.marks() {
-                    if let Style::Image { content_id, .. } = &mark.style
-                        && line.range.contains(&mark.start)
-                    {
-                        let range = mark.start - line.range.start..mark.end - line.range.start;
+                let over = walk.to(&line.range);
+                for cover in over {
+                    if let Kind::Marked(Style::Image { content_id, .. }) = cover.kind {
+                        let range = cover.range.start - line.range.start..cover.range.end - line.range.start;
                         let size = shown(super::natural_size(pictures.get(content_id)), room);
                         images.push((range.start, size));
                         pieces.push(Placed {
@@ -260,7 +315,7 @@ impl Layout {
                     height: Pixels::ZERO,
                     source: Source {
                         text: written.to_owned(),
-                        runs: runs(document, &line.range, line.block, overlays, &look),
+                        runs: runs(&line.range, line.block, over, &look),
                         images,
                     },
                     range: line.range,
@@ -286,12 +341,9 @@ impl Layout {
         for (index, line) in lines.iter_mut().enumerate() {
             line.top = top;
             if changed.contains(&index) {
-                let part =
-                    |range: &Range<usize>| range.start + line.range.start..range.end + line.range.start;
                 let shaped = shape(
-                    &line.source.text,
+                    &line.source,
                     std::mem::take(&mut line.pieces),
-                    |range| runs(document, &part(range), line.block, overlays, &look),
                     width - indent(line.block),
                     &look,
                     window,
@@ -457,15 +509,15 @@ fn rename_images(pieces: &mut [Placed], ids: Vec<Placed>) {
     }
 }
 
-/// The pieces of a line reading `text`, and how high they are together. `images` are those in it.
+/// The pieces of the line `source`, and how high they are together. `images` are those in it.
 fn shape(
-    text: &str,
+    source: &Source,
     images: Vec<Placed>,
-    runs: impl Fn(&Range<usize>) -> Vec<TextRun>,
     width: Pixels,
     look: &Look,
     window: &Window,
 ) -> (Vec<Placed>, Pixels) {
+    let text = &source.text;
     let mut pieces = Vec::new();
     let mut height = Pixels::ZERO;
     let mut place = |range: Range<usize>, tall: Pixels, piece: Piece| {
@@ -479,9 +531,10 @@ fn shape(
     };
     let place_text = |range: Range<usize>, place: &mut dyn FnMut(Range<usize>, Pixels, Piece)| {
         let shown = SharedString::from(text[range.clone()].replace(LINE_BREAK, "\n"));
+        let runs = runs_within(&source.runs, &range);
         let shaped = window
             .text_system()
-            .shape_text(shown, look.size, &runs(&range), Some(width), None);
+            .shape_text(shown, look.size, &runs, Some(width), None);
         let mut start = range.start;
         for line in shaped.unwrap_or_default() {
             let end = start + line.len();
