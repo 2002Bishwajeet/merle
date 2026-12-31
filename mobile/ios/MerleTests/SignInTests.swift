@@ -13,7 +13,7 @@ struct SignInTests {
     private func signIn(
         _ mail: Mail? = nil, finding find: @escaping @Sendable (String) async throws -> FoundServers
     ) throws -> SignIn {
-        let signIn = SignIn(mail: try mail ?? .forTests(), find: find) { Issue.record("signed in") }
+        let signIn = SignIn(mail: try mail ?? .forTests(), find: find) { _ in Issue.record("signed in") }
         signIn.path = [.address]
         signIn.typed = " bea@example.org "
         return signIn
@@ -94,7 +94,7 @@ struct SignInTests {
             mail: try .forTests(),
             find: { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) },
             enter: { _, _, _ in throw MailError.Offline(message: "offline") }
-        ) { Issue.record("signed in") }
+        ) { _ in Issue.record("signed in") }
         signIn.path = [.address]
         signIn.typed = "bea@example.org"
         await signIn.lookUp()
@@ -111,15 +111,18 @@ struct SignInTests {
         let signIn = SignIn(
             mail: try .forTests(),
             find: { [servers] _ in FoundServers(servers: servers, warning: nil, isGoogle: false) },
-            enter: { email, password, servers in entered = [email, password, servers.imapHost] }
-        ) { isSignedIn = true }
+            enter: { email, password, servers in
+                entered = [email, password, servers.imapHost]
+                return 7
+            }
+        ) { isSignedIn = $0 == 7 }
         signIn.path = [.address]
         signIn.typed = "bea@example.org"
         await signIn.lookUp()
         signIn.password = "secret"
         await signIn.signIn()
         #expect(entered == ["bea@example.org", "secret", "127.0.0.1"])
-        #expect(isSignedIn)
+        #expect(isSignedIn && signIn.account == 7)
         #expect(signIn.path == [.address, .password, .getting])
         #expect(signIn.password.isEmpty)
     }

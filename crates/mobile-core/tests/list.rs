@@ -80,6 +80,11 @@ impl Phone {
 
     /// Another account, whose Inbox has one conversation, newer than any here.
     fn add_account(&self) -> Chosen {
+        self.add_account_with("INBOX", Some(MailboxRole::Inbox))
+    }
+
+    /// Another account with one folder, which has one conversation, newer than any here.
+    fn add_account_with(&self, name: &str, role: Option<MailboxRole>) -> Chosen {
         let mut store = self.beside();
         let mut account = store.accounts().unwrap().remove(0);
         account.username = "studio@example.net".to_owned();
@@ -88,8 +93,9 @@ impl Phone {
         let samples = store.accounts().unwrap()[0].id;
         let mailboxes = store.mailboxes(samples).unwrap().into_iter();
         let mut inboxes = mailboxes.filter(|(_, mailbox)| mailbox.role == Some(MailboxRole::Inbox));
-        let (_, inbox) = inboxes.next().unwrap();
-        let inbox = store.save_mailbox(account, &inbox).unwrap();
+        let (_, mut folder) = inboxes.next().unwrap();
+        (folder.name, folder.role) = (name.to_owned(), role);
+        let folder = store.save_mailbox(account, &folder).unwrap();
         let newest = store
             .thread_messages(engine::MailboxId(first.folder), engine::ThreadId(first.thread))
             .unwrap()
@@ -106,9 +112,9 @@ impl Phone {
             envelope,
             modseq: None,
         };
-        let id = store.add_messages(inbox, &[summary]).unwrap()[0];
+        let id = store.add_messages(folder, &[summary]).unwrap()[0];
         Chosen {
-            folder: inbox.0,
+            folder: folder.0,
             thread: store.message(id).unwrap().unwrap().thread.0,
         }
     }
@@ -529,4 +535,127 @@ fn what_has_no_folder_to_go_to_yet_says_it_cannot_be_undone() {
     assert_eq!(there.len(), 1);
     let why = refused(phone.store.archive(archive, there[0].thread));
     assert_eq!(why, "It's in Archive already.");
+}
+
+fn in_order(mut chosen: Vec<Chosen>) -> Vec<Chosen> {
+    chosen.sort_by_key(|chosen| (chosen.folder, chosen.thread));
+    chosen
+}
+
+#[test]
+fn what_waits_for_the_server_is_left_out_and_said() {
+    let phone = Phone::with(10);
+    let marek = phone.from("Marek");
+    let sent = phone.folder(FolderRole::Sent);
+    let there = phone.listed(FolderRole::Sent);
+    phone.store.move_to(marek.folder, marek.thread, sent).unwrap();
+    let moving = Chosen {
+        folder: sent,
+        thread: marek.thread,
+    };
+    let both = || [&there[..], &[moving]].concat();
+    for action in [
+        ListAction::Trash,
+        ListAction::Junk,
+        ListAction::Move {
+            to: phone.folder(FolderRole::Archive),
+        },
+        ListAction::Read { read: false },
+        ListAction::Star { starred: true },
+    ] {
+        let change = phone.store.act_on(both(), &action).unwrap();
+        assert_eq!(in_order(change.changed()), in_order(there.clone()), "{action:?}");
+        phone.store.undo(&change).unwrap();
+        assert_eq!(
+            refused(phone.store.act_on(vec![moving], &action)),
+            "Still being moved on the server. Try again once that's done.",
+            "{action:?}"
+        );
+    }
+    let until = in_an_hour();
+    let change = phone.store.act_on(both(), &ListAction::Snooze { until }).unwrap();
+    assert_eq!(change.changed().len(), there.len() + 1);
+}
+
+#[test]
+fn a_mark_that_all_have_already_changes_nothing_and_is_not_said_to() {
+    let phone = Phone::with(10);
+    let all = phone.listed(FolderRole::Inbox);
+    for (action, why) in [
+        (ListAction::Read { read: true }, "Already marked as read."),
+        (ListAction::Read { read: false }, "Already marked as unread."),
+        (ListAction::Star { starred: true }, "Already starred."),
+        (ListAction::Star { starred: false }, "There is no star to remove."),
+    ] {
+        let change = phone.store.act_on(all.clone(), &action).unwrap();
+        assert_eq!(in_order(change.changed()), in_order(all.clone()), "{action:?}");
+        assert_eq!(refused(phone.store.act_on(all.clone(), &action)), why);
+    }
+}
+
+#[test]
+fn a_folder_offers_what_can_be_done_with_its_mail_and_nothing_else() {
+    for (name, role) in [
+        ("INBOX", Some(MailboxRole::Inbox)),
+        ("Sent", Some(MailboxRole::Sent)),
+        ("Drafts", Some(MailboxRole::Drafts)),
+        ("Archive", Some(MailboxRole::Archive)),
+        ("Spam", Some(MailboxRole::Junk)),
+        ("Junk", None),
+        ("Trash", Some(MailboxRole::Trash)),
+        ("Atelier", None),
+    ] {
+        // Each on a phone of its own, as what goes to a folder that isn't there yet can't be undone.
+        for action in 0..6 {
+            let phone = Phone::with(1);
+            let chosen = phone.add_account_with(name, role);
+            let mut folders = phone.store.folders().unwrap().into_iter();
+            let folder = folders.find(|folder| folder.id == chosen.folder).unwrap();
+            let elsewhere = engine::Mailbox {
+                name: "Elsewhere".to_owned(),
+                delimiter: None,
+                role: None,
+                spare_role: None,
+                sync: None,
+            };
+            let account = engine::AccountId(folder.account);
+            let to = phone.beside().save_mailbox(account, &elsewhere).unwrap().0;
+            let (action, offered) = [
+                (ListAction::Archive, folder.can_archive),
+                (ListAction::Trash, folder.can_trash),
+                (ListAction::Snooze { until: in_an_hour() }, folder.can_snooze),
+                (ListAction::Move { to }, folder.can_move),
+                (ListAction::Junk, folder.can_junk),
+                (ListAction::NotJunk, folder.can_unjunk),
+            ][action]
+                .clone();
+            match phone.store.act_on(vec![chosen], &action) {
+                Ok(_) => assert!(
+                    offered,
+                    "{action:?} is done in {name} {role:?}, but isn't offered"
+                ),
+                Err(MailError::CannotDo { why }) => assert!(!offered, "{action:?} in {name} {role:?}: {why}"),
+                Err(error) => panic!("{action:?} in {name}: {error:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_folder_counts_the_conversations_snoozed_in_it() {
+    let phone = Phone::with(10);
+    let studio = phone.add_account();
+    let snoozed = |phone: &Phone| -> Vec<(u64, u64)> {
+        let folders = phone.store.folders().unwrap().into_iter();
+        let folders = folders.map(|folder| (folder.id, folder.snoozed));
+        folders.filter(|(_, snoozed)| *snoozed > 0).collect()
+    };
+    assert!(snoozed(&phone).is_empty());
+    let all = phone.listed(FolderRole::Inbox);
+    let until = in_an_hour();
+    let chosen = vec![phone.from("Nora"), all[5], studio];
+    let change = phone.store.act_on(chosen, &ListAction::Snooze { until }).unwrap();
+    assert_eq!(snoozed(&phone), [(all[0].folder, 2), (studio.folder, 1)]);
+    phone.store.undo(&change).unwrap();
+    assert!(snoozed(&phone).is_empty());
 }

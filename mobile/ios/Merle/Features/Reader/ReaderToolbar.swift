@@ -20,10 +20,10 @@ struct ReaderToolbar: ToolbarContent {
         }
         ToolbarItemGroup(placement: .bottomBar) {
             if reader.folder.canArchive {
-                Button("Archive", image: .archive) { leave { await list.archive(reader.thread, in: reader.folder) } }
+                Button("Archive", image: .archive) { leave { await list.act(.archive, on: [reader.chosen]) } }
             }
             if reader.folder.canTrash {
-                Button("Delete", image: .trash) { leave { await list.trash(reader.thread, in: reader.folder) } }
+                Button("Delete", image: .trash) { leave { await list.act(.trash, on: [reader.chosen]) } }
             }
             Button("More", image: .ellipsis, action: more)
         }

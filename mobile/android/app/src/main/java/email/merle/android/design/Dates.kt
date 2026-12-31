@@ -9,6 +9,7 @@ import email.merle.android.R
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 // Dates, in the phone's own language and clock.
 
@@ -49,6 +50,17 @@ fun longDay(date: Instant): String = formatted(date, DateUtils.FORMAT_SHOW_DATE)
 /** "Friday, 08:00", or only "12:00" today. */
 @Composable
 fun weekdayAndTime(date: Instant): String = if (date.isToday) timeOf(date) else formatted(date, DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_SHOW_TIME)
+
+/** "today", "yesterday", "on Wednesday", "on 19 December". */
+fun dayInSentence(context: Context, date: Instant): String {
+    val day = date.atZone(ZoneId.systemDefault()).toLocalDate()
+    return when (ChronoUnit.DAYS.between(day, LocalDate.now())) {
+        0L -> context.getString(R.string.in_sentence_today)
+        1L -> context.getString(R.string.in_sentence_yesterday)
+        in 2L..6L -> context.getString(R.string.on_day, formatted(context, date, DateUtils.FORMAT_SHOW_WEEKDAY))
+        else -> context.getString(R.string.on_day, formatted(context, date, DateUtils.FORMAT_SHOW_DATE))
+    }
+}
 
 /** "Friday 1 January, 08:00", or only "12:00" today. */
 fun momentOf(context: Context, date: Instant): String =

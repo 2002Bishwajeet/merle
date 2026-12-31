@@ -8,10 +8,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,6 +32,7 @@ import email.merle.android.compose.ComposeViewModel
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Notice
 import email.merle.android.data.Words
+import email.merle.android.design.announce
 import email.merle.android.design.enter
 import email.merle.android.design.exit
 import email.merle.android.design.isLargeText
@@ -42,19 +45,24 @@ import email.merle.android.reader.ReaderViewModel
 import email.merle.android.search.SearchScreen
 import email.merle.android.search.SearchViewModel
 import email.merle.android.session.SessionViewModel
+import email.merle.android.session.refusal
+import email.merle.android.signin.SignInScreen
+import email.merle.android.signin.SignInViewModel
+import email.merle.android.tabs.TabScreen
+import email.merle.android.tabs.TabViewModel
+import email.merle.android.tabs.TabsScreen
+import email.merle.android.tabs.TabsViewModel
 import email.merle.core.AnswerKind
 import email.merle.core.FolderRole
 import email.merle.core.FoundEmail
 import email.merle.core.FoundPlace
-import email.merle.core.MailAccount
 
 /** The app's screens, and the notice over them. */
 @Composable
 fun MerleNavHost(
     mail: MailRepository,
-    account: MailAccount,
     session: SessionViewModel,
-    list: MailListViewModel = viewModel { MailListViewModel(mail, account, createSavedStateHandle()) },
+    list: MailListViewModel = viewModel { MailListViewModel(mail, createSavedStateHandle()) },
 ) {
     val nav = rememberNavController()
     val current by nav.currentBackStackEntryAsState()
@@ -64,6 +72,8 @@ fun MerleNavHost(
         nav.addOnDestinationChangedListener(heard)
         onDispose { nav.removeOnDestinationChangedListener(heard) }
     }
+    val view = LocalView.current
+    LaunchedEffect(session) { session.refused.collect { account -> session.uiState.value.refusal(account, context)?.let(view::announce) } }
     val ended = { ending: Ending ->
         nav.popBackStack()
         when (ending) {
@@ -87,11 +97,14 @@ fun MerleNavHost(
                 MailListScreen(list, session) go@{ action ->
                     // A second tap comes before the first one's screen covers the list.
                     if (nav.currentDestination?.hasRoute<MailListRoute>() == false) return@go
+                    val shown = list.uiState.value
                     val route: Any = when (action) {
                         is MailListAction.OpenDraft -> DraftRoute(action.draft.toLong())
-                        is MailListAction.Open -> conversationRoute(list.uiState.value.folder?.role, action.folder, action.thread)
-                        MailListAction.Compose -> WriteRoute
-                        MailListAction.Search -> SearchRoute(list.uiState.value.folder?.id?.toLong())
+                        is MailListAction.Open -> conversationRoute(shown.folders.firstOrNull { it.id == action.chosen.folder }?.role, action.chosen.folder, action.chosen.thread)
+                        MailListAction.Compose -> WriteRoute((shown.account ?: return@go).id.toLong())
+                        MailListAction.Search -> SearchRoute(shown.folder?.id?.toLong())
+                        MailListAction.OpenTabs -> TabsRoute
+                        MailListAction.AddAccount -> AddAccountRoute
                     }
                     nav.navigate(route) { launchSingleTop = true }
                 }
@@ -110,11 +123,12 @@ fun MerleNavHost(
                 val isLeft = current?.destination?.run { hasRoute<MailListRoute>() || hasRoute<SearchRoute>() } == true
                 val route = entry.toRoute<ReaderRoute>()
                 val reader = viewModel { ReaderViewModel(mail, route.folder.toULong(), route.thread.toULong(), route.message?.toULong()) }
-                val answer = { message: ULong, kind: AnswerKind -> nav.navigate(AnswerRoute(message.toLong(), kind)) { launchSingleTop = true } }
+                val answer = { message: ULong, kind: AnswerKind, account: ULong -> nav.navigate(AnswerRoute(message.toLong(), kind, account.toLong())) { launchSingleTop = true } }
                 ReaderScreen(reader, list, isLeft, answer) { nav.popBackStack<ReaderRoute>(inclusive = true) }
             }
-            composable<WriteRoute> {
-                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account.id) } } }, ended)
+            composable<WriteRoute> { entry ->
+                val account = entry.toRoute<WriteRoute>().account.toULong()
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account) } } }, ended)
             }
             composable<DraftRoute> { entry ->
                 val route = entry.toRoute<DraftRoute>()
@@ -131,8 +145,30 @@ fun MerleNavHost(
             }
             composable<AnswerRoute> { entry ->
                 val route = entry.toRoute<AnswerRoute>()
-                val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), route.kind, account.id) } }
+                val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), route.kind, route.account.toULong()) } }
                 ComposeScreen(answer, ended)
+            }
+            composable<AddAccountRoute> {
+                val adding = viewModel {
+                    SignInViewModel(mail, createSavedStateHandle(), isAdding = true) {
+                        session.added(it)
+                        list.openInbox(it)
+                    }
+                }
+                SignInScreen(mail, session, adding) { nav.popBackStack<AddAccountRoute>(inclusive = true) }
+            }
+            composable<TabsRoute> {
+                val open = { tab: String -> nav.navigate(TabRoute(tab)) { launchSingleTop = true } }
+                TabsScreen(viewModel { TabsViewModel(mail) }, open) { nav.popBackStack<TabsRoute>(inclusive = true) }
+            }
+            composable<TabRoute> { entry ->
+                val tab = entry.toRoute<TabRoute>().tab
+                val isLeft = current?.destination?.hasRoute<TabRoute>() == false
+                val showMail: () -> Unit = {
+                    list.openInbox(list.uiState.value.scope, tab)
+                    nav.popBackStack<TabsRoute>(inclusive = true)
+                }
+                TabScreen(viewModel { TabViewModel(mail, tab) }, list, isLeft, showMail) { nav.popBackStack<TabRoute>(inclusive = true) }
             }
         }
         // Above what is at the bottom: Compose or the reader's toolbar, or the lower bar of a message being written, which large text makes as high.

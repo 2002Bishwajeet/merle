@@ -4,7 +4,7 @@ import Observation
 /// Adding an account, a question at a time: the address, then its password, and the servers only when they can't be
 /// found or don't work.
 @MainActor @Observable
-final class SignIn {
+final class SignIn: Identifiable {
     enum Step: Hashable { case address, password, servers, getting }
     enum Field: Hashable { case email, password, imapHost, imapPort, username, smtpHost, smtpPort }
 
@@ -14,6 +14,8 @@ final class SignIn {
         let words: String
     }
 
+    /// Another account beside those there are, which skips the welcome.
+    let isAdding: Bool
     var path: [Step] = []
     var typed = ""
     var password = ""
@@ -22,24 +24,29 @@ final class SignIn {
     private(set) var found: FoundServers?
     private(set) var isBusy = false
     private(set) var failure: Failure?
+    /// The account signed in to.
+    private(set) var account: UInt64?
 
     private let find: @Sendable (String) async throws -> FoundServers
-    private let enter: (_ email: String, _ password: String, Servers) async throws -> Void
-    private let signedIn: () async throws -> Void
+    private let enter: (_ email: String, _ password: String, Servers) async throws -> UInt64
+    private let signedIn: (UInt64) async throws -> Void
 
     init(
         mail: Mail,
+        isAdding: Bool = false,
         find: @escaping @Sendable (String) async throws -> FoundServers = { email in
             try await blocking { try findServers(email: email) }
         },
-        enter: ((_ email: String, _ password: String, Servers) async throws -> Void)? = nil,
-        signedIn: @escaping () async throws -> Void
+        enter: ((_ email: String, _ password: String, Servers) async throws -> UInt64)? = nil,
+        signedIn: @escaping (UInt64) async throws -> Void
     ) {
+        self.isAdding = isAdding
         self.find = find
-        self.enter = enter ?? { _ = try await mail.signIn(email: $0, password: $1, servers: $2) }
+        self.enter = enter ?? { try await mail.signIn(email: $0, password: $1, servers: $2) }
         self.signedIn = signedIn
     }
 
+    private var step: Step? { path.last ?? (isAdding ? .address : nil) }
     var domain: String { email.split(separator: "@").last.map(String.init) ?? "" }
 
     /// Looks up the servers of the address typed. Ones that the network could have forged are shown before a password
@@ -48,7 +55,7 @@ final class SignIn {
         await attempt {
             let email = try checkEmail(typed: typed)
             let found = try await find(email)
-            guard path.last == .address else { return }
+            guard step == .address else { return }
             if email != self.email { password = "" }
             self.email = email
             self.found = found
@@ -62,15 +69,17 @@ final class SignIn {
     func signIn() async {
         await attempt {
             let servers = try checkForm(email: email, password: password, form: form, found: found?.servers)
+            let account: UInt64
             do {
-                try await enter(email, password, servers)
+                account = try await enter(email, password, servers)
             } catch {
                 if case MailError.Offline = error { throw error }
                 if path.last != .servers { path.append(.servers) }
                 throw error
             }
             password = ""
-            try await signedIn()
+            self.account = account
+            try await signedIn(account)
             path.append(.getting)
         }
     }

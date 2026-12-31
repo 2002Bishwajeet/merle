@@ -38,6 +38,8 @@ import email.merle.android.signin.typed
 import email.merle.core.FolderRole
 import email.merle.core.FoundServers
 import email.merle.core.Listed
+import email.merle.core.MailAccount
+import email.merle.core.Person
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -113,11 +115,11 @@ class MerleAppTest {
         app.waitUntil(SLOW) { list.uiState.value.folder != null }
         app.runOnUiThread { list.choose(list.uiState.value.folders.first { it.role == FolderRole.SENT }) }
         val reader = ReaderViewModel(mail, inbox, thread)
-        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft = false, { _, _ -> }) {} } }
+        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft = false, { _, _, _ -> }) {} } }
         app.waitFor(hasContentDescription("Archive"))
         app.onNodeWithContentDescription("Archive").performClick()
         app.waitUntil(SLOW) { list.uiState.value.notice != null }
-        assertEquals(Words.Own(R.string.archived), list.uiState.value.notice?.words)
+        assertEquals(Words.Counted(R.plurals.archived, 1), list.uiState.value.notice?.words)
         assertFalse(thread in runBlocking { mail.read { it.conversations(inbox, null) } }.map(Listed::id))
     }
 
@@ -128,7 +130,7 @@ class MerleAppTest {
         val reader = ReaderViewModel(mail, inbox, runBlocking { mail.read { it.conversations(inbox, null).first().id } })
         val list = runBlocking { mail.list() }
         var isLeft by mutableStateOf(false)
-        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft, { _, _ -> }) {} } }
+        app.setContent { MerleTheme { ReaderScreen(reader, list, isLeft, { _, _, _ -> }) {} } }
         assertTrue(app.runOnIdle { reader.viewModelScope.isActive })
         isLeft = true
         assertFalse(app.runOnIdle { reader.viewModelScope.isActive })
@@ -137,9 +139,10 @@ class MerleAppTest {
     @Test
     fun anInboxThatNeverSyncedSaysWhy() {
         var isAsked = false
-        val state = MailListUiState()
-        app.setContent { MerleTheme { MailListContent(state, Link.Refused(Words.Said("refused"))) { isAsked = it == MailListAction.SignInAgain } } }
-        app.onNodeWithText("refused").assertIsDisplayed()
+        val accounts = listOf(MailAccount(1u, Person("Bea", "bea@example.org", "B", 0u)))
+        val state = MailListUiState(accounts, scope = 1u)
+        app.setContent { MerleTheme { MailListContent(state, sessionOf(accounts, Link.NoPassword(Words.Said("no password")))) { isAsked = it == MailListAction.SignInAgain(1u) } } }
+        app.onNodeWithText("no password").assertIsDisplayed()
         app.onNodeWithText("Sign in again").performClick()
         assertTrue(app.runOnIdle { isAsked })
     }

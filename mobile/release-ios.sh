@@ -3,7 +3,9 @@
 # some minutes later. The build number is the number of commits, so a later commit is a later build.
 #   mobile/release-ios.sh check     an unsigned archive, to see that it builds and how large it is
 #   mobile/release-ios.sh upload    needs APP_STORE_CONNECT_API_KEY_ID and APP_STORE_CONNECT_ISSUER_ID, and that key's
-#                                   file in ~/.appstoreconnect/private_keys
+#                                   file in ~/.appstoreconnect/private_keys; here, the team's Apple Distribution
+#                                   certificate and the profile "Merle App Store", as an App Manager's key can't use the
+#                                   certificates Apple keeps
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 what=${1:?check or upload}

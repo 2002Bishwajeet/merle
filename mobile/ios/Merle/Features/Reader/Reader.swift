@@ -51,6 +51,8 @@ final class Reader {
         return [parts[0], .more(folded - 2)] + parts[(folded - 1)...]
     }
 
+    var chosen: Chosen { Chosen(folder: folder.id, thread: thread) }
+
     var newest: OpenedMessage? { conversation?.messages.last.flatMap { opened[$0.id] } }
 
     /// The newest email in this folder, which says what can be done with the conversation here. The user's own answer

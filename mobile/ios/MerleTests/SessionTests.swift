@@ -6,13 +6,13 @@ import Testing
 @MainActor
 struct SessionTests {
     private func signedIn() async throws -> Session {
-        let session = Session { try await Mail.withSamples(20) }
+        let session = Session(kept: .ofNobody()) { try await Mail.withSamples(20) }
         await session.load()
         return session
     }
 
     @Test func aPhoneWithoutAnAccountIsWelcomed() async {
-        let session = Session { try Mail.forTests() }
+        let session = Session(kept: .ofNobody()) { try Mail.forTests() }
         await session.load()
         guard case .signedOut = session.phase else {
             Issue.record("\(session.phase)")
@@ -31,7 +31,7 @@ struct SessionTests {
     }
 
     @Test func aStoreThatCannotOpenSaysWhy() async {
-        let session = Session { try Mail.forTests(key: Data(count: 5)) }
+        let session = Session(kept: .ofNobody()) { try Mail.forTests(key: Data(count: 5)) }
         await session.load()
         guard case .failed(let reason) = session.phase else {
             Issue.record("the store opened with a short key")
@@ -124,7 +124,7 @@ struct SessionTests {
         let session = try await signedIn()
         session.isOnScreen(true)
         for _ in 0..<100 where session.link == .connecting { try await Task.sleep(for: .milliseconds(50)) }
-        guard case .refused(let reason) = session.link else {
+        guard case .noPassword(let reason) = session.link else {
             Issue.record("\(session.link)")
             return
         }

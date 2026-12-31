@@ -2,7 +2,7 @@
 //! The snoozes are kept here, so they survive restarts; the server only sees the
 //! [`engine::SNOOZED`] keyword, queued with each change in the same transaction.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use engine::{
@@ -19,6 +19,19 @@ use crate::{Result, Store};
 /// from a query that joins `mailbox_messages c` to `mailboxes b`.
 const COPY_COLUMNS: &str = "b.account_id, b.name, b.uid_validity, c.uid, b.keywords";
 
+/// The copies of the messages of a thread in a mailbox. The `+` keeps SQLite from going through the whole mailbox for
+/// them.
+const IN_THREAD: &str = "+c.mailbox_id = ?1 AND m.thread_id = ?2";
+
+const SNOOZE: &str = "INSERT OR REPLACE INTO snoozed (message_id, mailbox_id, until)
+     SELECT c.message_id, c.mailbox_id, ?3 FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+     WHERE +c.mailbox_id = ?1 AND m.thread_id = ?2";
+
+const SNOOZES: &str = "SELECT DISTINCT c.message_id, s.until
+     FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
+     LEFT JOIN snoozed s ON s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id
+     WHERE +c.mailbox_id = ?1 AND m.thread_id = ?2 ORDER BY c.message_id";
+
 /// A copy whose snooze changes, for the server to hear about.
 pub(crate) struct Copy {
     account: AccountId,
@@ -34,17 +47,8 @@ impl Store {
     /// [`Store::snoozed`] and carry [`SNOOZED`] on the server. Snoozing again moves the time.
     pub fn snooze(&mut self, mailbox: MailboxId, thread: ThreadId, until: SystemTime) -> Result<()> {
         let tx = self.write()?;
-        tx.execute(
-            "INSERT OR REPLACE INTO snoozed (message_id, mailbox_id, until)
-             SELECT c.message_id, c.mailbox_id, ?3 FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             WHERE c.mailbox_id = ?1 AND m.thread_id = ?2",
-            params![mailbox.0, thread.0, unix_seconds(until)],
-        )?;
-        let copies = copies(
-            &tx,
-            "c.mailbox_id = ?1 AND m.thread_id = ?2",
-            params![mailbox.0, thread.0],
-        )?;
+        tx.execute(SNOOZE, params![mailbox.0, thread.0, unix_seconds(until)])?;
+        let copies = copies(&tx, IN_THREAD, params![mailbox.0, thread.0])?;
         tell_server(&tx, &copies, StoreMode::Add, &snoozed_keyword())?;
         tx.commit()?;
         Ok(())
@@ -75,11 +79,7 @@ impl Store {
         mailbox: MailboxId,
         thread: ThreadId,
     ) -> Result<Vec<(MessageId, Option<SystemTime>)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT c.message_id, s.until FROM mailbox_messages c JOIN messages m ON m.id = c.message_id
-             LEFT JOIN snoozed s ON s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id
-             WHERE c.mailbox_id = ?1 AND m.thread_id = ?2 ORDER BY c.message_id",
-        )?;
+        let mut stmt = self.conn.prepare_cached(SNOOZES)?;
         let snoozes = stmt.query_map(params![mailbox.0, thread.0], |row| {
             let until: Option<u64> = row.get(1)?;
             let until = until.map(|secs| UNIX_EPOCH + Duration::from_secs(secs));
@@ -171,19 +171,29 @@ impl Store {
         for (thread, mailbox, _) in &due {
             by_mailbox.entry(*mailbox).or_default().push(*thread);
         }
-        let mut rows = Vec::new();
+        let mut rows = HashMap::new();
         for (mailbox, threads) in by_mailbox {
-            rows.extend(self.rows(mailbox, &threads, true)?);
+            let there = self.rows(mailbox, &threads, true)?.into_iter();
+            rows.extend(there.map(|row| ((row.thread, row.mailbox), row)));
         }
         Ok(due
             .into_iter()
             .filter_map(|(thread, mailbox, until)| {
-                let row = rows
-                    .iter()
-                    .find(|row| row.thread == thread && row.mailbox == mailbox)?;
-                Some((row.clone(), UNIX_EPOCH + Duration::from_secs(until)))
+                let row = rows.remove(&(thread, mailbox))?;
+                Some((row, UNIX_EPOCH + Duration::from_secs(until)))
             })
             .collect())
+    }
+
+    /// How many threads are snoozed in each mailbox that has any.
+    pub fn snoozed_counts(&self) -> Result<BTreeMap<MailboxId, usize>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT s.mailbox_id, count(DISTINCT m.thread_id) FROM snoozed s
+             JOIN mailbox_messages c ON c.message_id = s.message_id AND c.mailbox_id = s.mailbox_id
+             JOIN messages m ON m.id = s.message_id GROUP BY s.mailbox_id",
+        )?;
+        let counts = stmt.query_map([], |row| Ok((MailboxId(row.get(0)?), row.get(1)?)))?;
+        Ok(counts.collect::<rusqlite::Result<_>>()?)
     }
 }
 
@@ -194,15 +204,19 @@ fn snoozed_keyword() -> Flags {
     }
 }
 
-/// The snoozed copies matching `filter`, over `snoozed s`, `mailbox_messages c` and `messages m`
-/// (`s` joined on the left, so `filter` may name copies not snoozed yet).
-pub(crate) fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> Result<Vec<Copy>> {
-    let mut stmt = tx.prepare_cached(&format!(
+fn copies_sql(filter: &str) -> String {
+    format!(
         "SELECT {COPY_COLUMNS} FROM mailbox_messages c
          JOIN messages m ON m.id = c.message_id JOIN mailboxes b ON b.id = c.mailbox_id
          LEFT JOIN snoozed s ON s.message_id = c.message_id AND s.mailbox_id = c.mailbox_id
          WHERE {filter} ORDER BY b.id, c.uid"
-    ))?;
+    )
+}
+
+/// The snoozed copies matching `filter`, over `snoozed s`, `mailbox_messages c` and `messages m`
+/// (`s` joined on the left, so `filter` may name copies not snoozed yet).
+pub(crate) fn copies(tx: &Transaction, filter: &str, arguments: impl rusqlite::Params) -> Result<Vec<Copy>> {
+    let mut stmt = tx.prepare_cached(&copies_sql(filter))?;
     let copies = stmt.query_map(arguments, |row| {
         Ok(Copy {
             account: AccountId(row.get(0)?),
@@ -264,7 +278,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::{KeySource, TestKey};
+    use crate::{KeySource, TestKey, query_plan};
 
     #[test]
     fn waking_with_nothing_due_waits_on_no_other_writer() {
@@ -291,5 +305,22 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn snoozing_a_thread_reads_its_messages_and_not_the_mailbox() {
+        let dir = TempDir::new().unwrap();
+        let store = Store::open_new(&dir.path().join("mail.db"), &TestKey.key().unwrap()).unwrap();
+        for (sql, parameters) in [
+            (SNOOZE.to_owned(), 3),
+            (SNOOZES.to_owned(), 2),
+            (copies_sql(IN_THREAD), 2),
+        ] {
+            let plan = query_plan(&store, &sql, vec![1u64; parameters]);
+            assert!(
+                plan[0].ends_with("INDEX messages_by_thread (thread_id=?)"),
+                "{plan:?}"
+            );
+        }
     }
 }

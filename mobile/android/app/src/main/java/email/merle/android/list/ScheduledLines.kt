@@ -12,17 +12,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
+import email.merle.android.data.Words
 import email.merle.android.data.shown
 import email.merle.android.design.timeHeading
-import email.merle.android.session.Link
-import email.merle.android.session.stopped
 import email.merle.core.Leaving
 import email.merle.core.ScheduledGroup
 
-/** What waits to be sent, under the time it goes out at, or what it waits for. */
-fun LazyListScope.scheduledLines(groups: List<ScheduledGroup>, link: Link, onAction: (MailListAction) -> Unit) {
+/** What waits to be sent, under the time it goes out at, or what it waits for; [stopped] says why nothing goes out. */
+fun LazyListScope.scheduledLines(groups: List<ScheduledGroup>, stopped: Words?, onAction: (MailListAction) -> Unit) {
     for (group in groups) {
-        item("leaves ${(group.leaving as? Leaving.At)?.at ?: group.leaving.javaClass.name}") { LeavingHeading(group.leaving, link) }
+        item("leaves ${(group.leaving as? Leaving.At)?.at ?: group.leaving.javaClass.name}") { LeavingHeading(group.leaving, stopped) }
         itemsIndexed(group.messages, { _, message -> "scheduled ${message.id}" }) { position, message ->
             ScheduledRow(
                 message,
@@ -36,7 +35,7 @@ fun LazyListScope.scheduledLines(groups: List<ScheduledGroup>, link: Link, onAct
 }
 
 @Composable
-private fun LeavingHeading(leaving: Leaving, link: Link) = Column {
+private fun LeavingHeading(leaving: Leaving, stopped: Words?) = Column {
     DayHeading(
         when (leaving) {
             is Leaving.At -> timeHeading(leaving.at)
@@ -46,7 +45,7 @@ private fun LeavingHeading(leaving: Leaving, link: Link) = Column {
     )
     if (leaving is Leaving.WhenOnline) {
         Text(
-            link.stopped?.shown ?: stringResource(R.string.when_online_line),
+            stopped?.shown ?: stringResource(R.string.when_online_line),
             Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

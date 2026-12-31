@@ -9,6 +9,7 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManagerFactory
@@ -17,10 +18,10 @@ import javax.net.ssl.SSLServerSocket
 import kotlin.concurrent.thread
 
 /**
- * An IMAP and an SMTP server on this phone that take one password. The inbox is empty until something is put in it, and can
+ * An IMAP and an SMTP server on this phone that take one [password], until it is changed. The inbox is empty until something is put in it, and can
  * be searched for a word of a subject. Of a message only its header is there, unless it is among the [letters]. Any message can be sent, but none to refused@example.org. Debug builds take their self-signed certificate on 127.0.0.1.
  */
-class FakeMailServer(private val password: String) : AutoCloseable {
+class FakeMailServer(@Volatile var password: String) : AutoCloseable {
     private val connected = AtomicInteger()
     private val imap = serve("* OK [CAPABILITY IMAP4rev1] ready", connected) { line ->
         val (tag, command) = line.split(" ", limit = 3)
@@ -54,6 +55,9 @@ class FakeMailServer(private val password: String) : AutoCloseable {
 
     /** The subjects of what is in the inbox, all from Ada and the last the newest. The first has UID 1. */
     val inbox = CopyOnWriteArrayList<String>()
+
+    /** The UIDs of those marked as junk where they are. */
+    val junk = CopyOnWriteArraySet<Int>()
 
     /** What there is of the messages with these UIDs besides the header. */
     val letters = ConcurrentHashMap<Int, ServedLetter>()
@@ -113,7 +117,7 @@ class FakeMailServer(private val password: String) : AutoCloseable {
     private fun fetched(uid: Int, subject: String): String {
         val ada = "((\"Ada Lovelace\" NIL \"ada\" \"example.org\"))"
         val date = "Tue, 29 Dec 2026 %02d:%02d:00 +0000".format(uid / 60, uid % 60)
-        return "* $uid FETCH (UID $uid FLAGS () ENVELOPE (\"$date\" \"$subject\" $ada $ada $ada NIL NIL NIL NIL \"<$uid@fake>\") BODY[HEADER.FIELDS (REFERENCES)] {2}\r\n\r\n)\r\n"
+        return "* $uid FETCH (UID $uid FLAGS (${if (uid in junk) "\$Junk" else ""}) ENVELOPE (\"$date\" \"$subject\" $ada $ada $ada NIL NIL NIL NIL \"<$uid@fake>\") BODY[HEADER.FIELDS (REFERENCES)] {2}\r\n\r\n)\r\n"
     }
 
     /** The message a client is sending; each client has its own thread. */

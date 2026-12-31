@@ -13,13 +13,16 @@ import email.merle.android.data.MailRepository
 import email.merle.android.data.Notice
 import email.merle.android.data.Words
 import email.merle.android.list.MailListViewModel
+import email.merle.android.list.Place
 import email.merle.android.navigation.DraftRoute
 import email.merle.android.session.Link
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionViewModel
+import email.merle.core.Chosen
 import email.merle.core.Leaving
-import email.merle.core.NoHandle
+import email.merle.core.ListAction
 import email.merle.core.MailException
+import email.merle.core.NoHandle
 import email.merle.core.SyncNews
 import email.merle.core.ThreadSummary
 import email.merle.core.Undoable
@@ -68,8 +71,8 @@ class SendingTest {
 
     private suspend fun MailListViewModel.archiveNewest(mail: MailRepository): Notice {
         val inbox = mail.inbox()
-        archive(mail.read { it.conversations(inbox, null).first().id }, inbox)
-        return until(Words.Own(R.string.archived))
+        act(ListAction.Archive, inbox, mail.read { it.conversations(inbox, null).first().id })
+        return until(Words.Counted(R.plurals.archived, 1))
     }
 
     /** How a screen is left before its message is there. */
@@ -171,13 +174,15 @@ class SendingTest {
 
     @Test
     fun aChangeNobodyCanTakeBackHasNoUndo() = onMain {
-        val list = place.open(samples = 20u).list()
-        list.change(Words.Said("Done")) {
-            object : Undoable(NoHandle) {
+        val mail = object : MailRepository(place.directory, place.passwords, { KEY }, { it.addSampleMail(20u) }) {
+            override suspend fun act(chosen: List<Chosen>, action: ListAction) = object : Undoable(NoHandle) {
                 override fun canUndo() = false
+                override fun changed() = chosen
             }
         }
-        assertFalse(list.until(Words.Said("Done")).canUndo(Instant.now()))
+        val list = mail.readList()
+        list.act(ListAction.Archive, list.threads.take(1))
+        assertFalse(list.until(Words.Counted(R.plurals.archived, 1)).canUndo(Instant.now()))
     }
 
     @Test
@@ -275,15 +280,15 @@ class SendingTest {
         val saved = SavedStateHandle()
         val list = mail.list(saved)
         list.uiState.until { it.isRead }
-        list.openScheduled()
-        assertTrue(list.uiState.value.isScheduledOpen)
+        list.open(Place.SCHEDULED)
+        assertEquals(Place.SCHEDULED, list.uiState.value.place)
         // The system ended the app meanwhile.
         val again = mail.list(saved)
         val state = again.uiState.until { it.isRead }
-        assertTrue(state.isScheduledOpen)
+        assertEquals(Place.SCHEDULED, state.place)
         again.choose(state.folder!!)
-        assertFalse(again.uiState.until { it.isRead }.isScheduledOpen)
-        assertFalse(mail.list(saved).uiState.value.isScheduledOpen)
+        assertEquals(Place.MAIL, again.uiState.until { it.isRead }.place)
+        assertEquals(Place.MAIL, mail.list(saved).uiState.value.place)
     }
 
     @Test
