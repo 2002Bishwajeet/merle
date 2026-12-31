@@ -3,14 +3,15 @@
 use std::time::SystemTime;
 
 use engine::{Attendance, MessageId};
-use mail_mime::Moment;
+use mail_mime::{Attachment, Moment};
 use mail_service::meeting::{self, Card, NotAnswered, last_day};
 use mail_service::openpgp::Readable;
 use mail_store::{Store, StoredMessage};
 
+use crate::attachments::{AttachedFile, attached};
 use crate::compose::readable;
 use crate::filing::cannot;
-use crate::{MailError, MailStore, account_of, count};
+use crate::{MailError, MailStore, account_of};
 
 /// A meeting an email invites to, changes or cancels.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -31,8 +32,8 @@ pub struct Invitation {
     pub answers: Option<String>,
     /// The answer given, which isn't offered again.
     pub answer: Option<InvitationAnswer>,
-    /// The attachment to open in a calendar, unless a newer email changed the meeting.
-    pub calendar: Option<u64>,
+    /// The file to open in a calendar, unless a newer email changed the meeting.
+    pub calendar: Option<AttachedFile>,
 }
 
 /// The apps write it out in the phone's language and clock.
@@ -161,10 +162,17 @@ pub(crate) fn invitation(
         notes: card.notes.iter().map(ToString::to_string).collect(),
         answers: card.answers.map(|answers| answers.to_string()),
         answer: card.answer.map(Into::into),
-        calendar: calendars
-            .first()
-            .filter(|_| card.current)
-            .map(|index| count(*index)),
+        calendar: match calendars.first().filter(|_| card.current) {
+            Some(&index) => {
+                // Senders often leave it without a name, and an app is chosen by the ending.
+                let file = Attachment {
+                    name: Some("Invitation.ics".to_owned()),
+                    ..read.message.attachments[index].clone()
+                };
+                Some(attached(store, stored.id, index, &file)?)
+            }
+            None => None,
+        },
     };
     Ok((Some(invitation), calendars))
 }
@@ -204,6 +212,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
+    use crate::FileKind;
     use crate::testing::{Received, received};
 
     /// An invitation to `guest`, with a file beside it.
@@ -232,6 +241,8 @@ mod tests {
     fn an_invitation_is_plain_data_and_its_calendar_is_no_attachment() {
         let mail = invited("bea@example.org");
         let opened = mail.opened();
+        let calendar = opened.invitation.as_ref().and_then(|its| its.calendar.as_ref());
+        let size = calendar.unwrap().size;
         let at = |seconds| MeetingTime::At {
             at: UNIX_EPOCH + Duration::from_secs(seconds),
         };
@@ -248,7 +259,15 @@ mod tests {
                 notes: Vec::new(),
                 answers: Some("Your answer goes to marek@choir.example".into()),
                 answer: None,
-                calendar: Some(0),
+                calendar: Some(AttachedFile {
+                    id: 0,
+                    name: "Invitation.ics".into(),
+                    size,
+                    kind: FileKind::Document,
+                    content_type: "text/calendar".into(),
+                    here: true,
+                    opens: true,
+                }),
             })
         );
         let files: Vec<_> = opened

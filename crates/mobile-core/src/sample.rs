@@ -317,7 +317,7 @@ fn sample_conversations(store: &mut Store) -> Result<Vec<Letters>, MailError> {
         attachments: vec![NewAttachment {
             name: "Invoice 218.pdf".to_owned(),
             content_type: "application/pdf".to_owned(),
-            data: b"%PDF-1.4\n%%EOF\n".to_vec(),
+            data: page("Invoice 218"),
         }],
         ..draft(
             ("Paola Conti", "paola@example.net"),
@@ -354,6 +354,7 @@ fn sample_conversations(store: &mut Store) -> Result<Vec<Letters>, MailError> {
         inbox(ferry, DAY + 3 * HOUR, unread()),
         inbox(invoice, 2 * DAY, read()),
         inbox(tampered.into_bytes(), 2 * DAY + HOUR, unread()),
+        inbox(invited(), 2 * DAY + 2 * HOUR, read()),
     ])
 }
 
@@ -413,9 +414,56 @@ fn lisbon() -> Letters {
     letters
 }
 
-/// A newsletter: tables, a fixed width and images on the sender's server.
+/// A PDF of one page that says `words`.
+fn page(words: &str) -> Vec<u8> {
+    let text = format!("BT /F 28 Tf 72 720 Td ({words}) Tj ET");
+    let mut file = "%PDF-1.4\n".to_owned();
+    let mut places = String::new();
+    for (n, object) in (1..).zip([
+        "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>".to_owned(),
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>"
+            .to_owned(),
+        format!("<</Length {}>>stream\n{text}\nendstream", text.len()),
+        "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
+    ]) {
+        places += &format!("{:010} 00000 n \n", file.len());
+        file += &format!("{n} 0 obj{object}endobj\n");
+    }
+    let table = file.len();
+    file += &format!(
+        "xref\n0 6\n0000000000 65535 f \n{places}trailer<</Size 6/Root 1 0 R>>\nstartxref\n{table}\n%%EOF\n"
+    );
+    file.into_bytes()
+}
+
+/// An invitation to a meeting in five days, with a second file.
+fn invited() -> Vec<u8> {
+    let now = jiff::Timestamp::now();
+    let stamp = now.strftime("%Y%m%dT%H%M%SZ");
+    let day = (now + Duration::from_secs(5 * DAY * 60)).strftime("%Y%m%d");
+    let programme = String::from_utf8_lossy(&page("The programme, first sketch")).into_owned();
+    format!(
+        "From: =?utf-8?Q?Marek_Dvo=C5=99=C3=A1k?= <marek@example.org>\r\nTo: Bea Moreau <bea@example.org>\r\n\
+         Subject: Sketch of the programme\r\nMessage-ID: <sketch@merle.example>\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/mixed; boundary=part\r\n\r\n\
+         --part\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\
+         An hour is enough if everyone reads the sketch first.\r\n\
+         --part\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n\
+         BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:sketch@merle.example\r\n\
+         DTSTAMP:{stamp}\r\nSEQUENCE:0\r\nDTSTART:{day}T140000Z\r\nDTEND:{day}T150000Z\r\n\
+         SUMMARY:The programme\r\nLOCATION:Studio 2\r\nORGANIZER;CN=Marek:mailto:marek@example.org\r\n\
+         ATTENDEE;RSVP=TRUE:mailto:bea@example.org\r\nATTENDEE;RSVP=TRUE:mailto:nora@example.org\r\n\
+         END:VEVENT\r\nEND:VCALENDAR\r\n\
+         --part\r\nContent-Type: application/pdf\r\n\
+         Content-Disposition: attachment; filename=\"Programme.pdf\"\r\n\r\n{programme}\r\n--part--\r\n"
+    )
+    .into_bytes()
+}
+
+/// A newsletter: tables, a fixed width, images on the sender's server and an address to leave it by.
 fn posters() -> Vec<u8> {
-    html_letter(
+    let letter = html_letter(
         "Atelier Vasseur <studio@vasseur.example>",
         "Two proofs of the winter poster",
         "<table width=\"600\" cellpadding=\"0\" cellspacing=\"0\"><tr><td colspan=\"2\" style=\"padding:0 0 16px\">\
@@ -429,7 +477,8 @@ fn posters() -> Vec<u8> {
          <a href=\"https://vasseur.example/proofs\">See them at full size</a></p>\
          <p style=\"font-size:14px;color:#6b6b6b\">Atelier Vasseur, 12 quai de la Pêcherie, Lyon</p>\
          </td></tr></table>",
-    )
+    );
+    [b"List-Unsubscribe: <mailto:leave@vasseur.example>\r\n", &*letter].concat()
 }
 
 fn junk() -> Letter {

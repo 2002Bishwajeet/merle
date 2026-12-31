@@ -4,20 +4,24 @@ import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import email.merle.android.R
+import email.merle.android.data.Words
+import email.merle.android.data.shown
 import email.merle.android.design.timeOrDay
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 
-val Folder.title: String
-    @Composable get() = when (role) {
-        FolderRole.INBOX -> stringResource(R.string.inbox)
-        FolderRole.SENT -> stringResource(R.string.sent)
-        FolderRole.DRAFTS -> stringResource(R.string.drafts)
-        FolderRole.TRASH -> stringResource(R.string.trash)
-        FolderRole.ARCHIVE -> stringResource(R.string.archive_folder)
-        FolderRole.JUNK -> stringResource(R.string.junk)
-        FolderRole.OTHER -> name
+val Folder.words: Words
+    get() = when (role) {
+        FolderRole.INBOX -> Words.Own(R.string.inbox)
+        FolderRole.SENT -> Words.Own(R.string.sent)
+        FolderRole.DRAFTS -> Words.Own(R.string.drafts)
+        FolderRole.TRASH -> Words.Own(R.string.trash)
+        FolderRole.ARCHIVE -> Words.Own(R.string.archive_folder)
+        FolderRole.JUNK -> Words.Own(R.string.junk)
+        FolderRole.OTHER -> Words.Said(name)
     }
+
+val Folder.title: String @Composable get() = words.shown
 
 /** "2 unread, updated 8:49". */
 val Folder.status: String

@@ -176,6 +176,12 @@ A new message opens in a panel over the window, so the message beside it stays r
 - **Send.** The panel closes, and one toast at bottom centre says "Sending in 9 s" with `Undo`, which becomes "Sent" or "Queued, will send when online". Undo opens the draft where it was. Never two toasts for one action.
 - **Problems** are said over the bottom bar, in the panel: one line and its button. A refused recipient is marked in its field. When a save failed, the bar says "Not saved" in `error` in place of the time, and close asks first.
 
+## Calendar
+
+The calendar is the same app as the mail: the same frame, sheet, sidebar, type and buttons. A `Mail | Calendar` control at the top of the sidebar, over Compose, switches between them; it comes with the calendar, and Compose is then 36 px high. Its views, colours, states, editor, reminders and the invitation card with the day beside it are in [design/calendar.md](design/calendar.md), with pictures. It is not built yet (#971 and the issues around it).
+
+![The calendar, week](design/calendar/week.webp)
+
 ## Settings
 
 It opens in the sheet, with the shell kept and the sidebar replaced by the settings areas, as **one view per area** (owner, 25 Dec 2026): Accounts, Appearance, Inbox, Rules, Notifications, Compose, Encryption, Agents, About. `Back to mail` stands in Compose's place, and Esc goes back too. The area's name is the view's title at 24/600.

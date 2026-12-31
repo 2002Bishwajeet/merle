@@ -39,7 +39,8 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Read later / pin / mute thread | Spark, Gmail | ✓ |
 | Split inbox (people vs newsletters vs notifications) | Superhuman, Spark, Hey | ✓ (#175: five local categories, no cloud) |
 | Unsubscribe button (List-Unsubscribe, RFC 8058 one-click) | Gmail, Apple Mail | ✓ |
-| Calendar invite (iCalendar) display + accept/decline | all | ✓ (#825; no calendar of our own) |
+| Calendar invite (iCalendar) display + accept/decline | all | ✓ (#825) |
+| Calendar: day, week, month, agenda, reminders, CalDAV sync (owner, 31 Dec 2026) | Thunderbird, Outlook, Spark | ✓ (#967 to #976; before the full launch) |
 | Autocrypt headers and key gossip | Thunderbird, Delta Chat | ✓ |
 | S/MIME: verify, decrypt, sign, encrypt; PKCS#12 import; correspondents' certificates (owner, 15 Dec 2026: Thunderbird parity) | Thunderbird, Apple Mail, Outlook | ✓ |
 | Find recipients' keys (WKD, then keys.openpgp.org) and key acceptance | Thunderbird | ✓ (#160; Thunderbird parity, owner 2026-12-15) |
@@ -47,7 +48,7 @@ Protocol scope (owner, 2026-12-10): IMAP, POP3 and SMTP, with initial OpenPGP. J
 | Spell check while writing | all | ✓ (#827; before the full launch) |
 | Print a message or save it as a PDF | all | ✓ (#828; before the full launch) |
 | Packaging: Flatpak, AppImage; macOS .app; Windows MSI; auto-update | all | ✓ |
-| Localisation: German, French, Spanish, Portuguese (Brazil), Hindi | all | ✓ (#829, #831, #832; right to left waits for #143) |
+| Localisation: German, French, Spanish, Portuguese (Brazil), Hindi, Danish | all | ✓ (#829, #831, #832, #966; right to left waits for #143) |
 
 ## M3 — Mobile and web
 - Mobile: native apps, SwiftUI for iPhone and Jetpack Compose for Android, over the engine through UniFFI (#393, ADR-0005).
