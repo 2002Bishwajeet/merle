@@ -41,7 +41,7 @@ fn unheard() -> UnboundedSender<Report> {
 
 /// What became of the [`handed_over`] draft in a round for each of `answers` from the SMTP
 /// server, the store afterwards, and the Message-IDs the server was given.
-fn delivered(answers: Vec<engine::Result<()>>) -> (TempDir, Store, Vec<Sending>, Vec<String>) {
+pub(super) fn delivered(answers: Vec<engine::Result<()>>) -> (TempDir, Store, Vec<Sending>, Vec<String>) {
     let (directory, _profile, store, submission) = handed_over();
     let (directory, store, outcomes, given) = delivered_by(directory, store, &submission, answers);
     let ids = given
@@ -530,6 +530,7 @@ fn mail_sent_while_the_server_is_out_of_reach_waits_with_its_recipients_suggeste
             )
         )
     );
+    assert_eq!(store.known_senders().unwrap(), []);
 }
 
 /// What a round with the server out of reach makes of the drafts handed over.
