@@ -1,6 +1,9 @@
 //! An email of a test's own in a store of its own.
 
-use engine::{Flags, MailboxId, MessageId, MessageSummary, ThreadId, Uid};
+use engine::{
+    AccountId, Address, Envelope, Flags, MailKey, MailboxId, MessageId, MessageSummary, NewMail, ThreadId,
+    Uid,
+};
 use tempfile::TempDir;
 
 use crate::{FolderRole, MailStore, OpenedMessage};
@@ -13,11 +16,10 @@ pub(crate) struct Received {
     pub(crate) message: u64,
 }
 
-/// `raw` unread in the Inbox of bea@example.org, whose other folders are there too.
-pub(crate) fn received(raw: &str) -> Received {
+/// The Inbox of bea@example.org with nothing in it.
+pub(crate) fn empty_inbox() -> Received {
     let directory = TempDir::new().unwrap();
-    let path = directory.path().join("mail.db");
-    let store = MailStore::open(&path.to_string_lossy(), vec![0x11; 32]).unwrap();
+    let store = opened(&directory);
     store.add_sample_mail(0).unwrap();
     let mut received = Received {
         directory,
@@ -27,6 +29,17 @@ pub(crate) fn received(raw: &str) -> Received {
         message: 0,
     };
     received.inbox = received.folder(FolderRole::Inbox);
+    received
+}
+
+fn opened(directory: &TempDir) -> MailStore {
+    let path = directory.path().join("mail.db");
+    MailStore::open(&path.to_string_lossy(), vec![0x11; 32]).unwrap()
+}
+
+/// `raw` unread in the Inbox of bea@example.org, whose other folders are there too.
+pub(crate) fn received(raw: &str) -> Received {
+    let mut received = empty_inbox();
     let summary = MessageSummary {
         uid: Uid::new(900).unwrap(),
         flags: Flags::default(),
@@ -43,6 +56,42 @@ pub(crate) fn received(raw: &str) -> Received {
 }
 
 impl Received {
+    /// The app is started again.
+    pub(crate) fn restart(&mut self) {
+        self.store = opened(&self.directory);
+    }
+
+    pub(crate) fn account(&self) -> u64 {
+        self.store.accounts().unwrap()[0].id
+    }
+
+    /// Stores an unread email from Inès, numbered `uid`, and gives what a sync says of it.
+    pub(crate) fn arrive(&self, uid: u32, subject: &str) -> NewMail {
+        let summary = MessageSummary {
+            uid: Uid::new(uid).unwrap(),
+            flags: Flags::default(),
+            envelope: Envelope {
+                from: vec![Address {
+                    name: Some("Inès Laurent".to_owned()),
+                    email: "ines@example.org".to_owned(),
+                }],
+                subject: Some(subject.to_owned()),
+                message_id: Some(format!("{uid}@example.org")),
+                ..Envelope::default()
+            },
+            modseq: None,
+        };
+        let mailbox = MailboxId(self.inbox);
+        let key = MailKey {
+            account: AccountId(self.account()),
+            mailbox,
+            uid: summary.uid,
+        };
+        let mail = NewMail::of(key, &summary.envelope, false);
+        self.store.lock().add_messages(mailbox, &[summary]).unwrap();
+        mail
+    }
+
     pub(crate) fn folder(&self, role: FolderRole) -> u64 {
         let mut folders = self.store.folders().unwrap().into_iter();
         folders.find(|folder| folder.role == role).unwrap().id

@@ -1,17 +1,18 @@
 //! Mail that keeps coming while the app is open.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::{Account, AccountId, Error, SyncEvent, Wake};
-use mail_service::{Report, Sending, Status, Worker, runtime};
-use mail_store::Store;
+use mail_service::{Report, Sending, Status, Worker};
+use mail_store::{Key, Store};
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc::unbounded_channel;
 
 use crate::compose::save_to_server;
-use crate::sync::{explain, trusted};
-use crate::{MailError, MailStore};
+use crate::notices::{Heard, Herald};
+use crate::sync::{Busy, explain};
+use crate::{MailError, MailStore, Notice};
 
 /// What a running sync has to say.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -20,6 +21,9 @@ pub enum SyncNews {
     Inbox { stored: u64, total: u64 },
     /// The mail on the phone changed: a list on screen reads it again.
     Changed,
+    /// Notifications of new mail to show, and those whose mail was read or has gone, by their ids. None are
+    /// shown while the app is in front ([`MailStore::set_in_front`]).
+    Notices { raise: Vec<Notice>, withdraw: Vec<u64> },
     /// The whole Inbox is here, and new mail comes as it arrives.
     InStep,
     /// Something to tell once: the server didn't take a change, or a mailbox couldn't be read.
@@ -47,7 +51,7 @@ pub trait SyncWatcher: Send + Sync {
 /// A running sync. It ends when it is stopped or let go of; one started later goes on where it was.
 #[derive(uniffi::Object)]
 pub struct Syncing {
-    running: Mutex<Option<(Worker, Runtime)>>,
+    running: Mutex<Option<(Worker, Runtime, Busy)>>,
 }
 
 #[uniffi::export]
@@ -61,6 +65,7 @@ impl MailStore {
         password: Option<String>,
         watcher: Arc<dyn SyncWatcher>,
     ) -> Result<Arc<Syncing>, MailError> {
+        let busy = Busy::with(&self.syncing, AccountId(account));
         let (account, login) = self.login(AccountId(account), password)?;
         self.wake_snoozed()?;
         {
@@ -68,34 +73,22 @@ impl MailStore {
             let owed = store.drafts_owed()?;
             save_owed(&mut store, &account, &owed);
         }
-        let runtime = runtime();
-        let (sender, mut reports) = unbounded_channel();
-        let worker = Worker::start(
-            &runtime,
-            login,
-            trusted(&account.smtp.host).1,
-            self.place.clone(),
-            sender,
-        );
+        let (runtime, worker, mut reports) = self.work(&account, login);
         let (wake, place, queued) = (worker.waker(), self.place.clone(), self.queued.clone());
+        let mut herald = Herald::new(self.notices.clone(), account.id, self.place.clone());
         runtime.spawn(async move {
             let mut failed = HashSet::new();
-            while let Some(report) = reports.recv().await {
+            let mut follow = |report| {
                 if let Report::Sending(_, drafts) = report {
-                    let news = of_sending(drafts, &mut queued.lock().unwrap_or_else(PoisonError::into_inner));
-                    // What can't be tidied now is by the next sync.
-                    if let Ok(mut store) = Store::open(&place.0, &place.1) {
-                        tidy(&mut store, &account, &news).ok();
-                    }
+                    let news = after_sending(drafts, &account, &place, &queued);
                     wake();
-                    news.into_iter().for_each(|news| watcher.heard(news));
-                    continue;
+                    return news;
                 }
                 // Every round tries it again, and fails the same way.
                 if let Report::Sync(_, SyncEvent::Failed { mailbox, .. }) = &report
                     && !failed.insert(mailbox.clone())
                 {
-                    continue;
+                    return Vec::new();
                 }
                 // An undo may have come after the server had moved the draft: it can be saved once its copy is back.
                 if let Report::Sync(_, SyncEvent::Watching) = &report
@@ -104,25 +97,39 @@ impl MailStore {
                 {
                     wake();
                 }
-                if let Some(news) = news(report, &account.host, account.port) {
-                    watcher.heard(news);
+                news(report, &account.host, account.port).into_iter().collect()
+            };
+            while let Some(heard) = herald.next(&mut reports).await {
+                // Those that couldn't be written down aren't told, as they could be told again.
+                let told = herald.tell(&heard, true).unwrap_or_default();
+                if let Heard::Report(report) = heard {
+                    let news = follow(report);
+                    news.into_iter().for_each(|news| watcher.heard(news));
+                }
+                if !told.raise.is_empty() || !told.withdraw.is_empty() {
+                    watcher.heard(SyncNews::Notices {
+                        raise: told.raise,
+                        withdraw: told.withdraw,
+                    });
                 }
             }
         });
         Ok(Arc::new(Syncing {
-            running: Mutex::new(Some((worker, runtime))),
+            running: Mutex::new(Some((worker, runtime, busy))),
         }))
     }
 
     /// Takes the account and its mail off this phone; the server keeps its own. Its sync is stopped first.
-    /// With the last account, the recent searches go too.
-    pub fn remove_account(&self, account: u64) -> Result<(), MailError> {
+    /// With the last account, the recent searches go too. Gives the ids of the notices of its mail, for the app to
+    /// take away.
+    pub fn remove_account(&self, account: u64) -> Result<Vec<u64>, MailError> {
         let mut store = self.lock();
         store.remove_account(AccountId(account))?;
         if store.accounts()?.is_empty() {
             store.forget_searches()?;
         }
-        Ok(())
+        // The account is gone whatever becomes of its notices, whose mail nothing finds any more.
+        Ok(self.notices.forget(AccountId(account)).unwrap_or_default())
     }
 }
 
@@ -131,7 +138,7 @@ impl Syncing {
     /// Sends what was done and written on the phone now, or connects again now rather than after a pause.
     pub fn wake(&self) {
         self.ask(Wake::Replay);
-        if let Some((worker, _)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some((worker, ..)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             worker.send_due();
         }
     }
@@ -144,7 +151,7 @@ impl Syncing {
     /// Ends the sync, and returns once it writes nothing to the store any more.
     pub fn stop(&self) {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some((worker, runtime)) = running {
+        if let Some((worker, runtime, _busy)) = running {
             runtime.block_on(worker.stop());
             // Its threads end now, not when the app lets go of this. A name being looked up isn't waited for.
             runtime.shutdown_background();
@@ -154,7 +161,7 @@ impl Syncing {
 
 impl Syncing {
     fn ask(&self, wake: Wake) {
-        if let Some((worker, _)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some((worker, ..)) = &*self.running.lock().unwrap_or_else(PoisonError::into_inner) {
             worker.ask(wake);
         }
     }
@@ -183,6 +190,21 @@ pub(crate) fn save_back_from_trash(store: &mut Store) -> Result<bool, MailError>
         saved |= save_owed(store, &account, &owed);
     }
     Ok(saved)
+}
+
+/// What to say of `drafts` that were tried, with their copies on the server put in order.
+pub(crate) fn after_sending(
+    drafts: Vec<(u64, Sending)>,
+    account: &Account,
+    place: &(PathBuf, Key),
+    queued: &Mutex<HashSet<u64>>,
+) -> Vec<SyncNews> {
+    let news = of_sending(drafts, &mut queued.lock().unwrap_or_else(PoisonError::into_inner));
+    // What can't be tidied now is by the next sync.
+    if let Ok(mut store) = Store::open(&place.0, &place.1) {
+        tidy(&mut store, account, &news).ok();
+    }
+    news
 }
 
 /// Deletes the server's copy of what was sent, and saves there what wasn't.

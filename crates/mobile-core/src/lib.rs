@@ -2,12 +2,16 @@
 //! turns into Swift and Kotlin (ADR-0005). Every call blocks, so the apps make them off their main
 //! thread.
 
+mod about;
+mod accounts;
 mod actions;
 mod attachments;
+mod check;
 mod compose;
 mod filing;
 mod invitation;
 mod keys;
+mod notices;
 mod paper;
 mod protection;
 mod reader;
@@ -18,6 +22,7 @@ mod search;
 mod sending;
 mod servers;
 mod session;
+mod settings;
 mod sync;
 mod tabs;
 #[cfg(all(test, feature = "sample"))]
@@ -34,14 +39,21 @@ use mail_service::avatar;
 use mail_store::{Key, Store, ThreadRow};
 use zeroize::Zeroizing;
 
+use crate::notices::Notices;
+
+pub use about::{IncludedCode, included_code, report_details, source_link, third_party_notices};
+pub use accounts::{AccountDetails, AccountRemoval};
 pub use actions::{Chosen, ListAction, Undoable};
 pub use attachments::{AttachedFile, FileDownload, FileKind};
+pub use check::Checked;
 pub use compose::{
     AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Recipient, RecipientKey,
     Suggestion, TypedPeople, Writing, typed_people,
 };
+pub use engine::{Accent, Appearance, Density, NotifyMail, NotifyShows, SenderPhotos};
 pub use filing::{SnoozeTime, SnoozedThread, snooze_times};
 pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
+pub use notices::{Notice, NoticeEmail};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
@@ -51,6 +63,7 @@ pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
 pub use session::{SyncNews, SyncWatcher, Syncing};
+pub use settings::{AccountNotices, Looks, NoticeSettings, ReadingSettings};
 pub use sync::Servers;
 pub use tabs::{MailRule, TabSettings};
 pub use unsubscribe::{UnsubscribeOffer, UnsubscribeWay};
@@ -241,6 +254,9 @@ pub struct MailStore {
     place: (PathBuf, Key),
     /// The messages the news said are waiting for the server, so it says so once for each.
     queued: Arc<Mutex<HashSet<u64>>>,
+    notices: Arc<Notices>,
+    /// The accounts something from their server is being stored for now.
+    syncing: sync::Accounts,
 }
 
 #[uniffi::export]
@@ -260,6 +276,8 @@ impl MailStore {
         store.forget_trashed_drafts().ok();
         Ok(Self {
             store: Mutex::new(store),
+            notices: Arc::new(Notices::beside(&place.0)),
+            syncing: sync::Accounts::default(),
             place,
             queued: Arc::default(),
         })
