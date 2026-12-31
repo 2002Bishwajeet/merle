@@ -250,24 +250,30 @@ pub trait SecretKeyStore {
     fn secret_keys(&self) -> Result<Vec<Vec<u8>>>;
 }
 
-/// Generates an Ed25519 signing key with a Curve25519 encryption subkey for `owner`, saves the
-/// secret key in `store` and returns the public key to publish.
+/// Generates an Ed25519 signing key for `owner`, saves the secret key in `store` and returns the public key to
+/// publish. It has two encryption subkeys: a quantum-safe one (ML-KEM-768 with X25519, RFC 9980), and one on
+/// Curve25519 for apps that don't know the first.
 pub fn generate_key(owner: &Address, store: &mut dyn SecretKeyStore) -> Result<PublicKey> {
     let user_id = match &owner.name {
         Some(name) => format!("{name} <{}>", owner.email),
         None => format!("<{}>", owner.email),
     };
-    let encryption = SubkeyParamsBuilder::default()
-        .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
-        .can_encrypt(EncryptionCaps::All)
-        .build()
-        .map_err(|e| Error::Pgp(e.to_string()))?;
+    let encryption = |key_type| {
+        SubkeyParamsBuilder::default()
+            .key_type(key_type)
+            .can_encrypt(EncryptionCaps::All)
+            .build()
+            .map_err(|e| Error::Pgp(e.to_string()))
+    };
     let key = SecretKeyParamsBuilder::default()
         .key_type(KeyType::Ed25519Legacy)
         .can_certify(true)
         .can_sign(true)
         .primary_user_id(user_id)
-        .subkeys(vec![encryption])
+        .subkeys(vec![
+            encryption(KeyType::ECDH(ECCCurve::Curve25519Legacy))?,
+            encryption(KeyType::MlKem768X25519)?,
+        ])
         .build()
         .map_err(|e| Error::Pgp(e.to_string()))?
         .generate(&mut rand::rng())?;
@@ -564,12 +570,15 @@ impl SecretKeyStore for ReadOnlyKeys {
 }
 
 /// The secret keys in `store` that decrypt for someone who can time it: those that are Curve25519, P-256, P-384
-/// or P-521 in every part, whose arithmetic takes the same time for any secret. RSA stays out while the server
-/// also signs S/MIME with `rsa` 0.9 (RUSTSEC-2023-0071); nothing vouches for the other curves.
+/// or P-521 in every part, whose arithmetic takes the same time for any secret. ML-KEM-768 comes with X25519, which
+/// protects the mail by itself. RSA stays out while the server also signs S/MIME with `rsa` 0.9
+/// (RUSTSEC-2023-0071); nothing vouches for the other curves.
 pub fn timing_safe_keys(store: &dyn SecretKeyStore) -> Result<ReadOnlyKeys> {
     let safe = |params: &PublicParams| {
         let curve = match params {
-            PublicParams::Ed25519(_) | PublicParams::X25519(_) => return true,
+            PublicParams::Ed25519(_) | PublicParams::X25519(_) | PublicParams::MlKem768X25519(_) => {
+                return true;
+            }
             PublicParams::EdDSALegacy(eddsa) => eddsa.curve(),
             PublicParams::ECDSA(ecdsa) => ecdsa.curve(),
             PublicParams::ECDH(ecdh) => ecdh.curve_params.curve(),
@@ -620,12 +629,16 @@ fn email_of(user_id: &str) -> Option<String> {
     address.contains('@').then(|| address.to_lowercase())
 }
 
-/// The encryption subkeys neither expired nor revoked at `at`.
+/// The encryption subkeys that mail goes to at `at`, neither expired nor revoked: the quantum-safe ones, or all
+/// if the key has none. One of a kind Merle doesn't know is left out.
 pub(crate) fn live_encryption_subkeys(key: &SignedPublicKey, at: SystemTime) -> Vec<&SignedPublicSubKey> {
-    key.public_subkeys
+    let (safe, others): (Vec<_>, Vec<_>) = key
+        .public_subkeys
         .iter()
+        .filter(|subkey| subkey.key.algorithm().can_encrypt())
         .filter(|subkey| subkey_live(&subkey.key, &subkey.signatures, at, encrypts))
-        .collect()
+        .partition(|subkey| subkey.key.algorithm().is_pqc());
+    if safe.is_empty() { others } else { safe }
 }
 
 fn encrypts(flags: &KeyFlags) -> bool {
