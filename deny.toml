@@ -12,9 +12,6 @@ ignore = [
     { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via cms 0.2 and mail-smime, and cms 0.3 on rsa 0.10 is only a release candidate; the server decrypts nothing with RSA keys for callers over HTTP" },
     # Timing leaks in crypto-bigint 0.5, under the p256 and p384 0.13 whose traits cms 0.2 shares. OpenPGP has 0.7.12.
     { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via p256 and p384 0.13 in mail-smime, which only verify signatures: no secret goes through it" },
-    # A panic in `filter_style_properties`. The fixed 4.2.9 also drops relative `background` attributes, which
-    # mail-mime has to see (#1003).
-    { id = "RUSTSEC-2026-0756", reason = "ammonia's filter_style_properties panics on deeply nested CSS; mail-mime never turns it on" },
     { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; io-imap, imap-codec and the async-imap fallback all depend on it (docs/spikes/io-imap.md)" },
 ]
 
