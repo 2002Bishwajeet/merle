@@ -104,8 +104,7 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
         for _ in 0..<8 where !app.buttons["Add a tab"].isHittable { app.scroll() }
         app.buttons["Add a tab"].tap()
-        app.fill(app.textFields["Name"], with: "Choir")
-        app.buttons["Add"].tap()
+        app.name("Choir", then: "Add")
         app.fill(app.textFields["Add to From"], with: "nora@example.org\n")
         XCTAssert(app.buttons["Remove Nora Lindqvist"].waitForExistence(timeout: 5))
         try audit(app)

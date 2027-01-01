@@ -159,6 +159,16 @@ extension XCUIApplication {
         }
         field.typeText(text)
     }
+
+    /// Types a tab's name into the sheet that asks for it.
+    func name(_ name: String, then action: String) {
+        let field = textFields["Name"]
+        XCTAssert(field.waitForExistence(timeout: 5))
+        fill(field, with: name)
+        // Typing by a test hides the keyboard for a moment, and the sheet slides up again with it.
+        buttons[action].waitUntilStill()
+        buttons[action].tap()
+    }
 }
 
 extension XCTestCase {

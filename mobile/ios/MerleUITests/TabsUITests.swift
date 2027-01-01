@@ -99,15 +99,3 @@ final class TabsUITests: XCTestCase {
         XCTAssert(app.row(from: "Invoice 218").waitForExistence(timeout: 5))
     }
 }
-
-private extension XCUIApplication {
-    /// Types a tab's name into the sheet that asks for it.
-    func name(_ name: String, then action: String) {
-        let field = textFields["Name"]
-        XCTAssert(field.waitForExistence(timeout: 5))
-        fill(field, with: name)
-        // Typing by a test hides the keyboard for a moment, and the sheet slides up again with it.
-        buttons[action].waitUntilStill()
-        buttons[action].tap()
-    }
-}
