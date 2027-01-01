@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ammonia::{Builder, UrlRelative};
+use ammonia::{Builder, Url, UrlRelative};
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{BufferQueue, Tokenizer, TokenizerOpts};
 use html5ever::tree_builder::{
@@ -100,8 +100,10 @@ fn sanitize(html: &str, attachments: &[Attachment], hide_invisible: bool) -> San
         // Unwrapped, an element takes its background with it, and white text on it would go.
         let painted = source.painted.iter().map(String::as_str);
         builder.add_tags(painted.filter(|name| !NEVER_KEPT.contains(name)));
+        builder.add_url_schemes(&["data"]);
     }
     let html = builder
+        .url_relative(UrlRelative::PassThrough)
         .attribute_filter(move |element, attribute, value| filter.attribute(element, attribute, value))
         .clean(shallow_input.as_deref().unwrap_or(html))
         .to_string();
@@ -624,6 +626,11 @@ impl Resolver {
             (element, attribute),
             ("img", "src") | ("link", "href") | (_, "background")
         );
+        // ammonia drops these addresses everywhere or nowhere, and a background picture has to stay known.
+        let dropped = || Url::parse(value).map_or(true, |url| url.scheme() == "data");
+        if matches!(attribute, "href" | "src" | "cite") && dropped() {
+            return None;
+        }
         if attribute == "style" {
             let rewritten = rewrite_css_urls(value, |url| self.resolve(url));
             if !self.hide_invisible {
@@ -1049,6 +1056,27 @@ mod tests {
     fn replaces_background_attribute() {
         let out = clean(r#"<table background="https://a.example/bg.jpg"><tr><td>a</td></tr></table>"#);
         assert!(out.html.starts_with(r#"<table background="remote:0">"#));
+    }
+
+    #[test]
+    fn drops_addresses_that_lead_nowhere_outside_their_website() {
+        let html = r#"<a href="/x">a</a><a href="//a.example/x">b</a><blockquote cite="x">c</blockquote><img src="x.png"><img src="//a.example/x.png"><table background="a.jpg"></table>"#;
+        let sent = builder().clean(html).to_string();
+        let shown = clean(html);
+        for html in [&sent, &shown.html] {
+            assert!(
+                !html.contains("x\"") && !html.contains(".png") && !html.contains(".jpg"),
+                "{html}"
+            );
+        }
+        assert_eq!(shown.remote_resources, Vec::<String>::new());
+        let background = clean(r#"<table background="//a.example/bg.jpg"><tr><td>a</td></tr></table>"#);
+        assert_eq!(background.remote_resources, ["//a.example/bg.jpg"]);
+        let on_a_picture =
+            r#"<table background="data:image/png;base64,AA"><tr><td style="color:white">a</td></tr></table>"#;
+        assert_eq!(words(on_a_picture), "a");
+        let text = sanitize(r#"<a href="data:text/html,x">a</a>"#, &[], true).html;
+        assert!(!text.contains("data:"), "{text}");
     }
 
     #[test]
