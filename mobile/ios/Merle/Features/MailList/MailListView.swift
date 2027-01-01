@@ -59,12 +59,6 @@ struct MailListView: View {
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .onSubmit(of: .search) { Task { await search.submit() } }
-        // After the title and the toolbar: before them it is placed too low when the inbox follows the sign-in.
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if !search.isOpen, list.isInbox, list.tabs.count > 1 {
-                TabStrip(tabs: list.tabs, selected: list.tab, name: \.name) { tab in Task { await list.choose(tab) } }
-            }
-        }
         .safeAreaBar(edge: .bottom) { if list.isSelecting { SelectionBar(list: list) } }
         .sensoryFeedback(.impact, trigger: list.isSelecting) { $1 }
         .onChange(of: list.selected.count) { if list.isSelecting { AccessibilityNotification.Announcement(list.title).post() } }
@@ -102,11 +96,21 @@ struct MailListView: View {
 
     private var lines: some View {
         List {
-            MailNotices(list: list, session: session, signInAgain: { signsInAgain = $0 }, openDraft: openDraft)
-            switch list.place {
-            case .mail: conversations
-            case .snoozed: SnoozedLines(list: list, open: open)
-            case .scheduled: ScheduledLines(list: list, session: session, open: openDraft)
+            Section {
+                MailNotices(list: list, session: session, signInAgain: { signsInAgain = $0 }, openDraft: openDraft)
+                switch list.place {
+                case .mail: conversations
+                case .snoozed: SnoozedLines(list: list, open: open)
+                case .scheduled: ScheduledLines(list: list, session: session, open: openDraft)
+                }
+            } header: {
+                // Not a bar of its own below the title: each would move the other as the title grows, and the list shakes.
+                if list.isInbox, list.tabs.count > 1 {
+                    TabStrip(tabs: list.tabs, selected: list.tab, name: \.name) { tab in Task { await list.choose(tab) } }
+                        .listRowInsets(EdgeInsets())
+                        .textCase(nil)
+                        .background(Color.frame)
+                }
             }
         }
         .refreshable { await session.checkNow() }
