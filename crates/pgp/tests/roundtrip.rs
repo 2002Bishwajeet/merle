@@ -186,6 +186,23 @@ fn mail_goes_only_to_the_quantum_safe_subkey_of_a_key_that_has_one() {
 }
 
 #[test]
+fn a_message_is_quantum_safe_only_when_every_key_it_went_to_is() {
+    let (ann, bob) = (person("Ann"), person("Bob"));
+    let cy = TestKey::new(&["cy@example.org"]).save(&mut MemoryStore::default());
+    let keys = [bob.kept(), ("cy@example.org".to_owned(), cy)];
+    let opened = |cc: &[&str], protection| {
+        let mut message = to(&ann, &bob);
+        message.cc = cc.iter().map(|email| address("Cy", email)).collect();
+        let raw = protect(&message, protection, &keys, &ann.store).unwrap();
+        open(&raw, &[], &bob.store).unwrap().quantum_safe
+    };
+    assert!(opened(&[], Protection::Encrypt));
+    assert!(opened(&[], Protection::SignAndEncrypt));
+    assert!(!opened(&["cy@example.org"], Protection::Encrypt));
+    assert!(!opened(&[], Protection::Sign));
+}
+
+#[test]
 fn mail_reaches_a_key_with_a_subkey_of_a_kind_we_do_not_know() {
     let ann = person("Ann");
     let mut store = MemoryStore::default();
