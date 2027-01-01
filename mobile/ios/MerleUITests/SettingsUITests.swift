@@ -210,7 +210,7 @@ final class SettingsUITests: XCTestCase {
         XCTAssert(notice.waitForExistence(timeout: 40))
         notice.tap()
         XCTAssert(app.buttons["Reply"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssert(app.staticTexts["The engine, letter 2"].exists, "it opens the one it is about")
+        XCTAssert(app.staticTexts["The engine, letter 2"].waitForExistence(timeout: 10), "it opens the one it is about")
         app.goBack()
         XCTAssert(app.row(from: "The engine, letter 2").waitForExistence(timeout: 10))
     }
