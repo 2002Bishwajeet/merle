@@ -131,6 +131,14 @@ fn sender_details(sender: &Sender) -> SharedString {
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// Whether an encrypted message stays closed to a quantum computer, for who looks closer.
+fn protection_details(trust: &Trust) -> Option<SharedString> {
+    trust.quantum_safe.map(|safe| match safe {
+        true => text!("trust.quantum_safe"),
+        false => text!("trust.not_quantum_safe"),
+    })
+}
+
 /// The top of the reader (docs/DESIGN.md, "Reader"): the subject with its folder chip, then the
 /// sender's avatar, name and address, who it went to, the date, and the trust lines: who the sender
 /// is, and how encrypted or signed mail is protected.
@@ -246,7 +254,7 @@ impl RenderOnce for ReaderHeader {
         let line = self
             .trust
             .as_ref()
-            .and_then(|trust| Some((trust.line()?, summary(trust))));
+            .and_then(|trust| Some((trust.line()?, summary(trust), protection_details(trust))));
         let sender_line = self.trust.as_ref().and_then(|trust| {
             let sender = trust.sender.as_ref()?;
             let ((words, tone), details) = (self::sender_line(sender)?, sender_details(sender));
@@ -334,9 +342,13 @@ impl RenderOnce for ReaderHeader {
                 .label(label)
                 .on_click(move |event, window, cx| handler(event, window, cx))
         });
-        let protection_line = line.map(|(line, words)| {
-            trust_line("trust-line", words, line.tone, theme)
+        let protection_line = line.map(|(line, words, details)| {
+            trust_line("trust-line", words.clone(), line.tone, theme)
                 .test_support()
+                .when_some(details, |line, details| {
+                    line.aria_label(format!("{words}. {details}"))
+                        .tooltip(Hint::new(details).view())
+                })
                 .when_some(self.on_review_key.filter(|_| line.review_key), |line, handler| {
                     line.child(
                         Button::new("review-key")
@@ -530,6 +542,26 @@ mod tests {
             passed,
             "DKIM: signed by example.org (one, rsa-sha256) · SPF: not checked locally"
         );
+    }
+
+    #[test]
+    fn the_details_of_encrypted_mail_say_whether_it_is_quantum_safe() {
+        let details = |quantum_safe| {
+            protection_details(&Trust {
+                encrypted: true,
+                quantum_safe,
+                ..Trust::default()
+            })
+        };
+        assert_eq!(
+            details(Some(true)).unwrap(),
+            "Protected against future quantum computers"
+        );
+        assert_eq!(
+            details(Some(false)).unwrap(),
+            "Not protected against future quantum computers"
+        );
+        assert_eq!(details(None), None);
     }
 
     #[test]
