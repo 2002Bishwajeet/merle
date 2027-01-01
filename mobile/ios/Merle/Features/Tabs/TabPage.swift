@@ -26,10 +26,10 @@ struct TabPage: View {
                         RuleField(title: "Mailing list", field: .list, editor: editor)
                     }
                     if !tab.isPrimary { learning(tab) }
-                    Color.line.frame(height: 1)
+                    Rule()
                     mail(tab)
                     if tab.own {
-                        Color.line.frame(height: 1)
+                        Rule()
                         Button { asksToDelete = true } label: {
                             Text("Delete tab…").foregroundStyle(Color.failed).frame(minHeight: 44).contentShape(.rect)
                         }
@@ -46,9 +46,7 @@ struct TabPage: View {
                 }
                 .padding(EdgeInsets(top: 20, leading: 16, bottom: 12, trailing: 16))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.sheet, in: .rect(cornerRadius: 16))
-                .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line) }
-                .padding(.horizontal, 8)
+                .onCard()
             }
         }
         .scrollDismissesKeyboard(.interactively)

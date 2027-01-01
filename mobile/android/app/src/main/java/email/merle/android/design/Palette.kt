@@ -5,9 +5,26 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import email.merle.core.Accent
+import email.merle.core.Appearance
 
 // The desktop app's palette (docs/DESIGN.md) in Material's roles. Mail lies on `surface`, the white sheet; everything
-// around it is `surfaceContainer`, the frame. Aegean, the only accent, is `primary`.
+// around it is `surfaceContainer`, the frame. The accent is `primary`: Aegean, or what was chosen in its place.
+
+/** The colours of [theme], which isn't the system's, with [accent] on what is pressed and what is unread. */
+fun colorsOf(theme: Appearance, accent: Accent): ColorScheme {
+    val colors = when (theme) {
+        Appearance.DARK -> darkColors
+        Appearance.DUSK -> duskColors
+        Appearance.LIGHT, Appearance.SYSTEM -> lightColors
+    }
+    val chosen = when (accent) {
+        Accent.BLUE -> return colors
+        Accent.GREEN -> if (theme.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+        Accent.ORANGE -> if (theme.isDark) Color(0xFFFB923C) else Color(0xFFC2410C)
+    }
+    return colors.copy(primary = chosen, secondary = chosen)
+}
 
 val lightColors: ColorScheme = lightColorScheme(
     primary = Color(0xFF1F5FA6),
@@ -85,6 +102,34 @@ val darkColors: ColorScheme = darkColorScheme(
     surfaceContainer = Color(0xFF0B0C0E),
     surfaceContainerHigh = Color(0xFF1A1C20),
     surfaceContainerHighest = Color(0xFF24262B),
+)
+
+/** Bluer and softer than [darkColors]. */
+val duskColors: ColorScheme = darkColors.copy(
+    primary = Color(0xFF8DB8E8),
+    onPrimary = Color(0xFF0E1A2B),
+    primaryContainer = Color(0xFF1E3350),
+    secondary = Color(0xFF8DB8E8),
+    onSecondary = Color(0xFF0E1A2B),
+    secondaryContainer = Color(0xFF1E3350),
+    onSecondaryContainer = Color(0xFFEFF2F6),
+    onTertiary = Color(0xFF0E1A2B),
+    background = Color(0xFF0F1318),
+    onBackground = Color(0xFFEFF2F6),
+    surface = Color(0xFF151A21),
+    onSurface = Color(0xFFEFF2F6),
+    surfaceVariant = Color(0xFF1B2129),
+    onSurfaceVariant = Color(0xFFA0A8B3),
+    inverseSurface = Color(0xFFEFF2F6),
+    outline = Color(0xFFA0A8B3),
+    outlineVariant = Color(0xFF29303A),
+    surfaceBright = Color(0xFF29303A),
+    surfaceDim = Color(0xFF0F1318),
+    surfaceContainerLowest = Color(0xFF0F1318),
+    surfaceContainerLow = Color(0xFF1B2129),
+    surfaceContainer = Color(0xFF0F1318),
+    surfaceContainerHigh = Color(0xFF1B2129),
+    surfaceContainerHighest = Color(0xFF29303A),
 )
 
 /** The colours Material has no role for. */

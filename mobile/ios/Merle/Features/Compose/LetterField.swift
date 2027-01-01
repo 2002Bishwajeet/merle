@@ -7,7 +7,7 @@ struct LetterField: View {
 
     var body: some View {
         TextEditor(text: $composer.body, selection: $composer.selection)
-            .attributedTextFormattingDefinition(LetterFormatting())
+            .attributedTextFormattingDefinition(LetterFormatting(link: .cta))
             .font(.body)
             .focused($focus, equals: .body)
             .scrollDisabled(true)

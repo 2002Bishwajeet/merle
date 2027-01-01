@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/brand/merle-mark.svg without its tile. The system shows only its shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="48" android:viewportHeight="48">
+    <group android:translateX="-8" android:translateY="-13">
+        <path android:pathData="M13 40V24q0-4 3.5-1.5L24 30l7.5-7.5q.5-.5 1 0L40 30l7.5-7.5Q51 20 51 24v16"
+            android:strokeColor="#ffffff" android:strokeWidth="5" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M13 49q4.5-4 9.5 0t9.5 0 9.5 0 9.5 0"
+            android:strokeColor="#ffffff" android:strokeWidth="3.2" android:strokeLineCap="round" />
+    </group>
+</vector>

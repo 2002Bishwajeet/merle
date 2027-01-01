@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
@@ -83,6 +84,9 @@ fun MerleNavHost(
             is Ending.NotOpened -> list.say(ending.reason)
         }
     }
+    val tapped by mail.tapped.collectAsStateWithLifecycle()
+    val isWanted = tapped != null
+    OpenTapped(tapped, mail, nav, list)
     val motion = MaterialTheme.motionScheme
     Box(Modifier.fillMaxSize()) {
         NavHost(
@@ -105,6 +109,7 @@ fun MerleNavHost(
                         MailListAction.Search -> SearchRoute(shown.folder?.id?.toLong())
                         MailListAction.OpenTabs -> TabsRoute
                         MailListAction.AddAccount -> AddAccountRoute
+                        MailListAction.OpenSettings -> SettingsRoute
                     }
                     nav.navigate(route) { launchSingleTop = true }
                 }
@@ -128,16 +133,16 @@ fun MerleNavHost(
             }
             composable<WriteRoute> { entry ->
                 val account = entry.toRoute<WriteRoute>().account.toULong()
-                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account) } } }, ended)
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.write(account) } } }, isWanted, ended)
             }
             composable<DraftRoute> { entry ->
                 val route = entry.toRoute<DraftRoute>()
-                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle(), route.isUndone) { mail.openDraft(route.draft.toULong()) } }, ended)
+                ComposeScreen(viewModel { ComposeViewModel(mail, createSavedStateHandle(), route.isUndone) { mail.openDraft(route.draft.toULong()) } }, isWanted, ended)
             }
             composable<SavedDraftRoute> { entry ->
                 val route = entry.toRoute<SavedDraftRoute>()
                 val draft = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.read { it.editDraft(route.folder.toULong(), route.thread.toULong(), route.message?.toULong()) } } }
-                ComposeScreen(draft) { ending ->
+                ComposeScreen(draft, isWanted) { ending ->
                     ended(ending)
                     // One that can't be edited here can still be read.
                     if (ending is Ending.NotOpened) nav.navigate(ReaderRoute(route.folder, route.thread, route.message))
@@ -146,7 +151,7 @@ fun MerleNavHost(
             composable<AnswerRoute> { entry ->
                 val route = entry.toRoute<AnswerRoute>()
                 val answer = viewModel { ComposeViewModel(mail, createSavedStateHandle()) { mail.answer(route.message.toULong(), route.kind, route.account.toULong()) } }
-                ComposeScreen(answer, ended)
+                ComposeScreen(answer, isWanted, ended)
             }
             composable<AddAccountRoute> {
                 val adding = viewModel {
@@ -166,10 +171,11 @@ fun MerleNavHost(
                 val isLeft = current?.destination?.hasRoute<TabRoute>() == false
                 val showMail: () -> Unit = {
                     list.openInbox(list.uiState.value.scope, tab)
-                    nav.popBackStack<TabsRoute>(inclusive = true)
+                    nav.popBackStack<MailListRoute>(inclusive = false)
                 }
                 TabScreen(viewModel { TabViewModel(mail, tab) }, list, isLeft, showMail) { nav.popBackStack<TabRoute>(inclusive = true) }
             }
+            settings(nav, mail, session, list)
         }
         // Above what is at the bottom: Compose or the reader's toolbar, or the lower bar of a message being written, which large text makes as high.
         val isLow = current?.destination?.run { !hasRoute<MailListRoute>() && !hasRoute<ReaderRoute>() } == true
@@ -185,4 +191,4 @@ fun MerleNavHost(
 private fun conversationRoute(role: FolderRole?, folder: ULong, thread: ULong, message: ULong? = null): Any =
     if (role == FolderRole.DRAFTS) SavedDraftRoute(folder.toLong(), thread.toLong(), message?.toLong()) else ReaderRoute(folder.toLong(), thread.toLong(), message?.toLong())
 
-private val NavDestination.isWriting get() = hasRoute<WriteRoute>() || hasRoute<DraftRoute>() || hasRoute<SavedDraftRoute>() || hasRoute<AnswerRoute>()
+val NavDestination.isWriting get() = hasRoute<WriteRoute>() || hasRoute<DraftRoute>() || hasRoute<SavedDraftRoute>() || hasRoute<AnswerRoute>()

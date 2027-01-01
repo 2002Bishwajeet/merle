@@ -61,7 +61,7 @@ extension TimeSheet {
     static func sendLater(choose: @escaping (Date) async throws -> Void) -> TimeSheet {
         TimeSheet(
             title: "Send later", action: "Send later",
-            note: "Merle has to be open on this iPhone to send it. If it isn't, it goes out when Merle is next opened.", choose: choose
+            note: "If Merle is closed then, it can go out later: when Merle is next opened at the latest.", choose: choose
         )
     }
 }

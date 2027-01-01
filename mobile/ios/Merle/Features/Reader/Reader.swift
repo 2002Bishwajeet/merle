@@ -80,11 +80,33 @@ final class Reader {
         }
     }
 
-    /// Opens what is on this phone of `message`, which is read once its text is here.
+    /// The newest stays open: it is the one that is answered and printed.
+    func canFold(_ message: UInt64) -> Bool { message != conversation?.messages.last?.id }
+
+    /// Folds an open email, which lets go of its page. What is listed stays so.
+    func fold(_ message: UInt64) {
+        guard canFold(message) else { return }
+        if message == newestHere?.id { foldedHere = opened[message] }
+        opened[message] = nil
+        showsAll = true
+    }
+
+    /// Opens what is on this phone of `message`.
     private func show(_ message: MessageSummary) async throws {
-        let shown = try await mail.open(message.id)
-        opened[message.id] = shown
-        if message.unread, isShown, shown.body != .notDownloaded { try await mail.mark(message, read: true) }
+        opened[message.id] = try await mail.open(message.id)
+        try await read(message)
+    }
+
+    /// It is read once its text is here.
+    private func read(_ message: MessageSummary) async throws {
+        guard message.unread, isShown, let body = opened[message.id]?.body, body != .notDownloaded else { return }
+        try await mail.mark(message, read: true)
+    }
+
+    /// Opens an open email anew, unless it is folded meanwhile.
+    private func reopen(_ id: UInt64, loadingImages: Bool = false) async throws {
+        let message = try await mail.open(id, loadingImages: loadingImages)
+        if opened[id] != nil { opened[id] = message }
     }
 
     private func fetch(_ message: MessageSummary) async throws {
@@ -92,7 +114,8 @@ final class Reader {
         fetching.insert(message.id)
         defer { fetching.remove(message.id) }
         try await mail.download(message.id, of: folder.account)
-        try await show(message)
+        try await reopen(message.id)
+        try await read(message)
     }
 
     /// Tries again to get the text of an open email.
@@ -104,13 +127,13 @@ final class Reader {
     func showAll() { showsAll = true }
 
     func loadImages(of message: OpenedMessage) async {
-        await attempt { opened[message.id] = try await mail.open(message.id, loadingImages: true) }
+        await attempt { try await reopen(message.id, loadingImages: true) }
     }
 
     func alwaysLoadImages(of message: OpenedMessage) async {
         await attempt {
             try await mail.alwaysLoadImages(from: message.sender.email)
-            try await reopen()
+            try await reopenAll()
         }
     }
 
@@ -118,12 +141,12 @@ final class Reader {
     func decide(_ decision: KeyDecision, on key: SenderKey) async {
         await attempt { try await mail.decide(decision, on: key) }
         let refused = failure
-        await attempt { try await reopen() }
+        await attempt { try await reopenAll() }
         failure = refused ?? failure
     }
 
-    private func reopen() async throws {
-        for (id, message) in opened { opened[id] = try await mail.open(id, loadingImages: message.images == .loaded) }
+    private func reopenAll() async throws {
+        for (id, message) in opened { try await reopen(id, loadingImages: message.images == .loaded) }
     }
 
     func star() async {
@@ -149,7 +172,7 @@ final class Reader {
 
     /// Reads an open email again after something of it changed.
     func readAgain(_ message: OpenedMessage) async {
-        await attempt { opened[message.id] = try await mail.open(message.id, loadingImages: message.images == .loaded) }
+        await attempt { try await reopen(message.id, loadingImages: message.images == .loaded) }
     }
 
     private func attempt(_ work: () async throws -> Void) async {

@@ -3,9 +3,11 @@ package email.merle.android
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.platform.app.InstrumentationRegistry
+import email.merle.android.data.CheckPlan
 import email.merle.android.data.FileCopies
 import email.merle.android.data.MailRepository
 import email.merle.android.data.Notice
+import email.merle.android.data.Notifications
 import email.merle.android.data.Passwords
 import email.merle.android.list.MailListUiState
 import email.merle.android.list.MailListViewModel
@@ -16,12 +18,15 @@ import email.merle.android.session.SessionUiState
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionViewModel
 import email.merle.core.Chosen
+import email.merle.core.DraftFields
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 import email.merle.core.ListAction
 import email.merle.core.Listed
 import email.merle.core.MailAccount
+import email.merle.core.RichText
 import email.merle.core.SyncNews
+import email.merle.core.typedPeople
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -58,7 +63,8 @@ class TestMail : ExternalResource() {
         lent.deleteRecursively()
     }
 
-    fun open(samples: UInt = 0u, key: ByteArray = KEY) = MailRepository(directory, passwords, { key }, { if (samples > 0u) it.addSampleMail(samples) }, FileCopies(copies))
+    fun open(samples: UInt = 0u, key: ByteArray = KEY, notifications: Notifications? = null, plan: (CheckPlan) -> Unit = {}) =
+        MailRepository(directory, passwords, { key }, { if (samples > 0u) it.addSampleMail(samples) }, FileCopies(copies), notifications, plan)
 }
 
 val KEY = ByteArray(32) { 0x11 }
@@ -154,6 +160,15 @@ suspend fun syncUntil(mail: MailRepository, only: ULong? = null, holds: suspend 
 suspend fun eventually(holds: suspend () -> Boolean) = withTimeout(10_000) { while (!holds()) delay(50) }
 
 suspend fun <S> StateFlow<S>.until(holds: (S) -> Boolean): S = withTimeout(30_000) { first(holds) }
+
+/** Hands a message of [account] over to be sent, now or [at] a time, and gives its number. */
+suspend fun MailRepository.sendFrom(account: ULong, to: String = "lin@example.org", at: Instant? = null): ULong {
+    val writing = read { it.write(account) }
+    return read {
+        writing.change(DraftFields(typedPeople(emptyList(), to, true).people, emptyList(), emptyList(), "Lisbon", RichText("Till then.", emptyList())))
+        writing.draft().id
+    }.also { send(writing, at) }
+}
 
 /** What the user is told next. */
 suspend fun MailRepository.nextTold() = withTimeout(30_000) { told.first() }.words

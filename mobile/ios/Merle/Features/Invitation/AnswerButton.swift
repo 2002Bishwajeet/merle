@@ -7,14 +7,15 @@ struct AnswerButton: View {
     let give: () -> Void
 
     var body: some View {
-        Button(action: give) {
+        // VoiceOver doesn't go by what can be touched.
+        Button { if !isGiven { give() } } label: {
             HStack(spacing: 6) {
                 if isGiven { Icon(.check, size: 16) }
                 Text(answer.title).font(.subheadline.weight(.medium))
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .background(isGiven ? Color.active : .sheet, in: .rect(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line) }
+            .outlined()
             .contentShape(.rect)
         }
         .buttonStyle(.plain)

@@ -50,6 +50,6 @@ struct FoundFooter: View {
             .frame(minHeight: 44)
         }
         .buttonStyle(RowButtonStyle(background: .raised))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line).allowsHitTesting(false) }
+        .outlined()
     }
 }

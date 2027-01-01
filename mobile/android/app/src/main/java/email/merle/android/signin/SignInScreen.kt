@@ -32,7 +32,10 @@ fun SignInScreen(
             SignInAction.LookUp -> viewModel.lookUp()
             SignInAction.SignIn -> viewModel.signIn()
             SignInAction.ChangeServers -> viewModel.changeServers()
-            SignInAction.OpenInbox -> close()
+            SignInAction.OpenInbox -> {
+                close()
+                if (!state.isAdding) viewModel.startOver()
+            }
             SignInAction.Back -> if (state.isAdding && state.step == Step.ADDRESS) close() else viewModel.back()
         }
     }

@@ -8,9 +8,7 @@ struct KeyCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            let line = textSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-            line {
+            AdaptiveStack(alignment: .firstTextBaseline, spacing: 8, largeSpacing: 4) {
                 Text(key.name).fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
                     state.icon

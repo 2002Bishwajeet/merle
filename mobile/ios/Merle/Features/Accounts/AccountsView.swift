@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Whose mail to show, and adding another account.
+/// Whose mail to show, adding another account, and the settings of all.
 struct AccountsView: View {
     let list: MailList
     let addAccount: () -> Void
+    let openSettings: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -17,7 +18,7 @@ struct AccountsView: View {
             }
             ForEach(list.accounts) { account in
                 AccountRow(title: account.person.name, line: line(of: account), isSelected: list.scope == account.id) {
-                    Avatar(account.person)
+                    Avatar(account.person, photo: list.photos[account.id])
                 } choose: {
                     choose(account.id)
                 }
@@ -26,6 +27,12 @@ struct AccountsView: View {
                 Icon(.plus).foregroundStyle(Color.mute)
             } choose: {
                 addAccount()
+                dismiss()
+            }
+            AccountRow(title: String(localized: "Settings")) {
+                Icon(.settings).foregroundStyle(Color.mute)
+            } choose: {
+                openSettings()
                 dismiss()
             }
         }

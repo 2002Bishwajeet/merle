@@ -101,7 +101,7 @@ fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: Lis
     BackHandler(state.isSelecting) { onAction(MailListAction.StopSelecting) }
     Scaffold(
         topBar = {
-            if (state.isSelecting) SelectingBar(state, onAction) else MailListTopBar(state, { sheet = ListSheet.ACCOUNTS }) { onAction(MailListAction.Search) }
+            if (state.isSelecting) SelectingBar(state, onAction) else MailListTopBar(state, state.account?.let { session.photos[it.id] }, { sheet = ListSheet.ACCOUNTS }) { onAction(MailListAction.Search) }
         },
         bottomBar = { if (state.isSelecting) SelectionBar(state, onAction) },
         floatingActionButton = {
@@ -166,7 +166,7 @@ fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: Lis
     when (sheet) {
         null -> Unit
         ListSheet.MAILBOXES -> MailboxesSheet(state, { sheet = null }, choose)
-        ListSheet.ACCOUNTS -> AccountsSheet(state, { sheet = null }, choose)
+        ListSheet.ACCOUNTS -> AccountsSheet(state, session.photos, { sheet = null }, choose)
     }
     state.asked?.let { asked ->
         val leave = { onAction(MailListAction.Answer(null)) }

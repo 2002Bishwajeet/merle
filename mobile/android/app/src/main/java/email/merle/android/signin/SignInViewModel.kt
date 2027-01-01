@@ -42,6 +42,12 @@ class SignInViewModel(
     val uiState: StateFlow<SignInUiState> = _uiState.asStateFlow()
     val fields = SignInFields(address)
 
+    /** Begins again with the welcome, for a phone that has no account any more. */
+    fun startOver() {
+        fields.address.clearText()
+        _uiState.update { SignInUiState() }
+    }
+
     fun start() = _uiState.update { it.copy(path = listOf(Step.ADDRESS)) }
 
     fun back() = _uiState.update { it.copy(path = it.path.dropLast(1), failure = null) }
@@ -78,6 +84,7 @@ class SignInViewModel(
             throw error
         }
         fields.password.clearText()
+        saved[ADDRESS] = null
         signedIn(account)
         _uiState.update { it.copy(path = it.path + Step.GETTING, account = account) }
     }
@@ -92,7 +99,8 @@ class SignInViewModel(
     }
 }
 
-private fun fieldOf(error: Exception): Field? = when (error) {
+/** The field that has what went wrong. */
+fun fieldOf(error: Exception): Field? = when (error) {
     is FormException.Email, is MailException.NeedsBrowser -> Field.EMAIL
     is FormException.Password, is MailException.SignInRefused -> Field.PASSWORD
     is FormException.ImapHost -> Field.IMAP_HOST

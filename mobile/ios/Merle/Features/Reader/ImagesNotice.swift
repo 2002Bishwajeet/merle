@@ -4,14 +4,11 @@ import SwiftUI
 struct ImagesNotice: View {
     let message: OpenedMessage
     let reader: Reader
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         switch message.images {
         case .blocked:
-            let isLarge = textSize.isAccessibilitySize
-            let line = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 16))
-            line {
+            AdaptiveStack(alignment: .center, spacing: 16, largeSpacing: 0) {
                 Text("Images blocked").foregroundStyle(Color.mute).frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     Button { Task { await reader.loadImages(of: message) } } label: { action("Load") }

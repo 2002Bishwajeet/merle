@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import Merle
@@ -38,6 +39,96 @@ struct SessionTests {
             return
         }
         #expect(reason == "The key on this phone has 5 bytes instead of 32.")
+    }
+
+    /// As when it is opened before the phone was first unlocked.
+    @Test func aStoreThatCouldNotOpenIsTriedAgainOnceTheAppIsInFront() async throws {
+        let mail = try await Mail.withSamples(5)
+        let tries = Mutex(0)
+        let session = Session(kept: .ofNobody()) {
+            if tries.withLock({ $0 += 1; return $0 }) == 1 { throw KeychainItem.Failure(status: errSecInteractionNotAllowed) }
+            return mail
+        }
+        await session.load()
+        guard case .failed = session.phase else {
+            Issue.record("\(session.phase)")
+            return
+        }
+        session.isOnScreen(true)
+        try await until { session.shownList != nil }
+        #expect(tries.withLock { $0 } == 2)
+    }
+
+    /// The screen asks for the mail, and so does a check in the background.
+    @Test func aSecondTryIsOneForAllWhoAsk() async throws {
+        let mail = try await Mail.withSamples(5)
+        let tries = Mutex(0)
+        let session = Session(kept: .ofNobody()) {
+            if tries.withLock({ $0 += 1; return $0 }) == 1 { throw KeychainItem.Failure(status: errSecInteractionNotAllowed) }
+            return mail
+        }
+        await session.load()
+        async let screen: Void = session.load()
+        async let check: Void = session.load()
+        _ = await (screen, check)
+        #expect(session.shownList != nil && tries.withLock { $0 } == 2)
+    }
+
+    /// Whether the syncs are asked to stop before the time is over, or by its end.
+    @Test(arguments: [true, false])
+    func theTimeInTheBackgroundEndsAtOnceWhenTheSystemTakesItBack(isStopping: Bool) async throws {
+        let session = try await signedIn()
+        let (list, time) = (try #require(session.shownList), FakeTime())
+        session.background = time
+        session.notices = FakeNotices()
+        var next: [Date?] = []
+        session.schedule = { next.append($0) }
+        session.isOnScreen(true)
+        // Like a sync that is slow to stop.
+        let (held, letGo) = AsyncStream.makeStream(of: Void.self)
+        var isHeld = false
+        let holding = Task {
+            try await session.alone(with: list.account.id) {
+                isHeld = true
+                for await _ in held {}
+            }
+        }
+        try await until { isHeld }
+        session.isOnScreen(false)
+        #expect(time.held.count == 1)
+        if isStopping {
+            try await until { !session.isFinishing }
+            #expect(time.held.count == 1, "it waits for the syncs")
+        }
+        time.expire()
+        #expect(time.held.isEmpty, "the system would end the app")
+        #expect(next.count == 1 && next[0] != nil, "nothing would look for new mail")
+
+        // A check that wakes the app before the sync has stopped.
+        var isStopped = false
+        let check = Task { isStopped = await session.hasStopped() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!isStopped, "the sync would keep the new mail to itself")
+
+        letGo.finish()
+        await check.value
+        #expect(isStopped)
+        try await holding.value
+        try await until { next.count == 2 }
+        #expect(time.ended == 1)
+    }
+
+    @Test func aCheckIsPlannedEvenWithoutTimeInTheBackground() async throws {
+        let session = try await signedIn()
+        let time = FakeTime()
+        time.isRefused = true
+        session.background = time
+        session.notices = FakeNotices()
+        session.isOnScreen(true)
+        var next: [Date?] = []
+        session.schedule = { next.append($0) }
+        session.isOnScreen(false)
+        #expect(next.count == 1 && next[0] != nil, "nothing would look for new mail")
     }
 
     @Test func theLinkFollowsTheSyncsNews() async throws {

@@ -166,7 +166,7 @@ class SendingAppTest {
         val notice = hasText("It won't be sent until you send or schedule it again.")
         app.onNode(notice).assertDoesNotExist()
         tap("Send later")
-        app.waitFor(hasText("Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."))
+        app.waitFor(hasText("If Merle is closed then, it can go out later: when Merle is next opened at the latest."))
         choose("Next week")
 
         openMailbox("Scheduled", from = "Inbox")
@@ -380,7 +380,7 @@ class SendingAppTest {
         for (text in listOf("When online", "Goes out once the server is reachable", heading, "Porto", "Lisbon")) app.assertIsNotCutOff(text)
         app.runOnIdle { shown = 2 }
         app.waitFor(hasText("Tomorrow"))
-        val note = "Merle has to be open on this phone to send it. If it isn't, it goes out when Merle is next opened."
+        val note = "If Merle is closed then, it can go out later: when Merle is next opened at the latest."
         assertEquals(2f, app.onNodeWithText(note).fetchSemanticsNode().layoutInfo.density.fontScale)
         app.assertIsNotCutOff(note)
         app.onNodeWithText(note).performScrollTo().assertIsDisplayed()

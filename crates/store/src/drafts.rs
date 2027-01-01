@@ -275,6 +275,13 @@ impl Store {
         self.all_with_images(drafts)
     }
 
+    /// How many [`Store::drafts_to_send`] lists.
+    pub fn count_drafts_to_send(&self, account: AccountId) -> Result<usize> {
+        let sql = "SELECT COUNT(*) FROM drafts WHERE account_id = ?1 AND sending != 0";
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        Ok(stmt.query_row([account.0], |row| row.get(0))?)
+    }
+
     /// The drafts of `account` being written that only this computer has, newest first, each with
     /// when it was saved. Their images are left out.
     pub fn drafts_kept_here(&self, account: AccountId) -> Result<Vec<(LocalDraft, SystemTime)>> {

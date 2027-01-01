@@ -36,6 +36,8 @@ sealed interface MailListAction {
 
     data object AddAccount : Go
 
+    data object OpenSettings : Go
+
     data class Select(val chosen: Chosen) : MailListAction
 
     /** Selects [chosen], or no longer. */

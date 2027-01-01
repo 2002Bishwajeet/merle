@@ -12,6 +12,20 @@ final class SignIn: Identifiable {
     struct Failure: Equatable {
         let field: Field?
         let words: String
+
+        init(_ error: Error) {
+            words = error.words
+            field =
+                switch error {
+                case FormError.Email, MailError.NeedsBrowser: .email
+                case FormError.Password, MailError.SignInRefused: .password
+                case FormError.ImapHost: .imapHost
+                case FormError.ImapPort: .imapPort
+                case FormError.SmtpHost: .smtpHost
+                case FormError.SmtpPort: .smtpPort
+                default: nil
+                }
+        }
     }
 
     /// Another account beside those there are, which skips the welcome.
@@ -95,19 +109,7 @@ final class SignIn: Identifiable {
         guard !isBusy else { return }
         isBusy = true
         failure = nil
-        do { try await work() } catch { failure = Failure(field: Self.field(of: error), words: error.words) }
+        do { try await work() } catch { failure = Failure(error) }
         isBusy = false
-    }
-
-    private static func field(of error: Error) -> Field? {
-        switch error {
-        case FormError.Email, MailError.NeedsBrowser: .email
-        case FormError.Password, MailError.SignInRefused: .password
-        case FormError.ImapHost: .imapHost
-        case FormError.ImapPort: .imapPort
-        case FormError.SmtpHost: .smtpHost
-        case FormError.SmtpPort: .smtpPort
-        default: nil
-        }
     }
 }

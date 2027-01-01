@@ -13,11 +13,7 @@ struct MailboxesView: View {
                 row(String(localized: "Inbox"), .inbox, unread, "\(unread) unread", isSelected: isMail && list.folder == nil) { await list.openInbox(of: nil) }
                 waiting
                 ForEach(list.accounts) { account in
-                    Text(account.person.email)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Color.mute)
-                        .padding(.top, 16)
-                        .accessibilityAddTraits(.isHeader)
+                    Text(account.person.email).sectionHeading().padding(.top, 16)
                     ForEach(folders(of: account.id), id: \.id, content: row)
                 }
             } else {
@@ -26,7 +22,7 @@ struct MailboxesView: View {
                     if folder.role == .inbox { waiting }
                 }
             }
-            Color.line.frame(height: 1).padding(.vertical, 8)
+            Rule().padding(.vertical, 8)
             MailboxRow(title: String(localized: "Inbox tabs…"), icon: .tag, count: 0, spokenCount: "", isSelected: false) {
                 openTabs()
                 dismiss()

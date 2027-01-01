@@ -14,10 +14,10 @@ struct FilesView: View {
                     files: reader.files,
                     get: { purpose in Task { await reader.get(file, of: message, to: purpose) } }
                 )
-                if file.id != message.attachments.last?.id { Color.line.frame(height: 1) }
+                if file.id != message.attachments.last?.id { Rule() }
             }
         }
         .padding(.leading, 16)
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line) }
+        .outlined()
     }
 }

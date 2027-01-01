@@ -306,6 +306,105 @@ fn a_running_sync_counts_the_inbox_in_and_hears_of_new_mail() {
     syncing.stop();
 }
 
+/// Bob writes to Alice about `subject`.
+fn bob_writes(subject: &str) {
+    let letter = format!(
+        "From: Bob <{}>\r\nTo: Alice <{}>\r\nSubject: {subject}\r\n\
+         Message-ID: <{}@rust-mail.test>\r\n\r\nHello\r\n",
+        BOB.email,
+        ALICE.email,
+        subject.replace(' ', "-")
+    );
+    fixture::Imap::login(&ALICE)
+        .run(
+            &format!("APPEND INBOX {{{}}}", letter.len()),
+            Some(letter.as_bytes()),
+        )
+        .unwrap();
+}
+
+#[test]
+fn new_mail_is_told_once_by_a_check_or_a_running_sync_and_never_in_front() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.set_notices_on(true).unwrap();
+    let check = || {
+        let checked = store.check_mail(account, Some(ALICE.password.to_owned()), 60, "UTC");
+        let told = checked.unwrap().raise.into_iter();
+        told.map(|notice| (notice.title, notice.body)).collect::<Vec<_>>()
+    };
+    assert_eq!(check(), [], "the mail that was there before isn't new");
+    bob_writes("In a check");
+    let from_bob = |subject: &str| ("Bob".to_owned(), subject.to_owned());
+    assert_eq!(check(), [from_bob("In a check")]);
+    assert_eq!(check(), []);
+
+    store.set_in_front(true, "UTC").unwrap();
+    let (syncing, next) = watch(&store, account, ALICE.password);
+    while next() != SyncNews::InStep {}
+    let inbox = folder_of(&store, FolderRole::Inbox);
+    let is_here = |subject: &str| {
+        let mut rows = rows(&store, inbox).into_iter();
+        rows.any(|row| row.subject.as_deref() == Some(subject))
+    };
+    bob_writes("In front");
+    while !is_here("In front") {
+        let news = next();
+        assert!(!matches!(news, SyncNews::Notices { .. }), "{news:?}");
+    }
+    // The junk filter may still be at it: what is here as the app leaves counts as seen all the same.
+    store.set_in_front(false, "UTC").unwrap();
+    bob_writes("In the background");
+    let told = loop {
+        if let SyncNews::Notices { raise, .. } = next() {
+            break raise;
+        }
+    };
+    let told: Vec<_> = told.into_iter().map(|notice| notice.body).collect();
+    assert_eq!(told, ["In the background"]);
+    syncing.stop();
+    assert_eq!(check(), []);
+}
+
+#[test]
+fn an_account_changes_servers_once_they_take_its_password_and_keeps_no_old_mail() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    store.sync(account, ALICE.password).unwrap();
+    let before = store.folders().unwrap();
+    let bobs = Servers {
+        username: BOB.email.to_owned(),
+        smtp_username: BOB.email.to_owned(),
+        ..servers(fixture::IMAPS_PORT)
+    };
+    let refused = store.change_servers(account, ALICE.password, bobs.clone());
+    assert!(
+        matches!(refused, Err(MailError::SignInRefused { .. })),
+        "{refused:?}"
+    );
+    let (syncing, _next) = watch(&store, account, ALICE.password);
+    let refused = store.change_servers(account, BOB.password, bobs.clone());
+    assert!(matches!(refused, Err(MailError::CannotDo { .. })), "{refused:?}");
+    syncing.stop();
+    let ids = |folders: Vec<mobile_core::Folder>| folders.into_iter().map(|folder| folder.id);
+    assert!(ids(store.folders().unwrap()).eq(ids(before)));
+
+    store.change_servers(account, BOB.password, bobs).unwrap();
+    assert!(store.folders().unwrap().is_empty());
+    store.sync(account, BOB.password).unwrap();
+    assert!(rows(&store, folder_of(&store, FolderRole::Inbox)).is_empty());
+}
+
 #[test]
 fn a_sync_with_a_refused_password_ends_and_asks_to_sign_in() {
     if !fresh_fixture() {
