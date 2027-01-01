@@ -75,6 +75,7 @@ extension XCUIApplication {
         fill(textFields["Port"].firstMatch, with: "31994")
         fill(textFields["Outgoing, SMTP"], with: "127.0.0.1")
         fill(textFields.matching(identifier: "Port").element(boundBy: 1), with: "31466")
+        endTyping()
         buttons["Sign in"].tap()
     }
 
@@ -148,11 +149,16 @@ extension XCUIApplication {
         staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
     }
 
+    /// Puts the keyboard away: what is tapped next may be half below what is above it. The keyboard's own Done would
+    /// send what is there.
+    func endTyping() {
+        if buttons["Done"].exists, !keyboards.buttons["Done"].exists { buttons["Done"].tap() }
+    }
+
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
-        // It may be right below what is above the keyboard. The keyboard's own Done would send what is there.
         let isTypedIn = NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: field)
-        if !isTypedIn, buttons["Done"].exists, !keyboards.buttons["Done"].exists { buttons["Done"].tap() }
+        if !isTypedIn { endTyping() }
         field.tap()
         if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
