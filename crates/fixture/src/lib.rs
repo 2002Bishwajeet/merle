@@ -15,7 +15,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 
@@ -155,27 +155,18 @@ pub fn seeded(mailbox: &str) -> usize {
         .count()
 }
 
-#[expect(
-    deprecated,
-    reason = "rustls 0.23.48 deprecates its ring provider for lacking post-quantum key exchange, \
-              which a localhost test server doesn't need; aws-lc-rs carries the OpenSSL licence"
-)]
-fn ring_provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-
 /// Gives reqwest, which brings no TLS provider of its own, one for this process.
 pub fn give_reqwest_tls() {
     // It is there already when tests share a process.
-    ring_provider().install_default().ok();
+    aws_lc_rs::default_provider().install_default().ok();
 }
 
 /// TLS client config that accepts the fixture's self-signed certificate. Tests only.
 pub fn tls_config() -> Arc<ClientConfig> {
-    let provider = Arc::new(ring_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
+        .expect("aws-lc-rs supports the default protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
         .with_no_client_auth();
@@ -185,9 +176,9 @@ pub fn tls_config() -> Arc<ClientConfig> {
 /// TLS server config for a mail server a test scripts, which shows `certificate` and has its PKCS#8 `key`.
 /// [`tls_config`] accepts it.
 pub fn server_tls_config(certificate: Vec<u8>, key: Vec<u8>) -> Arc<ServerConfig> {
-    let config = ServerConfig::builder_with_provider(Arc::new(ring_provider()))
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
-        .expect("ring supports the default protocol versions")
+        .expect("aws-lc-rs supports the default protocol versions")
         .with_no_client_auth()
         .with_single_cert(vec![certificate.into()], PrivatePkcs8KeyDer::from(key).into())
         .expect("a certificate and its key");
@@ -235,9 +226,10 @@ impl ServerCertVerifier for AnyCertificate {
 
 #[cfg(test)]
 mod tests {
-    use rustls::crypto::CryptoProvider;
+    use rustls::NamedGroup;
+    use rustls::crypto::{CryptoProvider, aws_lc_rs};
 
-    use super::{needs_podman, ring_provider, tls_config};
+    use super::{needs_podman, tls_config};
 
     #[test]
     fn missing_podman_fails_on_ci_unless_the_fixture_is_optional() {
@@ -280,9 +272,13 @@ mod tests {
     fn tls_config_ignores_the_process_default_provider() {
         let unusable = CryptoProvider {
             cipher_suites: Vec::new(),
-            ..ring_provider()
+            ..aws_lc_rs::default_provider()
         };
         unusable.install_default().expect("no provider installed yet");
-        assert!(!tls_config().crypto_provider().cipher_suites.is_empty());
+        let config = tls_config();
+        let provider = config.crypto_provider();
+        assert!(!provider.cipher_suites.is_empty());
+        let first = provider.kx_groups.first().map(|group| group.name());
+        assert_eq!(first, Some(NamedGroup::X25519MLKEM768), "as the apps do");
     }
 }

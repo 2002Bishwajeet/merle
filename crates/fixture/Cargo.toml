@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.22"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 
 [lints]
 workspace = true

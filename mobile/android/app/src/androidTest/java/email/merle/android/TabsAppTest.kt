@@ -82,6 +82,7 @@ class TabsAppTest {
     private fun name(name: String, then: String) {
         app.waitFor(hasSetTextAction() and hasAnyAncestor(isDialog()))
         app.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement(name)
+        app.waitUntilStill(app.onNode(inSheet(then)))
         app.onNode(inSheet(then)).performClick()
     }
 
