@@ -226,7 +226,9 @@ final class SettingsUITests: XCTestCase {
             for page in ["Apps", "Merle", "Notifications"] {
                 let row = settings.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", page)).firstMatch
                 _ = row.waitForExistence(timeout: 5)
-                for _ in 0..<6 where !(row.exists && row.isHittable) { settings.scroll() }
+                // Settings' search field floats over the rows at the bottom and takes their taps.
+                let clear = settings.frame.height * 0.85
+                for _ in 0..<6 where !(row.exists && row.isHittable && row.frame.midY < clear) { settings.scroll() }
                 // A tap on a list that is still moving only stops it.
                 XCTAssert(row.tap(untilGone: row), "still on the page with \(page)")
             }
