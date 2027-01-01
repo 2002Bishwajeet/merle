@@ -320,11 +320,16 @@ jobs:
         # perf_* budgets are set for the Linux test job; shared macOS and Windows runners miss them without a regression.
         run: cargo nextest run --locked -p engine -p mail-store -p mail-mime -p mail-pgp -E 'not test(/(^|::)perf_/)'
 
-  # The iPhone app: its unit tests, its UI tests and Apple's accessibility audit, in a simulator.
+  # The iPhone app: its unit tests, its UI tests and Apple's accessibility audit, in a simulator. Two machines share
+  # them: one runs the four longest groups, the other skips those, so a new group always runs.
   iphone:
-    name: iphone
+    name: iphone (${{ matrix.longest == 'only' && 'longest' || 'rest' }})
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        longest: [only, skip]
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
@@ -350,11 +355,11 @@ jobs:
           key: iphone
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: steps.scope.outputs.run == 'true'
-        run: scripts/mobile-ios.sh
+        run: scripts/mobile-ios.sh -${{ matrix.longest }}-testing:MerleUITests/{Accessibility,Reader,Sending,List}UITests
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: iphone-tests
+          name: iphone-tests-${{ matrix.longest }}
           path: mobile/ios/build/tests.xcresult
           retention-days: 7
 
