@@ -118,17 +118,24 @@ extension XCUIApplication {
         let row = row(from: words)
         XCTAssert(buttons["Compose"].waitForExistence(timeout: 15))
         if let tab { buttons[tab].tap() }
-        // A row that only shows its edge is hittable under the search field, where a tap doesn't reach it.
-        for _ in 0..<12 where !(row.exists && row.isHittable && row.frame.midY < frame.height * 0.9) { scroll() }
+        // The lines come a moment after the page, and would be scrolled past.
+        _ = row.waitForExistence(timeout: 2)
+        // A row counts as hittable under the search field and under the title too, where a tap doesn't reach it.
+        let (top, bottom) = (frame.height * 0.2, frame.height * 0.9)
+        var scrolls = 0
+        while !(row.exists && row.isHittable && (top..<bottom).contains(row.frame.midY)), scrolls < 12 {
+            scroll(back: row.exists && row.frame.midY < top)
+            scrolls += 1
+        }
         XCTAssert(row.waitForExistence(timeout: 5), "no email \(words)")
         row.tap()
         XCTAssert(buttons["More"].waitForExistence(timeout: 10))
     }
 
-    /// Scrolls half a screen on and stops there: a swipe goes on by itself, further the busier the Mac is.
-    func scroll() {
-        let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-        from.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.2)
+    /// Scrolls half a screen on, or `back`, and stops there: a swipe goes on by itself, further the busier the Mac is.
+    func scroll(back: Bool = false) {
+        let (upper, lower) = (coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)))
+        (back ? upper : lower).press(forDuration: 0.05, thenDragTo: back ? lower : upper, withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
     /// Swipes up from the bottom edge and holds there: the apps that are open, side by side.
