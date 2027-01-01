@@ -10,8 +10,9 @@ use mail_pgp::testing::TestKey;
 use mail_service::openpgp::Keys;
 use mail_store::{Key, Store};
 use mobile_core::{
-    Body, FileDownload, FolderRole, InvitationAnswer, Look, MailError, MailStore, Mark, OpenedMessage,
-    RichText, Servers, SyncNews, SyncWatcher, Syncing, ThreadSummary, Writing, typed_people,
+    Body, FileDownload, FolderRole, InboxRule, InvitationAnswer, Look, MailError, MailStore, Mark, Matches,
+    OpenedMessage, Operator, RichText, RuleCondition, RuleDeed, RulePart, Servers, SyncNews, SyncWatcher,
+    Syncing, ThreadSummary, Writing, typed_people,
 };
 use tempfile::TempDir;
 
@@ -369,6 +370,77 @@ fn new_mail_is_told_once_by_a_check_or_a_running_sync_and_never_in_front() {
     assert_eq!(told, ["In the background"]);
     syncing.stop();
     assert_eq!(check(), []);
+}
+
+#[test]
+fn rules_file_new_mail_in_a_sync_and_in_a_check_and_older_mail_when_asked() {
+    if !fresh_fixture() {
+        return;
+    }
+    let (_directory, store) = empty();
+    let account = store
+        .add_account(ALICE.email, ALICE.password, servers(fixture::IMAPS_PORT))
+        .unwrap();
+    bob_writes("Receipt before");
+    store.sync(account, ALICE.password).unwrap();
+    let archived = || {
+        let rows = rows(&store, folder_of(&store, FolderRole::Archive)).into_iter();
+        let subjects = rows.filter_map(|row| row.subject);
+        let mut receipts: Vec<_> = subjects
+            .filter(|subject| subject.starts_with("Receipt"))
+            .collect();
+        receipts.sort();
+        receipts
+    };
+    let subject = |value: &str| RuleCondition::Text {
+        part: RulePart::Subject,
+        operator: Operator::Contains,
+        value: value.to_owned(),
+    };
+    let rule = |name: &str, value, deeds| InboxRule {
+        id: None,
+        account,
+        name: name.to_owned(),
+        on: true,
+        matches: Matches::All,
+        conditions: vec![subject(value)],
+        deeds,
+    };
+    let to_archive = RuleDeed::Move {
+        folder: "Archive".to_owned(),
+    };
+    store
+        .save_rule(rule("Receipts", "receipt", vec![to_archive, RuleDeed::Stop]))
+        .unwrap();
+    store
+        .save_rule(rule("After it", "receipt", vec![RuleDeed::Delete]))
+        .unwrap();
+
+    bob_writes("Receipt in a sync");
+    store.sync(account, ALICE.password).unwrap();
+    assert_eq!(archived(), ["Receipt in a sync"], "mail that was there stays");
+    bob_writes("Receipt in a check");
+    store
+        .check_mail(account, Some(ALICE.password.to_owned()), 60, "UTC")
+        .unwrap();
+    assert_eq!(archived(), ["Receipt in a check", "Receipt in a sync"]);
+
+    let inbox = folder_of(&store, FolderRole::Inbox);
+    let run = store.run_rules(inbox, Some(ALICE.password.to_owned())).unwrap();
+    assert_eq!(
+        (run.words.as_deref(), run.stopped),
+        (Some("Rules changed 1 message"), None)
+    );
+    store.sync(account, ALICE.password).unwrap();
+    let mut imap = fixture::Imap::login(&ALICE);
+    let mut on_server = |folder: &str| {
+        imap.run(&format!("EXAMINE {folder}"), None).unwrap();
+        let found = imap.run("SEARCH SUBJECT \"Receipt\"", None).unwrap();
+        let answers = found.untagged.iter();
+        let ids = answers.filter_map(|answer| answer.line.strip_prefix("* SEARCH"));
+        ids.flat_map(str::split_whitespace).count()
+    };
+    assert_eq!([on_server("Archive"), on_server("INBOX")], [3, 0]);
 }
 
 #[test]

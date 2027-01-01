@@ -942,6 +942,7 @@
   "keys.names_nobody": "Der Schlüssel nennt keine E-Mail-Adresse.",
   "keys.never_expires": "Läuft nie ab",
   "keys.never_expires_field": "Nie",
+  "keys.newer_kept": "Du hast schon eine neuere Kopie dieses Schlüssels.",
   "keys.no_backup_yet": "Noch keine",
   "keys.no_key_advice": "Mit einem Schlüssel können andere dir E-Mails senden, die nur du lesen kannst, und prüfen, dass deine von dir sind.",
   "keys.no_longer_expires": "Der Schlüssel läuft nicht mehr ab.",

@@ -206,6 +206,43 @@ impl RichText {
         let marks = marks(&text, html).unwrap_or_default();
         Self { text, marks }
     }
+
+    /// Puts `other` in at `at`, or at the end when the text is shorter. A mark that goes on past `at` leaves what
+    /// comes in as it looks.
+    pub(crate) fn insert(&mut self, other: Self, at: u32) {
+        let (mut before, mut byte) = (0, 0);
+        for c in self.text.chars() {
+            if before + unit(c) > at {
+                break;
+            }
+            before += unit(c);
+            byte += c.len_utf8();
+        }
+        let (at, more) = (before, units(&other.text));
+        self.text.insert_str(byte, &other.text);
+        let halves = std::mem::take(&mut self.marks).into_iter().flat_map(|mark| {
+            let first = Mark {
+                end: mark.end.min(at),
+                ..mark.clone()
+            };
+            let second = Mark {
+                start: mark.start.max(at) + more,
+                end: mark.end + more,
+                look: mark.look,
+            };
+            [first, second]
+        });
+        let coming = other.marks.into_iter().map(|mark| Mark {
+            start: mark.start + at,
+            end: mark.end + at,
+            ..mark
+        });
+        self.marks = halves
+            .chain(coming)
+            .filter(|mark| mark.start < mark.end)
+            .collect();
+        self.marks.sort_by_key(|mark| (mark.start, order(&mark.look)));
+    }
 }
 
 /// A line of a list: its element, the number it starts at, and how many bytes its marker takes.
@@ -375,6 +412,53 @@ mod tests {
             let edits: Vec<TextEdit> = after_return(&text, at).into_iter().collect();
             assert_eq!(edited(&text, &edits), wanted, "{typed:?}");
         }
+    }
+
+    #[test]
+    fn text_comes_in_where_the_cursor_is_and_every_mark_stays_on_its_words() {
+        let hours = || RichText {
+            text: "🕘 9 to 5".to_owned(),
+            marks: vec![mark(3, 4, Look::Bold)],
+        };
+        let there = RichText {
+            text: "🥐 for Nora".to_owned(),
+            marks: vec![mark(0, 2, Look::Bold), mark(3, 11, Look::Italic)],
+        };
+        let put = |at| {
+            let mut text = there.clone();
+            text.insert(hours(), at);
+            text
+        };
+        let looks = |text: &str, marks: Vec<Mark>| RichText {
+            text: text.to_owned(),
+            marks,
+        };
+        assert_eq!(
+            put(7),
+            looks(
+                "🥐 for 🕘 9 to 5Nora",
+                vec![
+                    mark(0, 2, Look::Bold),
+                    mark(3, 7, Look::Italic),
+                    mark(10, 11, Look::Bold),
+                    mark(16, 20, Look::Italic),
+                ]
+            )
+        );
+        let before = vec![
+            mark(3, 4, Look::Bold),
+            mark(9, 11, Look::Bold),
+            mark(12, 20, Look::Italic),
+        ];
+        assert_eq!(put(0), looks("🕘 9 to 5🥐 for Nora", before));
+        assert_eq!(put(1), put(0), "no character is cut in two");
+        let after = vec![
+            mark(0, 2, Look::Bold),
+            mark(3, 11, Look::Italic),
+            mark(14, 15, Look::Bold),
+        ];
+        assert_eq!(put(11), looks("🥐 for Nora🕘 9 to 5", after));
+        assert_eq!(put(u32::MAX), put(11));
     }
 
     #[test]

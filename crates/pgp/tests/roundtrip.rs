@@ -11,10 +11,10 @@ use mail_mime::{
     Draft, NewAttachment, Pgp, PgpPayload, ProtectedPart, build_encrypted, build_message, build_signed,
     parse, pgp_payload,
 };
-use mail_pgp::testing::TestKey;
+use mail_pgp::testing::{TestKey, encrypted_text};
 use mail_pgp::{
-    Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, generate_key, open,
-    protect, public_keys, timing_safe_keys,
+    EncryptedTo, Error, MAX_PLAINTEXT, Protection, PublicKey, SignatureCheck, SignatureStatus, encrypted_to,
+    generate_key, open, protect, public_keys, timing_safe_keys,
 };
 use pgp::composed::{
     ArmorOptions, Deserializable, DetachedSignature, Esk, Message, MessageBuilder, SignedPublicSubKey,
@@ -365,6 +365,40 @@ fn a_ciphertext_wrapped_in_a_message_from_another_sender_is_not_opened() {
         ),
         (false, None, false, Some(ProtectedPart::Encrypted))
     );
+}
+
+#[test]
+fn a_message_says_which_of_the_given_keys_it_is_encrypted_to_unless_it_hides_them() {
+    let (ann, bob, sealed) = ann_to_bob(Protection::SignAndEncrypt);
+    let carol = person("Carol");
+    let keys = [&ann, &bob, &carol].map(|person| person.key.clone());
+    let to = |people: &[&Person], hidden| {
+        Some(EncryptedTo {
+            keys: people.iter().map(|person| person.key.fingerprint()).collect(),
+            hidden,
+        })
+    };
+    assert_eq!(encrypted_to(&sealed, &keys), to(&[&ann, &bob], false));
+    assert_eq!(encrypted_to(&sealed, &keys[2..]), to(&[], false));
+
+    let armored = encrypted_text("Hi", &[&ann.key], &[&bob.key]);
+    let mut inline = ann_to_bob_draft();
+    inline.text = format!("Read this:\n\n{armored}").into();
+    assert_eq!(
+        encrypted_to(&build_message(&inline), &keys),
+        to(&[&ann], true),
+        "in the text of an email, with one recipient hidden"
+    );
+
+    let signed = protect(&self::to(&ann, &bob), Protection::Sign, &[], &ann.store).unwrap();
+    for raw in [
+        signed.as_slice(),
+        &build_message(&ann_to_bob_draft()),
+        &build_encrypted(&ann_to_bob_draft(), "not OpenPGP"),
+        b"",
+    ] {
+        assert_eq!(encrypted_to(raw, &keys), None);
+    }
 }
 
 /// Ann's `multipart/signed` message under `subject`, signing protected headers (RFC 9788) that
