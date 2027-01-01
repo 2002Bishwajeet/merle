@@ -23,13 +23,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isPopup
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -94,13 +92,8 @@ class ListAppTest {
         app.onNode(its).performClick()
     }
 
-    /** One of those beside the list. */
-    private fun mailbox(name: String) = hasText(name) and isSelectable()
-
     private fun openMailbox(name: String) {
-        tap("Mailboxes")
-        app.waitFor(mailbox(name))
-        app.onNode(mailbox(name)).performScrollTo().performClick()
+        app.chooseMailbox(name)
         app.waitFor(title(name))
     }
 
@@ -400,6 +393,11 @@ class ListAppTest {
         app.onNodeWithText("Junk").performClick()
 
         app.runOnIdle { state = selecting.copy(selected = emptySet()) }
+        tap("Mailboxes")
+        app.waitFor(hasText("Inbox tabs…"))
+        for (text in listOf("Mailboxes", "Inbox tabs…")) app.assertIsNotCutOff(text)
+        pressBack()
+        app.waitUntilDoesNotExist(hasText("Inbox tabs…"), SLOW)
         tap("Accounts")
         app.waitFor(hasText("Add account"))
         assertEquals(2f, app.onNodeWithText("Add account").fetchSemanticsNode().layoutInfo.density.fontScale)

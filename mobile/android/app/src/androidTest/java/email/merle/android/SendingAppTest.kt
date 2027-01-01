@@ -24,7 +24,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
-import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -102,14 +101,9 @@ class SendingAppTest {
         app.onNode(hasText(name) and hasClickAction()).performClick()
     }
 
-    /** One of those beside the list. */
-    private fun mailbox(name: String) = hasText(name) and isSelectable()
-
     private fun openMailbox(name: String, from: String) {
         app.waitFor(title(from))
-        tap("Mailboxes")
-        app.waitFor(mailbox(name))
-        app.onNode(mailbox(name)).performScrollTo().performClick()
+        app.chooseMailbox(name)
         app.waitFor(title(name))
     }
 
