@@ -19,7 +19,13 @@ rm -rf "$result"
 mkdir -p mobile/ios/build
 mobile/fake-mail-server.py >mobile/ios/build/fake-mail-server.log &
 trap 'kill %1' EXIT
-xcodebuild test -quiet -project mobile/ios/Merle.xcodeproj -scheme Merle \
-  -destination 'platform=iOS Simulator,name=Merle' -derivedDataPath mobile/ios/build -resultBundlePath "$result" "$@"
+run_tests() {
+  xcodebuild test -quiet -project mobile/ios/Merle.xcodeproj -scheme Merle \
+    -destination 'platform=iOS Simulator,name=Merle' -derivedDataPath mobile/ios/build "$@"
+}
+# In a new simulator the first UI test waits for all that iOS starts for it, longer than Apple's audit may take: this
+# one goes ahead and doesn't count. It runs again with the others.
+[ -z "${first_start:-}" ] || run_tests -only-testing:MerleUITests/AccessibilityUITests/testJunk || true
+run_tests -resultBundlePath "$result" "$@"
 xcrun xcresulttool get test-results summary --path "$result" --compact |
   python3 -c 'import json, sys; r = json.load(sys.stdin); print(r["passedTests"], "passed,", r["skippedTests"], "skipped,", r["failedTests"], "failed"); sys.exit(r["passedTests"] == 0)'
