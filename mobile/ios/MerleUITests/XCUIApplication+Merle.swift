@@ -120,10 +120,11 @@ extension XCUIApplication {
         if let tab { buttons[tab].tap() }
         // The lines come a moment after the page, and would be scrolled past.
         _ = row.waitForExistence(timeout: 2)
-        // A row counts as hittable under the search field and under the title too, where a tap doesn't reach it.
+        // A row counts as hittable under the search field and under the title too, where a tap doesn't reach it, and
+        // asking it of one that is off the screen can end the test.
         let (top, bottom) = (frame.height * 0.2, frame.height * 0.9)
         var scrolls = 0
-        while !(row.exists && row.isHittable && (top..<bottom).contains(row.frame.midY)), scrolls < 12 {
+        while !(row.exists && (top..<bottom).contains(row.frame.midY) && row.isHittable), scrolls < 12 {
             scroll(back: row.exists && row.frame.midY < top)
             scrolls += 1
         }
