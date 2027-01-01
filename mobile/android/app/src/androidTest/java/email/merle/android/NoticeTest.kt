@@ -9,7 +9,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -420,7 +419,7 @@ class NoticeTest {
         val target = runBlocking { mail.read { NoticeTarget(it.accounts().single().id, NoticeEmail(it.folders().first().id, 9_999u, 9_999u)) } }
         running(mail, target) {
             app.waitUntil(SLOW) { mail.tapped.value == null }
-            app.onNodeWithText("Inbox").assertExists()
+            app.waitFor(hasText("Inbox"))
         }
     }
 }

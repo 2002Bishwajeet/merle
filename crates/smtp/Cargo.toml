@@ -13,10 +13,10 @@ testing = []
 # refused XOAUTH2).
 base64 = "0.22"
 engine = { path = "../engine" }
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
+lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "tokio1-rustls", "aws-lc-rs", "webpki-roots"] }
 mail-mime = { path = "../mime" }
 # Tells a refused certificate from another failed handshake. The version lettre builds on.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 # Refreshing an OAuth token blocks, so it runs on tokio's blocking threads.
 tokio = { version = "1", features = ["rt", "time"] }
 

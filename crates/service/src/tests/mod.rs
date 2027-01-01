@@ -22,6 +22,7 @@ use crate::{Login, runtime};
 mod account;
 mod correspondents;
 mod download;
+mod encryption;
 mod fetch;
 mod inbox;
 mod keyring;

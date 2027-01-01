@@ -9,6 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isSelectable
@@ -36,7 +37,21 @@ const val SLOW = 30_000L
 fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = try {
     waitUntilAtLeastOneExists(matcher, SLOW)
 } catch (late: ComposeTimeoutException) {
-    throw AssertionError("${late.message}\n${onAllNodes(isRoot()).printToString()}", late)
+    throw AssertionError("${late.message}\n${onAllNodes(isRoot()).printToString(maxDepth = Int.MAX_VALUE)}", late)
+}
+
+/** A sheet moves with the keyboard, and a tap meant for its button lands beside it meanwhile. */
+fun ComposeTestRule.waitUntilStill(node: SemanticsNodeInteraction) {
+    var before = node.fetchSemanticsNode().positionOnScreen
+    var still = 0
+    repeat(50) {
+        if (still == 3) return
+        Thread.sleep(100)
+        waitForIdle()
+        val now = node.fetchSemanticsNode().positionOnScreen
+        still = if (now == before) still + 1 else 0
+        before = now
+    }
 }
 
 /** One of the mailboxes beside the list, which are there only while they are shown. */
