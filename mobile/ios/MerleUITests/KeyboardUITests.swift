@@ -50,7 +50,10 @@ final class KeyboardUITests: XCTestCase {
 
         message.tap()
         app.typeText((1...30).map { "Line \($0)" }.joined(separator: "\n"))
-        XCTAssertLessThanOrEqual(message.frame.maxY, app.buttons["Attach"].frame.minY, "the end is under the bar")
+        // The page goes after the typing, which here is faster than anyone's.
+        let bar = app.buttons["Attach"]
+        for _ in 0..<20 where message.frame.maxY > bar.frame.minY { usleep(250_000) }
+        XCTAssertLessThanOrEqual(message.frame.maxY, bar.frame.minY, "the end is under the bar")
     }
 
     private func isTyped(in field: XCUIElement, line: UInt = #line) {
