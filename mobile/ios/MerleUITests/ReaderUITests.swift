@@ -27,7 +27,9 @@ final class ReaderUITests: XCTestCase {
         file.tap()
         XCTAssert(app.closeViewer(of: "Invoice 218"), "the viewer didn't open")
         app.buttons["Share Invoice 218.pdf"].tap()
-        XCTAssert(app.buttons["Print"].waitForExistence(timeout: 10) || app.cells["Print"].exists, "the share sheet didn't open")
+        XCTAssert(app.otherElements["ActivityListView"].waitForExistence(timeout: 10), "the share sheet didn't open")
+        // The system fills it from a program of its own, slowly the first time on a new simulator.
+        XCTAssert(app.buttons["Print"].waitForExistence(timeout: 60) || app.cells["Print"].exists, "the share sheet stayed empty")
     }
 
     /// Through mobile/fake-mail-server.py, which has a film that comes slowly and takes the answer.
