@@ -11,10 +11,11 @@ extension XCUIElement {
     }
 
     func waitUntilStill() {
-        var before = frame
-        for _ in 0..<10 {
+        // A sheet rests for a moment between going down and coming up again.
+        var (before, still) = (frame, 0)
+        for _ in 0..<15 where still < 3 {
             usleep(300_000)
-            if frame == before { return }
+            still = frame == before ? still + 1 : 0
             before = frame
         }
     }
