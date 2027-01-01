@@ -24,6 +24,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -45,7 +46,7 @@ import email.merle.android.compose.Recipients
 import email.merle.android.data.Notice
 import email.merle.android.data.Words
 import email.merle.android.design.MerleTheme
-import email.merle.android.design.SendLaterSheet
+import email.merle.android.design.SendLaterMenu
 import email.merle.android.design.TimeSheet
 import email.merle.android.design.dayHeading
 import email.merle.android.design.timeHeading
@@ -101,10 +102,14 @@ class SendingAppTest {
         app.onNode(hasText(name) and hasClickAction()).performClick()
     }
 
+    /** One of those beside the list. */
+    private fun mailbox(name: String) = hasText(name) and isSelectable()
+
     private fun openMailbox(name: String, from: String) {
         app.waitFor(title(from))
-        app.onNode(title(from)).performClick()
-        choose(name)
+        tap("Mailboxes")
+        app.waitFor(mailbox(name))
+        app.onNode(mailbox(name)).performScrollTo().performClick()
         app.waitFor(title(name))
     }
 
@@ -182,8 +187,8 @@ class SendingAppTest {
         openMailbox("Drafts", from = "Scheduled")
         app.waitFor(row("Lisbon in March"))
         // With nothing in it, the mailbox isn't there.
-        app.onNode(title("Drafts")).performClick()
-        app.waitFor(hasText("Archive") and hasClickAction())
+        tap("Mailboxes")
+        app.waitFor(mailbox("Archive"))
         app.onNodeWithText("Scheduled").assertDoesNotExist()
     }
 
@@ -280,7 +285,7 @@ class SendingAppTest {
     @Test
     fun anyTimeCanBePicked() {
         var chosen: Instant? = null
-        app.setContent { MerleTheme { SendLaterSheet({}) { chosen = it } } }
+        app.setContent { MerleTheme { SendLaterMenu(true, {}) { chosen = it } } }
         choose("Pick a date and time…")
         choose("Next")
         app.onNode(hasText("Send later") and hasClickAction()).assertIsEnabled().performClick()
@@ -366,7 +371,7 @@ class SendingAppTest {
                 when (shown) {
                     0 -> Countdown(Notice(Words.Own(R.string.sending), draft = 7uL, leaves = time), time) {}
                     1 -> MailListContent(list, sessionOf(emptyList(), Link.InStep)) {}
-                    else -> SendLaterSheet({}) {}
+                    else -> SendLaterMenu(true, {}) {}
                 }
             }
         }

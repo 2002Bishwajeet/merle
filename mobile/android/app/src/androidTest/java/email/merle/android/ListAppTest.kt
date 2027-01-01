@@ -23,11 +23,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -92,9 +94,13 @@ class ListAppTest {
         app.onNode(its).performClick()
     }
 
+    /** One of those beside the list. */
+    private fun mailbox(name: String) = hasText(name) and isSelectable()
+
     private fun openMailbox(name: String) {
-        app.onNode(hasText("Inbox") and isHeading()).performClick()
-        choose(name)
+        tap("Mailboxes")
+        app.waitFor(mailbox(name))
+        app.onNode(mailbox(name)).performScrollTo().performClick()
         app.waitFor(title(name))
     }
 
@@ -260,8 +266,7 @@ class ListAppTest {
         app.waitFor(hasText("Back in Inbox"))
         app.onNode(row(LISBON)).performTouchInput { swipeLeft() }
         app.waitFor(hasText("Nothing set for later."))
-        app.onNode(title("Snoozed")).performClick()
-        choose("Inbox")
+        openMailbox("Inbox")
         app.waitFor(row(MINUTES))
         app.waitFor(row(LISBON))
     }
@@ -280,6 +285,20 @@ class ListAppTest {
     }
 
     @Test
+    fun aSwipeFromTheStartShowsTheMailboxes() {
+        open()
+        app.waitFor(row(MINUTES))
+        app.onNode(mailbox("Trash")).assertDoesNotExist()
+        app.onNode(row(MINUTES)).performTouchInput { swipeRight() }
+        app.waitFor(mailbox("Trash"))
+        app.onNode(mailbox("Inbox")).assertIsSelected()
+        pressBack()
+        app.waitUntilDoesNotExist(mailbox("Trash"), SLOW)
+        app.onNode(row(MINUTES)).performTouchInput { swipeLeft() }
+        gone(MINUTES)
+    }
+
+    @Test
     fun theListSaysWhoseMailItShows() {
         FakeMailServer("secret").use { server ->
             open(runBlocking { place.twoAccounts(server) })
@@ -293,7 +312,7 @@ class ListAppTest {
             app.onNode(row("Ada Lovelace")).assertIsDisplayed()
             tap("Accounts")
             app.waitFor(hasText("Add account"))
-            app.onNode(hasText("ada@example.net", substring = true) and hasAnyAncestor(isDialog())).assertIsSelected()
+            app.onNode(hasText("ada@example.net", substring = true) and hasAnyAncestor(isPopup())).assertIsSelected()
             choose("Add account")
             app.waitFor(hasContentDescription("Email address"))
             pressBack()
@@ -384,7 +403,7 @@ class ListAppTest {
         tap("Accounts")
         app.waitFor(hasText("Add account"))
         assertEquals(2f, app.onNodeWithText("Add account").fetchSemanticsNode().layoutInfo.density.fontScale)
-        for (text in listOf("Accounts", "All accounts", "Ada", "ada@example.net, all read", "Add account")) app.assertIsNotCutOff(text)
+        for (text in listOf("All accounts", "Ada", "ada@example.net, all read", "Add account")) app.assertIsNotCutOff(text)
 
         app.runOnIdle { state = null }
         app.waitFor(hasText(choir))

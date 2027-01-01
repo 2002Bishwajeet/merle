@@ -46,7 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.FailureLine
-import email.merle.android.design.SendLaterSheet
+import email.merle.android.design.SendLaterMenu
 import email.merle.android.design.isLargeText
 import email.merle.android.design.timeOf
 import email.merle.core.AnswerKind
@@ -181,12 +181,9 @@ private fun ComposeTopBar(saved: Instant?, canSend: Boolean, onAction: (ComposeA
     },
     actions = {
         var picksTime by rememberSaveable { mutableStateOf(false) }
-        IconButton({ picksTime = true }, IconButtonDefaults.shapes(), enabled = canSend) { Icon(painterResource(R.drawable.ic_calendar_clock), stringResource(R.string.send_later)) }
-        if (picksTime) {
-            SendLaterSheet({ picksTime = false }) {
-                picksTime = false
-                onAction(ComposeAction.Send(it))
-            }
+        Box {
+            IconButton({ picksTime = true }, IconButtonDefaults.shapes(), enabled = canSend) { Icon(painterResource(R.drawable.ic_calendar_clock), stringResource(R.string.send_later)) }
+            SendLaterMenu(picksTime, { picksTime = false }) { onAction(ComposeAction.Send(it)) }
         }
         Button(
             { onAction(ComposeAction.Send()) },

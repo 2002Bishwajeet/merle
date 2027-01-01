@@ -1,47 +1,71 @@
 package email.merle.android.list
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.ListItemShapes
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.BottomSheet
 import email.merle.android.design.Mark
-import email.merle.android.design.SheetHeading
-import email.merle.android.design.SheetItem
-import email.merle.android.design.SheetItems
 import email.merle.core.Folder
 import email.merle.core.FolderRole
 
-/** The mailboxes of the account shown, or of every account: the Inboxes together, then each account's own. */
+private val WIDTH = 320.dp
+
+/**
+ * The mailboxes beside the list, which come in from its start: with a swipe, or the button over the list. Of the account
+ * shown, or of every account: the Inboxes together, then each account's own.
+ */
 @Composable
-fun MailboxesSheet(state: MailListUiState, close: () -> Unit, choose: (MailListAction) -> Unit) = BottomSheet(stringResource(R.string.mailboxes), close) {
+fun MailboxesDrawer(drawer: DrawerState, state: MailListUiState, choose: (MailListAction) -> Unit) = ModalDrawerSheet(
+    drawer,
+    Modifier.width(WIDTH),
+    drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+) {
+    val hidden = with(LocalDensity.current) { -WIDTH.toPx() }
+    val isSeen by remember(drawer, hidden) { derivedStateOf { drawer.targetValue == DrawerValue.Open || drawer.currentOffset > hidden + 1 } }
+    // Beside the screen it is neither drawn nor read out.
+    if (isSeen) Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) { MailboxesOf(state, choose) }
+}
+
+@Composable
+private fun MailboxesOf(state: MailListUiState, choose: (MailListAction) -> Unit) {
+    Text(stringResource(R.string.mailboxes), Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     if (state.scope == null) {
         Mailboxes(listOf(everyInbox(state)) + waiting(state), choose)
         for (account in state.accounts) {
             val its = state.folders.filter { it.account == account.id }
             // Before its first sync it has none.
             if (its.isEmpty()) continue
-            SheetHeading(account.person.email, Modifier.padding(top = 16.dp))
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Text(account.person.email, Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Mailboxes(its.map { mailbox(state, it) }, choose)
         }
     } else {
         Mailboxes(state.folders.filter { it.account == state.scope }.flatMap { folder -> listOf(mailbox(state, folder)) + if (folder.role == FolderRole.INBOX) waiting(state) else emptyList() }, choose)
     }
-    SheetItems(listOf(SheetItem(R.drawable.ic_tag, stringResource(R.string.inbox_tabs_more)) { choose(MailListAction.OpenTabs) }), Modifier.padding(top = 16.dp))
+    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    NavigationDrawerItem({ Text(stringResource(R.string.inbox_tabs_more)) }, false, { choose(MailListAction.OpenTabs) }, icon = { Mark(R.drawable.ic_tag, LocalContentColor.current) })
 }
 
 private class Mailbox(val title: String, @param:DrawableRes val icon: Int, val count: String, val spokenCount: String, val isSelected: Boolean, val action: MailListAction)
@@ -69,18 +93,14 @@ private fun waiting(state: MailListUiState): List<Mailbox> {
 }
 
 @Composable
-private fun Mailboxes(all: List<Mailbox>, choose: (MailListAction) -> Unit) = Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-    all.forEachIndexed { position, mailbox -> MailboxRow(mailbox, ListItemDefaults.segmentedShapes(position, all.size)) { choose(mailbox.action) } }
+private fun Mailboxes(all: List<Mailbox>, choose: (MailListAction) -> Unit) {
+    for (mailbox in all) {
+        NavigationDrawerItem(
+            label = { Text(mailbox.title) },
+            selected = mailbox.isSelected,
+            onClick = { choose(mailbox.action) },
+            icon = { Mark(mailbox.icon, LocalContentColor.current) },
+            badge = if (mailbox.count == "0") null else ({ Text(mailbox.count, Modifier.semantics { contentDescription = mailbox.spokenCount }) }),
+        )
+    }
 }
-
-@Composable
-private fun MailboxRow(mailbox: Mailbox, shapes: ListItemShapes, choose: () -> Unit) = SegmentedListItem(
-    selected = mailbox.isSelected,
-    onClick = choose,
-    shapes = shapes,
-    modifier = Modifier.fillMaxWidth(),
-    leadingContent = { Mark(mailbox.icon, LocalContentColor.current) },
-    trailingContent = if (mailbox.count == "0") null else ({
-        Text(mailbox.count, Modifier.semantics { contentDescription = mailbox.spokenCount }, style = MaterialTheme.typography.labelLarge)
-    }),
-) { Text(mailbox.title) }
