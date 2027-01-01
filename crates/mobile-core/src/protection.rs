@@ -141,7 +141,13 @@ fn encryption(trust: &Trust, smime: bool) -> Option<Fact> {
         fact(
             TrustTone::Good,
             format!("Encrypted to your {to}"),
-            "Mail servers can't read the text. They can see who wrote to whom, and when.".into(),
+            format!(
+                "Mail servers can't read the text. They can see who wrote to whom, and when. {}",
+                match trust.quantum_safe {
+                    Some(true) => "It is also protected against future quantum computers.",
+                    _ => "It isn't protected against future quantum computers.",
+                }
+            ),
         )
     })
 }
@@ -255,4 +261,25 @@ pub(crate) fn sender_key(from: &Address, store: &Store) -> Option<SenderKey> {
         checked_at: kept.checked_at,
         fingerprint,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_encryption_says_whether_a_quantum_computer_could_open_it() {
+        let detail = |quantum_safe| {
+            let trust = Trust {
+                encrypted: true,
+                quantum_safe,
+                ..Trust::default()
+            };
+            encryption(&trust, false).unwrap().detail
+        };
+        let safe = "It is also protected against future quantum computers.";
+        assert!(detail(Some(true)).ends_with(safe), "{}", detail(Some(true)));
+        let unsafe_ = "It isn't protected against future quantum computers.";
+        assert!(detail(Some(false)).ends_with(unsafe_), "{}", detail(Some(false)));
+    }
 }

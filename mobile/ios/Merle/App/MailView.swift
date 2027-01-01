@@ -64,6 +64,7 @@ struct MailView: View {
         list.search.isOpen = false
         await list.refresh()
         if let email = wanted.email, let folder = await list.folder(of: email) {
+            await UIApplication.shared.settle()
             path = [.conversation(Place(thread: email.thread, folder: folder, message: email.message))]
         } else {
             path = []

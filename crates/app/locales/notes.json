@@ -791,6 +791,7 @@
     "trouble.update_password": "A button: asks for the new password.",
     "trust": "Whether a message is signed and encrypted, and by whom. A \"signature\" here proves who wrote it.",
     "trust.encrypted": "The message came encrypted. An adjective.",
+    "trust.quantum_safe": "A hint on the line that says a message came encrypted: nobody who keeps a copy could open it with a quantum computer.",
     "trust.reason": "Why a signature or an encrypted message isn't trusted; fills %{reason}.",
     "trust.review_key": "A button: shows the new key of the sender, to compare it.",
     "unified": "One kind of folder of all accounts together: \"All sent\" holds the sent mail of every account.",

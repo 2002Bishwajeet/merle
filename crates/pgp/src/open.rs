@@ -15,6 +15,9 @@ pub struct Opened {
     /// The decrypted content under the original envelope and List-Unsubscribe.
     pub message: ParsedMessage,
     pub encrypted: bool,
+    /// Everyone it was encrypted to gets its key in a way a quantum computer isn't known to break, so none
+    /// of the copies opens it.
+    pub quantum_safe: bool,
     /// `None` when the message is not signed.
     pub signature: Option<SignatureCheck>,
     /// The signature covers the Subject shown: the signed content carries protected headers
@@ -34,6 +37,7 @@ impl Opened {
         Opened {
             message,
             encrypted: false,
+            quantum_safe: false,
             signature: None,
             subject_signed: false,
             entity,
@@ -93,7 +97,7 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
             inline(
                 &outer,
                 String::from_utf8_lossy(&read.plain).into_owned(),
-                read.encrypted,
+                (read.encrypted, read.quantum_safe),
                 read.signature,
             )
         }
@@ -111,7 +115,7 @@ pub fn open(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Re
                 }
                 Err(_) => (text.to_owned(), UNREADABLE_SIGNATURE),
             };
-            inline(&outer, shown, false, Some(check))
+            inline(&outer, shown, (false, false), Some(check))
         }
         None => Opened::unsigned(outer.clone(), None),
     };
@@ -182,6 +186,7 @@ fn open_mime(raw: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> R
             let read = read_message(&data, keyring, store)?;
             let mut inner = verify_mime(pgp_payload(&read.plain), read.plain, keyring);
             inner.encrypted |= read.encrypted;
+            inner.quantum_safe = read.quantum_safe;
             inner.signature = inner.signature.or(read.signature);
             Ok(inner)
         }
@@ -206,6 +211,7 @@ fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> O
     Opened {
         message: parse(&content),
         encrypted: false,
+        quantum_safe: false,
         signature: Some(check),
         subject_signed: false,
         entity: Some(content),
@@ -216,7 +222,12 @@ fn verify_signed(content: Vec<u8>, signature: &[u8], keyring: &[PublicKey]) -> O
 /// The message showing only `text` from the armored block: what surrounds the block, other
 /// body parts and attachments included, is neither signed nor encrypted, so it must not appear
 /// under the block's indicators. The attachments are listed apart, as unprotected.
-fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Option<SignatureCheck>) -> Opened {
+fn inline(
+    outer: &ParsedMessage,
+    text: String,
+    (encrypted, quantum_safe): (bool, bool),
+    signature: Option<SignatureCheck>,
+) -> Opened {
     Opened {
         message: ParsedMessage {
             text: Some(text),
@@ -224,6 +235,7 @@ fn inline(outer: &ParsedMessage, text: String, encrypted: bool, signature: Optio
             ..ParsedMessage::default()
         },
         encrypted,
+        quantum_safe,
         signature,
         subject_signed: false,
         entity: None,
@@ -245,6 +257,7 @@ fn armored_block<'t>(text: &'t str, begin: &str, end: &str) -> Result<&'t str> {
 struct ReadMessage {
     plain: Vec<u8>,
     encrypted: bool,
+    quantum_safe: bool,
     signature: Option<SignatureCheck>,
 }
 
@@ -253,6 +266,7 @@ struct ReadMessage {
 fn read_message(data: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) -> Result<ReadMessage> {
     let (mut message, _) = Message::from_reader(data)?;
     let encrypted = message.is_encrypted();
+    let quantum_safe = quantum_safe(&message);
     let keys;
     let no_password = Password::empty();
     if encrypted {
@@ -282,8 +296,20 @@ fn read_message(data: &[u8], keyring: &[PublicKey], store: &dyn SecretKeyStore) 
     Ok(ReadMessage {
         plain,
         encrypted,
+        quantum_safe,
         signature,
     })
+}
+
+fn quantum_safe(message: &Message<'_>) -> bool {
+    let Message::Encrypted { esk, .. } = message else {
+        return false;
+    };
+    !esk.is_empty()
+        && esk.iter().all(|esk| match esk {
+            Esk::PublicKeyEncryptedSessionKey(esk) => esk.algorithm().is_ok_and(|kind| kind.is_pqc()),
+            Esk::SymKeyEncryptedSessionKey(_) => false,
+        })
 }
 
 /// Checks `signature` over `data` against the key in `keyring` that its issuer names.

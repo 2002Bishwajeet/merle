@@ -167,6 +167,11 @@ fn an_email_to_a_p384_key_is_decrypted_and_its_signature_checked() {
             ),
         ]
     );
+    let encryption = &protection.facts[0].detail;
+    assert!(
+        encryption.ends_with("It isn't protected against future quantum computers."),
+        "{encryption}"
+    );
     let key = protection.key.unwrap();
     assert_eq!((key.state, key.groups.len()), (KeyState::Checked, 10));
     assert_eq!(key.groups.concat(), key.fingerprint);

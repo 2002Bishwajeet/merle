@@ -5,6 +5,10 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.Window
 import android.view.WindowManager.LayoutParams.FLAG_SECURE
 import androidx.compose.ui.graphics.Color as Paint
 import androidx.compose.ui.graphics.luminance
@@ -12,6 +16,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.core.graphics.createBitmap
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -31,7 +36,9 @@ import email.merle.core.Looks
 import email.merle.core.MailStore
 import email.merle.core.reportDetails
 import email.merle.core.thirdPartyNotices
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.junit.After
@@ -138,18 +145,27 @@ class LooksTest {
         val mail = place.open(samples = 20u)
         application.mail = mail
         ActivityScenario.launch<LightActivity>(Intent(context, LightActivity::class.java)).use { scenario ->
-            // Not where the system draws its bars.
-            fun isPlain() = phone.uiAutomation.takeScreenshot().run { (0..<width step 16).flatMap { x -> (height / 8..height * 7 / 8 step 16).map { y -> getPixel(x, y) } } }.toSet().size == 1
+            // Its own window: Android 12 and older give no picture of the screen while mail is hidden.
+            fun isPlain(): Boolean? {
+                lateinit var window: Window
+                scenario.onActivity { window = it.window }
+                val picture = window.decorView.run { createBitmap(width, height) }
+                val copied = CompletableFuture<Int>()
+                PixelCopy.request(window, picture, copied::complete, Handler(Looper.getMainLooper()))
+                if (copied.get(10, TimeUnit.SECONDS) != PixelCopy.SUCCESS) return null
+                // Not where the system draws its bars.
+                return picture.run { (0..<width step 16).flatMap { x -> (height / 8..height * 7 / 8 step 16).map { y -> getPixel(x, y) } }.toSet().size == 1 }
+            }
             app.waitFor(hasContentDescription("Accounts"))
             onMain { mail.hideMail(true) }
-            assertFalse(isPlain())
+            app.waitUntil(SLOW) { isPlain() == false }
             scenario.moveToState(Lifecycle.State.STARTED)
-            app.waitUntil(SLOW) { isPlain() }
+            app.waitUntil(SLOW) { isPlain() == true }
             scenario.moveToState(Lifecycle.State.RESUMED)
-            app.waitUntil(SLOW) { !isPlain() }
+            app.waitUntil(SLOW) { isPlain() == false }
             onMain { mail.hideMail(false) }
             scenario.moveToState(Lifecycle.State.STARTED)
-            assertFalse("only when it is wanted", isPlain())
+            app.waitUntil("only when it is wanted", SLOW) { isPlain() == false }
         }
     }
 

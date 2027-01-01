@@ -210,7 +210,7 @@ final class SettingsUITests: XCTestCase {
         XCTAssert(notice.waitForExistence(timeout: 40))
         notice.tap()
         XCTAssert(app.buttons["Reply"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssert(app.staticTexts["The engine, letter 2"].exists, "it opens the one it is about")
+        XCTAssert(app.staticTexts["The engine, letter 2"].waitForExistence(timeout: 10), "it opens the one it is about")
         app.goBack()
         XCTAssert(app.row(from: "The engine, letter 2").waitForExistence(timeout: 10))
     }
@@ -225,8 +225,12 @@ final class SettingsUITests: XCTestCase {
             settings.launch()
             for page in ["Apps", "Merle", "Notifications"] {
                 let row = settings.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", page)).firstMatch
-                for _ in 0..<6 where !(row.exists && row.isHittable) { settings.scroll() }
-                row.tap()
+                _ = row.waitForExistence(timeout: 5)
+                // Settings' search field floats over the rows at the bottom and takes their taps.
+                let clear = settings.frame.height * 0.85
+                for _ in 0..<6 where !(row.exists && row.isHittable && row.frame.midY < clear) { settings.scroll() }
+                // A tap on a list that is still moving only stops it.
+                XCTAssert(row.tap(untilGone: row), "still on the page with \(page)")
             }
         }
         XCTAssert(allow.waitForExistence(timeout: 10))
