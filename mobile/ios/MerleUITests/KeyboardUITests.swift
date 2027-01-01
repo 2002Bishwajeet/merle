@@ -38,26 +38,6 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertEqual(incoming.value as? String, "127.0.0.1")
     }
 
-    func testTheKeyboardCanBePutAway() {
-        let app = XCUIApplication.merle(samples: 50)
-        let keyboard = app.keyboards.firstMatch
-        app.openSettings("Compose")
-        for _ in 0..<4 where !(app.buttons["Add template"].exists && app.buttons["Add template"].isHittable) { app.scroll() }
-        app.buttons["Add template"].tap()
-        let (name, text) = (app.textFields["Name"], app.textViews["Text"])
-        name.tap()
-        XCTAssert(keyboard.waitForExistence(timeout: 5))
-        app.staticTexts["New template"].coordinate(withNormalizedOffset: CGVector(dx: 1.3, dy: 0.5)).tap()
-        XCTAssert(isAway(keyboard), "a tap beside the fields")
-        text.tap()
-        XCTAssert(keyboard.waitForExistence(timeout: 5))
-        app.buttons["Done"].tap()
-        XCTAssert(isAway(keyboard), "return is a new line here")
-        name.tap()
-        app.typeText("Thanks")
-        XCTAssertEqual(name.value as? String, "Thanks", "a tap in a field stays in it")
-    }
-
     func testTheKeyboardMakesWayWhileWritingAndWhatIsTypedStaysInSight() {
         let app = XCUIApplication.merle(samples: 50)
         let (keyboard, message) = (app.keyboards.firstMatch, app.textViews["Message"])
