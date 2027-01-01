@@ -51,6 +51,7 @@ struct MailListView: View {
             )
         }
         .toolbarVisibility(search.isOpen ? .hidden : .automatic, for: .navigationBar)
+        .bottomBarGone(session.composer?.isShown == true)
         // An iPhone has no room for it in the title's place, so it makes way there for what is done with the selected rows.
         .searchable(
             text: $search.text, isPresented: isSearching, placement: list.isSelecting ? .toolbarPrincipal : .automatic, prompt: "Search mail"

@@ -49,6 +49,7 @@ struct ReaderView: View {
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
         .toolbar { ReaderToolbar(reader: reader, list: list, answer: answerNewest, leave: leave) { showsMore = true } }
+        .bottomBarGone(session.composer?.isShown == true)
         // What was chosen waits for the sheet to go: nothing else can be shown until then.
         .sheet(isPresented: $showsMore, onDismiss: performChosen) {
             MoreView(reader: reader, list: list) {

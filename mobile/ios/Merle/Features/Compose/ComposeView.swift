@@ -49,6 +49,7 @@ struct ComposeView: View {
             .safeAreaBar(edge: .bottom) { bar }
         }
         .tint(.cta)
+        .onAppear { composer.isShown = true }
         .task { focus = focus ?? firstField }
         .onChange(of: scenePhase) { if scenePhase != .active { Task { await composer.keep() } } }
         .telling(composer, unless: isCovered)
