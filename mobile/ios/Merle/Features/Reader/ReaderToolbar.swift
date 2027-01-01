@@ -6,7 +6,7 @@ struct ReaderToolbar: ToolbarContent {
     let list: MailList
     let answer: (AnswerKind) -> Void
     let leave: (@escaping () async -> Void) -> Void
-    let more: () -> Void
+    let choose: (MoreChoice) -> Void
 
     var body: some ToolbarContent {
         if let conversation = reader.conversation {
@@ -25,7 +25,7 @@ struct ReaderToolbar: ToolbarContent {
             if reader.folder.canTrash {
                 Button("Delete", image: .trash) { leave { await list.act(.trash, on: [reader.chosen]) } }
             }
-            Button("More", image: .ellipsis, action: more)
+            Menu("More", image: .ellipsis) { MoreActions(reader: reader, choose: choose) }.menuOrder(.fixed)
         }
         ToolbarSpacer(.flexible, placement: .bottomBar)
         ToolbarItemGroup(placement: .bottomBar) {

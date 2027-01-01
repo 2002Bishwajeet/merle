@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.BarButton
+import email.merle.android.design.ItemsMenu
 import email.merle.android.design.SheetItem
 import email.merle.android.design.counted
 
@@ -42,6 +43,6 @@ fun SelectingBar(state: MailListUiState, onAction: (MailListAction) -> Unit) = L
     TextButton({ onAction(MailListAction.SelectAll) }, ButtonDefaults.shapes(), Modifier.semantics { contentDescription = all }, isFree) { Text(stringResource(R.string.all)) }
     Box {
         BarButton(R.drawable.ic_ellipsis, R.string.more, isFree) { isOpen = true }
-        RowMenu(isOpen, state.more.map { more -> SheetItem(more.icon, stringResource(more.label)) { onAction(MailListAction.Act(more.action, state.selected.toList())) } }) { isOpen = false }
+        ItemsMenu(isOpen, listOf(state.more.map { more -> SheetItem(more.icon, stringResource(more.label)) { onAction(MailListAction.Act(more.action, state.selected.toList())) } })) { isOpen = false }
     }
 }

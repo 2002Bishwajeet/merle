@@ -9,17 +9,15 @@ struct MailListView: View {
     let compose: () -> Void
     let openDraft: (UInt64) -> Void
     let openFound: (FoundEmail) -> Void
-    let openTabs: () -> Void
     let openSettings: () -> Void
-    @State private var choosesMailbox = false
     @State private var choosesAccount = false
     @State private var signsInAgain: MailAccount?
-    /// What was chosen in a sheet waits for it to go: nothing else can be shown until then.
+    /// What was chosen of the accounts waits for them to go: nothing else can be shown until then.
     @State private var next: (() -> Void)?
     @FocusState private var isTyping: Bool
     /// The line on top when the search opened, to come back to.
     @State private var left: MailList.Line.ID?
-    @Namespace private var zoom
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var search = list.search
@@ -46,10 +44,11 @@ struct MailListView: View {
         .modifier(MailListStatus(list: list, session: session))
         .toolbarTitleDisplayMode(.large)
         .toolbar {
-            MailListToolbar(
-                list: list, zoom: zoom, chooseMailbox: { choosesMailbox = true }, chooseAccount: { choosesAccount = true }, compose: compose
-            )
+            MailListToolbar(list: list, choosesAccount: $choosesAccount, compose: compose) {
+                AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings }).onDisappear(perform: goOn)
+            }
         }
+        .navigationBarBackButtonHidden(list.isSelecting)
         .toolbarVisibility(search.isOpen ? .hidden : .automatic, for: .navigationBar)
         // An iPhone has no room for it in the title's place, so it makes way there for what is done with the selected rows.
         .searchable(
@@ -59,26 +58,13 @@ struct MailListView: View {
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .onSubmit(of: .search) { Task { await search.submit() } }
-        // After the title and the toolbar: before them it is placed too low when the inbox follows the sign-in.
-        .safeAreaBar(edge: .top, spacing: 0) {
-            if !search.isOpen, list.isInbox, list.tabs.count > 1 {
-                TabStrip(tabs: list.tabs, selected: list.tab, name: \.name) { tab in Task { await list.choose(tab) } }
-            }
-        }
         .safeAreaBar(edge: .bottom) { if list.isSelecting { SelectionBar(list: list) } }
         .sensoryFeedback(.impact, trigger: list.isSelecting) { $1 }
         .onChange(of: list.selected.count) { if list.isSelecting { AccessibilityNotification.Announcement(list.title).post() } }
-        .accessibilityAction(.escape) { list.stopSelecting() }
-        .sheet(isPresented: $choosesMailbox, onDismiss: goOn) {
-            MailboxesView(list: list) { next = openTabs }.navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
-        }
-        .sheet(isPresented: $choosesAccount, onDismiss: goOn) {
-            AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings })
-                .navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
-        }
+        .accessibilityAction(.escape) { if list.isSelecting { list.stopSelecting() } else { dismiss() } }
         .sheet(item: $list.asked) { asked in
             if asked.action == .snooze {
-                TimeSheet(title: "Snooze until…", action: "Snooze", working: list.toast.flatMap { $0.isWorking ? $0.text : nil }) {
+                TimeSheet(title: "Snooze until…", action: "Snooze", working: list.toast.flatMap { $0.isWorking ? $0.text : nil }, picksDate: asked.picksDate) {
                     try await list.snooze(asked.chosen, until: $0)
                 }
             } else {
@@ -102,11 +88,21 @@ struct MailListView: View {
 
     private var lines: some View {
         List {
-            MailNotices(list: list, session: session, signInAgain: { signsInAgain = $0 }, openDraft: openDraft)
-            switch list.place {
-            case .mail: conversations
-            case .snoozed: SnoozedLines(list: list, open: open)
-            case .scheduled: ScheduledLines(list: list, session: session, open: openDraft)
+            Section {
+                MailNotices(list: list, session: session, signInAgain: { signsInAgain = $0 }, openDraft: openDraft)
+                switch list.place {
+                case .mail: conversations
+                case .snoozed: SnoozedLines(list: list, open: open)
+                case .scheduled: ScheduledLines(list: list, session: session, open: openDraft)
+                }
+            } header: {
+                // Not a bar of its own below the title: each would move the other as the title grows, and the list shakes.
+                if list.isInbox, list.tabs.count > 1 {
+                    TabStrip(tabs: list.tabs, selected: list.tab, name: \.name) { tab in Task { await list.choose(tab) } }
+                        .listRowInsets(EdgeInsets())
+                        .textCase(nil)
+                        .background(Color.frame)
+                }
             }
         }
         .refreshable { await session.checkNow() }

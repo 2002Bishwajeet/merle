@@ -73,9 +73,9 @@ class TabsAppTest {
     fun openTabs() {
         app.setContent { MerleTheme { MerleApp(mail) } }
         app.waitFor(title("Inbox"))
-        app.onNode(title("Inbox")).performClick()
-        app.waitFor(inSheet("Inbox tabs…"))
-        app.onNode(inSheet("Inbox tabs…")).performScrollTo().performClick()
+        app.onNodeWithContentDescription("Mailboxes").performClick()
+        app.waitFor(hasText("Inbox tabs…"))
+        app.onNodeWithText("Inbox tabs…").performScrollTo().performClick()
         app.waitFor(row("Forums"))
     }
 

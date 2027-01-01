@@ -36,7 +36,7 @@ struct PasswordView: View {
             .padding(14)
             .background(Color.field, in: .rect(cornerRadius: 12))
             .padding(.top, 16)
-            AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password), submit: enter).padding(.top, 16)
+            AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password)).submits(enter).padding(.top, 16)
             if let failure = signIn.words(for: nil) { FailureLine(words: failure).padding(.top, 8) }
             Group {
                 if signIn.found?.isGoogle == true {

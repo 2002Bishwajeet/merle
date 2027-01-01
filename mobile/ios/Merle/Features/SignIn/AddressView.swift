@@ -34,6 +34,7 @@ struct AddressView: View {
                 .padding(.top, 16)
         }
         .animation(reduceMotion ? nil : .snappy, value: isFocused)
+        .onAppear { isFocused = true }
     }
 
     private func lookUp() { Task { await signIn.lookUp() } }

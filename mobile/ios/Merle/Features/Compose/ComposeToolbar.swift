@@ -4,7 +4,8 @@ import SwiftUI
 struct ComposeToolbar: ToolbarContent {
     let composer: Composer
     let send: () -> Void
-    let sendLater: () -> Void
+    let sendLater: (Date) -> Void
+    let pickDate: () -> Void
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) { Button(role: .close) { Task { await composer.close() } } }
@@ -18,7 +19,8 @@ struct ComposeToolbar: ToolbarContent {
             .sharedBackgroundVisibility(.hidden)
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button("Send later", image: .calendarClock, action: sendLater).disabled(composer.isSending)
+            TimeMenu(note: TimeSheet.sendLaterNote, choose: sendLater, pickDate: pickDate) { Label("Send later", image: .calendarClock) }
+                .disabled(composer.isSending)
         }
         ToolbarSpacer(.fixed, placement: .topBarTrailing)
         ToolbarItem(placement: .topBarTrailing) {

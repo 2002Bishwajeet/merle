@@ -110,7 +110,7 @@ final class SettingsUITests: XCTestCase {
         app.openMailbox("Inbox")
         XCTAssert(app.row(from: lisbon).waitForExistence(timeout: 5))
         app.openAccounts()
-        app.buttons["Close"].tap()
+        app.closePopover()
 
         app.openTabs()
         XCTAssertGreaterThan(app.share(of: 0x0F1318), 0.1, "behind the tabs")

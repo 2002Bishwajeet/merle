@@ -11,7 +11,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
+import email.merle.android.design.ItemsMenu
 import email.merle.android.design.SheetItem
+import email.merle.android.design.spoken
 import email.merle.android.design.timeOrDay
 import email.merle.core.Chosen
 import email.merle.core.SnoozedThread
@@ -29,7 +31,7 @@ fun SnoozedRow(snoozed: SnoozedThread, folder: String, shapes: ListItemShapes, m
             onAction(MailListAction.Open(chosen))
         }
     }
-    RowMenu(isOpen, choices, inwards = 16.dp) { isOpen = false }
+    ItemsMenu(isOpen, listOf(choices), inwards = 16.dp) { isOpen = false }
 }
 
 val SnoozedThread.chosen get() = Chosen(folder, row.id)

@@ -22,6 +22,7 @@ final class SignInUITests: XCTestCase {
         app.fill(app.textFields["Incoming, IMAP"], with: "127.0.0.1")
         app.fill(app.textFields["Port"].firstMatch, with: "1")
         app.fill(app.textFields["Outgoing, SMTP"], with: "127.0.0.1")
+        app.endTyping()
         app.buttons["Sign in"].tap()
         let refusal = app.text(containing: "127.0.0.1")
         XCTAssert(refusal.waitForExistence(timeout: 30))
@@ -39,6 +40,7 @@ final class SignInUITests: XCTestCase {
         XCTAssert(refusal.waitForExistence(timeout: 30), "is mobile/fake-mail-server.py running? scripts/mobile-ios.sh starts it")
 
         app.fill(app.secureTextFields["App password"], with: "right-password")
+        app.endTyping()
         app.buttons["Sign in"].tap()
         XCTAssert(app.staticTexts["Your mail is here"].waitForExistence(timeout: 30))
         app.buttons["Open inbox"].tap()

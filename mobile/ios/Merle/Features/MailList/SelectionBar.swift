@@ -17,22 +17,37 @@ struct SelectionBar: View {
         .padding(.horizontal, 8)
         .glassEffect(.regular.interactive(), in: .capsule)
         .padding(.horizontal, 16)
+        .offeringTimes()
     }
 
     private func button(_ action: RowAction, isOffered: Bool) -> some View {
-        Button { list.perform(action, on: Array(list.selected)) } label: {
-            VStack(spacing: 4) {
-                Image(icon(of: action))
-                // Five words side by side stay whole up to here; larger ones show while a button is held.
-                if !textSize.isAccessibilitySize { Text(label(of: action)).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7) }
+        Group {
+            if action == .snooze {
+                TimeMenu(choose: snooze) {
+                    list.asked = Asked(action: .snooze, chosen: Array(list.selected), picksDate: true)
+                } label: { mark(of: action) }
+            } else {
+                Button { list.perform(action, on: Array(list.selected)) } label: { mark(of: action) }
             }
-            .frame(maxWidth: .infinity, minHeight: 56)
-            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!isOffered)
         .accessibilityLabel(list.title(of: action, for: list.selected))
         .accessibilityShowsLargeContentViewer { Label(label(of: action), image: icon(of: action)) }
+    }
+
+    private func mark(of action: RowAction) -> some View {
+        VStack(spacing: 4) {
+            Image(icon(of: action))
+            // Five words side by side stay whole up to here; larger ones show while a button is held.
+            if !textSize.isAccessibilitySize { Text(label(of: action)).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .contentShape(.rect)
+    }
+
+    private func snooze(until time: Date) {
+        Task { await list.attempt { try await list.snooze(Array(list.selected), until: time) } }
     }
 
     private func label(of action: RowAction) -> String {

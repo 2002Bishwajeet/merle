@@ -58,7 +58,6 @@
     <string name="search_mail">Search mail</string>
     <string name="compose">Compose</string>
     <string name="mailboxes">Mailboxes</string>
-    <string name="choose_mailbox">Choose a mailbox</string>
     <string name="inbox">Inbox</string>
     <string name="sent">Sent</string>
     <string name="drafts">Drafts</string>

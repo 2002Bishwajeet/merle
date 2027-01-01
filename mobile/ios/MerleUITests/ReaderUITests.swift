@@ -83,12 +83,12 @@ final class ReaderUITests: XCTestCase {
     func testSnoozingLeavesTheReaderAndUndoBringsItBack() {
         let app = XCUIApplication.merle(samples: 50)
         app.openEmail(posters, in: "Updates")
-        app.more("Snooze…")
+        app.more("Snooze")
         app.row(from: "Tomorrow").tap()
         expectGone(posters, saying: "Snoozed until tomorrow", in: app)
 
         app.openEmail(posters, in: "Updates")
-        app.more("Snooze…")
+        app.more("Snooze")
         app.buttons["Pick a date and time…"].tap()
         let snooze = app.buttons["Snooze"]
         XCTAssert(snooze.waitForExistence(timeout: 5))

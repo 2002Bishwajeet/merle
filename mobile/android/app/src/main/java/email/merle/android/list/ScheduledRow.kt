@@ -17,8 +17,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import email.merle.android.R
-import email.merle.android.design.SendLaterSheet
+import email.merle.android.design.ItemsMenu
+import email.merle.android.design.SendLaterMenu
 import email.merle.android.design.SheetItem
+import email.merle.android.design.spoken
 import email.merle.core.ThreadSummary
 
 /** A message that waits to be sent: it opens to be written on, and can go now, at another time or not at all, unless it [isLeaving]. */
@@ -39,13 +41,8 @@ fun ScheduledRow(message: ThreadSummary, isLeaving: Boolean, shapes: ListItemSha
         hold = { isOpen = true },
         actions = choices.spoken,
     ) { onAction(MailListAction.OpenDraft(message.id)) }
-    RowMenu(isOpen && !isLeaving, choices, inwards = 16.dp) { isOpen = false }
-    if (picksTime) {
-        SendLaterSheet({ picksTime = false }) {
-            picksTime = false
-            onAction(MailListAction.Reschedule(message.id, it))
-        }
-    }
+    ItemsMenu(isOpen && !isLeaving, listOf(choices), inwards = 16.dp) { isOpen = false }
+    SendLaterMenu(picksTime && !isLeaving, { picksTime = false }) { onAction(MailListAction.Reschedule(message.id, it)) }
     if (asksToDelete) {
         AlertDialog(
             onDismissRequest = { asksToDelete = false },

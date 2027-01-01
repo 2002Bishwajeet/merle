@@ -25,6 +25,7 @@ final class TabsUITests: XCTestCase {
         wait(for: [expectation(for: isBelow, evaluatedWith: nil)], timeout: 5)
 
         app.navigationBars.buttons.firstMatch.tap()
+        app.openMailbox("Inbox")
         XCTAssert(app.buttons["Promotions"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Social"].exists)
         XCTAssertLessThan(app.buttons["Promotions"].frame.minX, app.buttons["Updates"].frame.minX)
@@ -96,15 +97,5 @@ final class TabsUITests: XCTestCase {
         app.text(containing: "in your Inbox belong").tap()
         XCTAssert(app.buttons["Updates"].wait(for: \.isSelected, toEqual: true, timeout: 5))
         XCTAssert(app.row(from: "Invoice 218").waitForExistence(timeout: 5))
-    }
-}
-
-private extension XCUIApplication {
-    /// Types a tab's name into the sheet that asks for it.
-    func name(_ name: String, then action: String) {
-        let field = textFields["Name"]
-        XCTAssert(field.waitForExistence(timeout: 5))
-        fill(field, with: name)
-        buttons[action].tap()
     }
 }

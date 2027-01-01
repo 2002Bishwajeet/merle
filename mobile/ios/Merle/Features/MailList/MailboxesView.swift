@@ -1,33 +1,40 @@
 import SwiftUI
 
-/// The mailboxes of the account shown, or of every account: the Inboxes together, then each account's own.
+/// The mailboxes of the account shown, or of every account: the Inboxes together, then each account's own. It is the
+/// page behind the list.
 struct MailboxesView: View {
     let list: MailList
+    let showMail: () -> Void
     let openTabs: () -> Void
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        BottomSheet(title: "Mailboxes") {
-            if list.accounts.count > 1, list.scope == nil {
-                let unread = list.unread(of: nil)
-                row(String(localized: "Inbox"), .inbox, unread, "\(unread) unread", isSelected: isMail && list.folder == nil) { await list.openInbox(of: nil) }
-                waiting
-                ForEach(list.accounts) { account in
-                    Text(account.person.email).sectionHeading().padding(.top, 16)
-                    ForEach(folders(of: account.id), id: \.id, content: row)
-                }
-            } else {
-                ForEach(folders(of: list.scope), id: \.id) { folder in
-                    row(folder)
-                    if folder.role == .inbox { waiting }
-                }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) { mailboxes }
+                .padding(EdgeInsets(top: 8, leading: 24, bottom: 24, trailing: 24))
+        }
+        .foregroundStyle(Color.ink)
+        .background(Color.frame)
+        .navigationTitle("Mailboxes")
+        .toolbarTitleDisplayMode(.large)
+    }
+
+    @ViewBuilder private var mailboxes: some View {
+        if list.accounts.count > 1, list.scope == nil {
+            let unread = list.unread(of: nil)
+            row(String(localized: "Inbox"), .inbox, unread, "\(unread) unread", isSelected: isMail && list.folder == nil) { await list.openInbox(of: nil) }
+            waiting
+            ForEach(list.accounts) { account in
+                Text(account.person.email).sectionHeading().padding(.top, 16)
+                ForEach(folders(of: account.id), id: \.id, content: row)
             }
-            Rule().padding(.vertical, 8)
-            MailboxRow(title: String(localized: "Inbox tabs…"), icon: .tag, count: 0, spokenCount: "", isSelected: false) {
-                openTabs()
-                dismiss()
+        } else {
+            ForEach(folders(of: list.scope), id: \.id) { folder in
+                row(folder)
+                if folder.role == .inbox { waiting }
             }
         }
+        Rule().padding(.vertical, 8)
+        MailboxRow(title: String(localized: "Inbox tabs…"), icon: .tag, count: 0, spokenCount: "", isSelected: false, choose: openTabs)
     }
 
     private var isMail: Bool { list.place == .mail }
@@ -58,7 +65,7 @@ struct MailboxesView: View {
         choose: @escaping () async -> Void
     ) -> some View {
         MailboxRow(title: title, icon: icon, count: Int(clamping: count), spokenCount: spokenCount, isSelected: isSelected) {
-            dismiss()
+            showMail()
             Task { await choose() }
         }
     }
