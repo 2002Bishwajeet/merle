@@ -52,7 +52,8 @@ final class KeyboardUITests: XCTestCase {
         app.typeText((1...30).map { "Line \($0)" }.joined(separator: "\n"))
         // The page goes after the typing, which here is faster than anyone's.
         let bar = app.buttons["Attach"]
-        for _ in 0..<20 where message.frame.maxY > bar.frame.minY { usleep(250_000) }
+        var waits = 0
+        while message.frame.maxY > bar.frame.minY, waits < 20 { (waits, _) = (waits + 1, usleep(250_000)) }
         XCTAssertLessThanOrEqual(message.frame.maxY, bar.frame.minY, "the end is under the bar")
     }
 
