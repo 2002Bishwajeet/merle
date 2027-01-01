@@ -7,7 +7,7 @@ import SwiftUI
     private static weak var last: UIView?
 
     /// Whether there is a field before and after `field`, which is now typed in.
-    static func began(in field: UIView?) -> (hasPrevious: Bool, hasNext: Bool) {
+    @discardableResult static func began(in field: UIView?) -> (hasPrevious: Bool, hasNext: Bool) {
         last = field
         return (self.field(-1) != nil, self.field(1) != nil)
     }
@@ -19,9 +19,23 @@ import SwiftUI
 
     static func end() { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
 
+    /// Scrolls the page to the cursor, with some air around it. The system does so itself, but before the field has
+    /// grown by what was put in it. SwiftUI tells of the new size before the field has it, so this waits a turn.
+    static func showCursor() {
+        DispatchQueue.main.async {
+            guard let field = last as? UITextView, field.isFirstResponder, let chosen = field.selectedTextRange, chosen.isEmpty, let page else { return }
+            page.scrollRectToVisible(page.convert(field.caretRect(for: chosen.end).insetBy(dx: 0, dy: -8), from: field), animated: true)
+        }
+    }
+
+    /// What scrolls the field typed in.
+    private static var page: UIScrollView? {
+        var view = last?.superview
+        while let here = view, !(here is UIScrollView) { view = here.superview }
+        return view as? UIScrollView
+    }
+
     private static func field(_ steps: Int) -> UIView? {
-        var page = last?.superview
-        while let view = page, !(view is UIScrollView) { page = view.superview }
         guard let last, let page else { return nil }
         let fields = inReadingOrder(fields(in: page))
         guard let place = fields.firstIndex(of: last), fields.indices.contains(place + steps) else { return nil }

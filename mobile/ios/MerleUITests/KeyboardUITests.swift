@@ -57,6 +57,23 @@ final class KeyboardUITests: XCTestCase {
         XCTAssertLessThanOrEqual(message.frame.maxY, bar.frame.minY, "the end is under the bar")
     }
 
+    func testTheEndOfAPastedTextIsInSight() {
+        UIPasteboard.general.string = (1...30).map { "Line \($0)" }.joined(separator: "\n")
+        let app = XCUIApplication.merle(samples: 50)
+        let (message, paste) = (app.textViews["Message"], app.menuItems["Paste"].firstMatch)
+        app.buttons["Compose"].tap()
+        XCTAssert(message.waitForExistence(timeout: 10))
+        message.tap()
+        XCTAssert(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        message.tap()
+        XCTAssert(paste.waitForExistence(timeout: 5))
+        paste.tap()
+        XCTAssert(app.buttons["Attach"].waitForExistence(timeout: 5))
+        sleep(2)
+        XCTAssertEqual((message.value as? String)?.suffix(7), "Line 30")
+        XCTAssertLessThanOrEqual(message.frame.maxY, app.buttons["Attach"].frame.minY, "the cursor is under the bar")
+    }
+
     private func isTyped(in field: XCUIElement, line: UInt = #line) {
         let isFocused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
         XCTAssertEqual(XCTWaiter().wait(for: [isFocused], timeout: 5), .completed, "\(field) isn't typed in", line: line)

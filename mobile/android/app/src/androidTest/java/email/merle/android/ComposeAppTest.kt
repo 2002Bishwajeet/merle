@@ -108,6 +108,20 @@ class ComposeAppTest {
     }
 
     @Test
+    fun theEndOfAPastedTextIsInSight() {
+        val mail = place.open(samples = 50u)
+        app.setContent { MerleTheme { MerleApp(mail) } }
+        compose()
+        val lines = (1..40).joinToString("\n") { "Line $it" }
+        field("Message").performTextInput(lines)
+        app.waitForIdle()
+        val message = field("Message").assertTextEquals(lines).fetchSemanticsNode()
+        assertTrue("it all fits on the screen", message.boundsInRoot.height < message.size.height)
+        val shown = message.boundsInRoot.bottom - message.positionInRoot.y
+        assertEquals("the cursor is out of sight", message.size.height.toFloat(), shown, 1f)
+    }
+
+    @Test
     fun anAnswerShowsWhatItAnswers() {
         val mail = place.open(samples = 50u)
         app.setContent { MerleTheme { MerleApp(mail) } }

@@ -13,6 +13,8 @@ struct LetterField: View {
             .scrollDisabled(true)
             .scrollContentBackground(.hidden)
             .fixedSize(horizontal: false, vertical: true)
+            .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { Typing.began(in: $0.object as? UIView) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in Typing.showCursor() }
             // The text begins where the fields above do: the system keeps five points at its side.
             .padding(.horizontal, -5)
             .padding(.top, 4)
