@@ -50,7 +50,7 @@ fun MailboxesDrawer(drawer: DrawerState, state: MailListUiState, choose: (MailLi
 
 @Composable
 private fun MailboxesOf(state: MailListUiState, choose: (MailListAction) -> Unit) {
-    Text(stringResource(R.string.mailboxes), Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+    Text(stringResource(R.string.mailboxes), Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp).semantics { heading() }, MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge)
     if (state.scope == null) {
         Mailboxes(listOf(everyInbox(state)) + waiting(state), choose)
         for (account in state.accounts) {
