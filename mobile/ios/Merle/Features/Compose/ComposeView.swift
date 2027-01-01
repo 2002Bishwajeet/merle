@@ -41,6 +41,7 @@ struct ComposeView: View {
                     .outlined(16)
                     .padding(.horizontal, 8)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = max(0, $0 - 8) }
             .foregroundStyle(Color.ink)
             .background(Color.frame)

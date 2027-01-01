@@ -30,6 +30,7 @@ struct SignInCard<Content: View>: View {
                 .padding(EdgeInsets(top: 24, leading: 24, bottom: 48, trailing: 24))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .endsTypingBeside()
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)

@@ -44,7 +44,7 @@ How a screen is built, behaves and is checked, on both phones. What it looks lik
 
 **Dangerous things** (deleting, removing an account or a key) say what is lost, and undo is better than a question. Closing never loses typed work without asking.
 
-**The keyboard** never covers the field being typed in, or its button. Look on a phone or in a simulator, with text long enough to wrap.
+**The keyboard** never covers the field being typed in, or its button. Look on a phone or in a simulator, with text long enough to wrap. Return goes on to the next field, and in the last one does what the page is for. Digits and long texts have no return: on iPhone `fieldsInTurn()` puts the way on and Done above the keyboard, and `submits` marks the last field. Scrolling down puts the keyboard away, also where someone writes mail.
 
 **Movement** shows where something came from or went, and stops for Reduce Motion or removed animations.
 

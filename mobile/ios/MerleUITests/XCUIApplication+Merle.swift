@@ -145,6 +145,8 @@ extension XCUIApplication {
 
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
+        // It may be right below what is above the keyboard.
+        if buttons["Done"].exists, !field.hasFocus { buttons["Done"].tap() }
         field.tap()
         if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
