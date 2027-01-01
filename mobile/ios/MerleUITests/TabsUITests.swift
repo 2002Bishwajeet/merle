@@ -25,6 +25,7 @@ final class TabsUITests: XCTestCase {
         wait(for: [expectation(for: isBelow, evaluatedWith: nil)], timeout: 5)
 
         app.navigationBars.buttons.firstMatch.tap()
+        app.openMailbox("Inbox")
         XCTAssert(app.buttons["Promotions"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Social"].exists)
         XCTAssertLessThan(app.buttons["Promotions"].frame.minX, app.buttons["Updates"].frame.minX)
@@ -105,6 +106,8 @@ private extension XCUIApplication {
         let field = textFields["Name"]
         XCTAssert(field.waitForExistence(timeout: 5))
         fill(field, with: name)
+        // Typing by a test hides the keyboard for a moment, and the sheet slides up again with it.
+        buttons[action].waitUntilStill()
         buttons[action].tap()
     }
 }

@@ -5,12 +5,12 @@ import SwiftUI
 struct TimeSheet: View {
     let title: LocalizedStringKey
     let action: LocalizedStringKey
-    var note: LocalizedStringKey?
+    let note: LocalizedStringKey?
     /// What is being done with the time picked, once that takes longer than a moment.
-    var working: String?
+    let working: String?
     let choose: (Date) async throws -> Void
     @State private var times: [SnoozeTime] = []
-    @State private var picksDate = false
+    @State private var picksDate: Bool
     @State private var isChoosing = false
     @State private var refusal: String?
     @Environment(\.dismiss) private var dismiss
@@ -41,6 +41,15 @@ struct TimeSheet: View {
         .task(id: scenePhase) { times = await SnoozeTime.toCome() }
     }
 
+    /// With `picksDate`, when the usual times were offered already.
+    init(
+        title: LocalizedStringKey, action: LocalizedStringKey, note: LocalizedStringKey? = nil, working: String? = nil, picksDate: Bool = false,
+        choose: @escaping (Date) async throws -> Void
+    ) {
+        (self.title, self.action, self.note, self.working, self.choose) = (title, action, note, working, choose)
+        _picksDate = State(initialValue: picksDate)
+    }
+
     private func finish(_ time: Date) {
         guard !isChoosing else { return }
         isChoosing = true
@@ -58,10 +67,11 @@ struct TimeSheet: View {
 }
 
 extension TimeSheet {
-    static func sendLater(choose: @escaping (Date) async throws -> Void) -> TimeSheet {
+    static let sendLaterNote: LocalizedStringKey = "If Merle is closed then, it can go out later: when Merle is next opened at the latest."
+
+    static func sendLater(picksDate: Bool = false, choose: @escaping (Date) async throws -> Void) -> TimeSheet {
         TimeSheet(
-            title: "Send later", action: "Send later",
-            note: "If Merle is closed then, it can go out later: when Merle is next opened at the latest.", choose: choose
+            title: "Send later", action: "Send later", note: sendLaterNote, picksDate: picksDate, choose: choose
         )
     }
 }

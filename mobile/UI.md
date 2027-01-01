@@ -22,6 +22,7 @@ How a screen is built, behaves and is checked, on both phones. What it looks lik
 
 - A row takes its own data, not the whole screen's state: one notice must not redraw every row.
 - Lazy rows have a stable key. Nothing reads a file, decodes a picture or parses mail while drawing.
+- A choice opens where it was asked for: a menu or a popover at the button. A sheet is for what needs room, such as a date, many folders or comparing keys. The mailboxes are beside the list, a swipe away.
 - `start` and `end`, never `left` and `right`. Icons that point somewhere are mirrored.
 - Text someone wrote is never cut by code unit: that splits an emoji. Cut by character, or let the system shorten it.
 - Whatever starts something ends it: a listener, a web view, a scope, a Rust object with a `close`. Say where.

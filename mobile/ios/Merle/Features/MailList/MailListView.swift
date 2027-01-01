@@ -9,17 +9,15 @@ struct MailListView: View {
     let compose: () -> Void
     let openDraft: (UInt64) -> Void
     let openFound: (FoundEmail) -> Void
-    let openTabs: () -> Void
     let openSettings: () -> Void
-    @State private var choosesMailbox = false
     @State private var choosesAccount = false
     @State private var signsInAgain: MailAccount?
-    /// What was chosen in a sheet waits for it to go: nothing else can be shown until then.
+    /// What was chosen of the accounts waits for them to go: nothing else can be shown until then.
     @State private var next: (() -> Void)?
     @FocusState private var isTyping: Bool
     /// The line on top when the search opened, to come back to.
     @State private var left: MailList.Line.ID?
-    @Namespace private var zoom
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var search = list.search
@@ -46,10 +44,11 @@ struct MailListView: View {
         .modifier(MailListStatus(list: list, session: session))
         .toolbarTitleDisplayMode(.large)
         .toolbar {
-            MailListToolbar(
-                list: list, zoom: zoom, chooseMailbox: { choosesMailbox = true }, chooseAccount: { choosesAccount = true }, compose: compose
-            )
+            MailListToolbar(list: list, choosesAccount: $choosesAccount, compose: compose) {
+                AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings }).onDisappear(perform: goOn)
+            }
         }
+        .navigationBarBackButtonHidden(list.isSelecting)
         .toolbarVisibility(search.isOpen ? .hidden : .automatic, for: .navigationBar)
         // An iPhone has no room for it in the title's place, so it makes way there for what is done with the selected rows.
         .searchable(
@@ -62,17 +61,10 @@ struct MailListView: View {
         .safeAreaBar(edge: .bottom) { if list.isSelecting { SelectionBar(list: list) } }
         .sensoryFeedback(.impact, trigger: list.isSelecting) { $1 }
         .onChange(of: list.selected.count) { if list.isSelecting { AccessibilityNotification.Announcement(list.title).post() } }
-        .accessibilityAction(.escape) { list.stopSelecting() }
-        .sheet(isPresented: $choosesMailbox, onDismiss: goOn) {
-            MailboxesView(list: list) { next = openTabs }.navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
-        }
-        .sheet(isPresented: $choosesAccount, onDismiss: goOn) {
-            AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings })
-                .navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
-        }
+        .accessibilityAction(.escape) { if list.isSelecting { list.stopSelecting() } else { dismiss() } }
         .sheet(item: $list.asked) { asked in
             if asked.action == .snooze {
-                TimeSheet(title: "Snooze until…", action: "Snooze", working: list.toast.flatMap { $0.isWorking ? $0.text : nil }) {
+                TimeSheet(title: "Snooze until…", action: "Snooze", working: list.toast.flatMap { $0.isWorking ? $0.text : nil }, picksDate: asked.picksDate) {
                     try await list.snooze(asked.chosen, until: $0)
                 }
             } else {

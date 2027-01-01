@@ -1,28 +1,20 @@
 import SwiftUI
 
-/// The mailboxes and the accounts above the list; below it, the system's search field and Compose under the thumb.
+/// The accounts above the list; below it, the system's search field and Compose under the thumb.
 /// While conversations are selected, the way out, all of them, and what the bar below has no room for.
-struct MailListToolbar: ToolbarContent {
-    static let mailboxes = "mailboxes"
-    static let accounts = "accounts"
-
+struct MailListToolbar<Accounts: View>: ToolbarContent {
     let list: MailList
-    let zoom: Namespace.ID
-    let chooseMailbox: () -> Void
-    let chooseAccount: () -> Void
+    @Binding var choosesAccount: Bool
     let compose: () -> Void
+    @ViewBuilder let accounts: () -> Accounts
 
     var body: some ToolbarContent {
         if list.isSelecting { selecting } else { usual }
     }
 
     @ToolbarContentBuilder private var usual: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button("Mailboxes", image: .folders, action: chooseMailbox)
-        }
-        .matchedTransitionSource(id: Self.mailboxes, in: zoom)
         ToolbarItem(placement: .topBarTrailing) {
-            Button(action: chooseAccount) {
+            Button { choosesAccount = true } label: {
                 if list.showsAll { Icon(.users) } else { Avatar(list.account.person, photo: list.photos[list.account.id], size: 36) }
             }
             .buttonStyle(.plain)
@@ -30,9 +22,9 @@ struct MailListToolbar: ToolbarContent {
             .contentShape(.rect)
             .accessibilityLabel("Accounts")
             .accessibilityValue(list.whose ?? list.account.person.email)
+            .popover(isPresented: $choosesAccount, content: accounts)
         }
         .sharedBackgroundVisibility(.hidden)
-        .matchedTransitionSource(id: Self.accounts, in: zoom)
         DefaultToolbarItem(kind: .search, placement: .bottomBar)
         ToolbarSpacer(.fixed, placement: .bottomBar)
         ToolbarItem(placement: .bottomBar) {

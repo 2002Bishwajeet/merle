@@ -56,7 +56,7 @@ struct MailListTests {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let before = footprint()
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openTabs: {}, openSettings: {}))
+        window.rootViewController = UIHostingController(rootView: MailListView(list: list, session: Session(), open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openSettings: {}))
         window.isHidden = false
         try await until { !list.rows.isEmpty }
         try await Task.sleep(for: .seconds(2))
@@ -67,7 +67,7 @@ struct MailListTests {
     /// A first sync tells how far it is thousands of times.
     @Test func whatASyncTellsDoesNotLayTheListOutAnew() async throws {
         let (session, list) = try await samplesInASession()
-        let view = MailListView(list: list, session: session, open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openTabs: {}, openSettings: {})
+        let view = MailListView(list: list, session: session, open: { _ in }, compose: {}, openDraft: { _ in }, openFound: { _ in }, openSettings: {})
         let isLaidOutAnew = Mutex(false)
         withObservationTracking { _ = view.body } onChange: { isLaidOutAnew.withLock { $0 = true } }
         session.hear(.inbox(stored: 200, total: 5_040))

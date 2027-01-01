@@ -9,4 +9,13 @@ extension XCUIElement {
         }
         return false
     }
+
+    func waitUntilStill() {
+        var before = frame
+        for _ in 0..<10 {
+            usleep(300_000)
+            if frame == before { return }
+            before = frame
+        }
+    }
 }

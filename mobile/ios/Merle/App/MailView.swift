@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// The list, what is opened from it, the message being written, and the toast over the mail.
+/// The mailboxes with the list over them, what is opened from it, the message being written, and the toast over the mail.
 struct MailView: View {
     let list: MailList
     @Bindable var session: Session
-    @State private var path: [Page] = []
+    /// The way back from the list is to the mailboxes, which the swipe from the side shows.
+    @State private var path: [Page] = [.list]
 
     private enum Page: Hashable {
+        case list
         case conversation(Place)
         case tabs
         case tab(String)
@@ -22,18 +24,19 @@ struct MailView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            MailListView(
-                list: list,
-                session: session,
-                open: open,
-                compose: compose,
-                openDraft: { draft in write { try await list.mail.draft(draft) } },
-                openFound: open,
-                openTabs: { path.append(.tabs) },
-                openSettings: { path.append(.settings(.all)) }
-            )
-            .navigationDestination(for: Page.self) { page in
+            MailboxesView(list: list, showMail: { path = [.list] }, openTabs: { path = [.tabs] })
+                .navigationDestination(for: Page.self) { page in
                 switch page {
+                case .list:
+                    MailListView(
+                        list: list,
+                        session: session,
+                        open: open,
+                        compose: compose,
+                        openDraft: { draft in write { try await list.mail.draft(draft) } },
+                        openFound: open,
+                        openSettings: { path.append(.settings(.all)) }
+                    )
                 case .conversation(let place):
                     ReaderView(reader: Reader(thread: place.thread, folder: place.folder, at: place.message, mail: list.mail), list: list, session: session) { message, kind in
                         answer(message, kind, of: place.folder.account)
@@ -64,16 +67,16 @@ struct MailView: View {
         list.search.isOpen = false
         await list.refresh()
         if let email = wanted.email, let folder = await list.folder(of: email) {
-            path = [.conversation(Place(thread: email.thread, folder: folder, message: email.message))]
+            path = [.list, .conversation(Place(thread: email.thread, folder: folder, message: email.message))]
         } else {
-            path = []
+            path = [.list]
             await list.openInbox(of: list.accounts.first { $0.id == wanted.account }?.id ?? list.scope)
         }
     }
 
     /// The Inbox at `tab`.
     private func show(_ tab: String) {
-        path = []
+        path = [.list]
         Task {
             await list.openInbox(of: list.scope)
             if let tab = list.tabs.first(where: { $0.id == tab }) { await list.choose(tab) }

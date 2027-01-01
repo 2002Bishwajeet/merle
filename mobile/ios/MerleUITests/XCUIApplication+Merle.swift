@@ -31,6 +31,8 @@ extension XCUIApplication {
         buttons["Accounts"].tap()
     }
 
+    func closePopover() { otherElements["PopoverDismissRegion"].firstMatch.tap() }
+
     /// Opens Settings, and there the page called `page`.
     func openSettings(_ page: String? = nil) {
         openAccounts()
@@ -99,8 +101,11 @@ extension XCUIApplication {
     }
 
     func openMailbox(_ name: String) {
-        XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
-        buttons["Mailboxes"].tap()
+        // They are the page behind the list, and what follows the tabs' own page.
+        if !navigationBars["Mailboxes"].exists {
+            XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
+            buttons["Mailboxes"].tap()
+        }
         let mailbox = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssert(mailbox.waitForExistence(timeout: 5))
         mailbox.tap()
