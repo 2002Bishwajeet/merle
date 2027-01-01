@@ -9,4 +9,14 @@ extension XCUIElement {
         }
         return false
     }
+
+    func waitUntilStill() {
+        // A sheet rests for a moment between going down and coming up again.
+        var (before, still) = (frame, 0)
+        for _ in 0..<15 where still < 3 {
+            usleep(300_000)
+            still = frame == before ? still + 1 : 0
+            before = frame
+        }
+    }
 }

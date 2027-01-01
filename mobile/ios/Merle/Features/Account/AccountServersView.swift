@@ -20,9 +20,7 @@ struct AccountServersView: View {
                     failure: servers.words(for: .password), isSecret: true
                 )
                 .textContentType(.password)
-                .submitLabel(.go)
-                .onSubmit(save)
-                ServerFields(form: $servers.form, words: servers.words)
+                ServerFields(form: $servers.form, words: servers.words, submit: save)
             }
             .padding(.top, 16)
             .disabled(servers.account == nil)

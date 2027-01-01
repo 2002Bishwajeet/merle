@@ -6,17 +6,17 @@ Every screen of the desktop app and what it becomes on a phone. The mockups are 
 
 | Desktop | On a phone | State |
 |---|---|---|
-| Message list, Inbox tabs, folders | List with tabs, mailboxes in a sheet | Built |
+| Message list, Inbox tabs, folders | List with tabs; the mailboxes are beside it, a swipe from the side away | Built |
 | Empty folders | The desktop's words and etchings | Built |
 | Reader, conversation | A screen of its own, earlier emails folded | Built |
 | Trust line and its details, key check | Line under the sender, details in a sheet | Built |
 | HTML mail, images blocked until asked | The same, and never in junk | Built |
 | Archive, delete, star, mark unread, undo | Reader's bar, swipe left to archive | Built |
-| Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email or in a sheet (Files, Invitation, Junk, More, Snooze, Move, Unsubscribe) | Built |
+| Attachments, invitation, junk notice, snooze, move, unsubscribe, print | In the email (Files, Invitation, Junk), in a menu at the button (More, Snooze), or in a sheet (Move, Unsubscribe) | Built |
 | Selecting several | Hold a row (Select) | Built |
 | Editing tabs | Tabsedit, Tab | Built |
 | Snoozed, scheduled, drafts | Lists like any other (Snoozed, Drafts) | Built |
-| Account menu | A sheet (Accounts) | Built |
+| Account menu | At the account's picture | Built |
 | Search | Search, Results, Nothing | Built |
 
 ## Writing

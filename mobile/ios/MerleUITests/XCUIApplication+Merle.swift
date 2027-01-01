@@ -31,6 +31,8 @@ extension XCUIApplication {
         buttons["Accounts"].tap()
     }
 
+    func closePopover() { otherElements["PopoverDismissRegion"].firstMatch.tap() }
+
     /// Opens Settings, and there the page called `page`.
     func openSettings(_ page: String? = nil) {
         openAccounts()
@@ -99,8 +101,11 @@ extension XCUIApplication {
     }
 
     func openMailbox(_ name: String) {
-        XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
-        buttons["Mailboxes"].tap()
+        // They are the page behind the list, and what follows the tabs' own page.
+        if !navigationBars["Mailboxes"].exists {
+            XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
+            buttons["Mailboxes"].tap()
+        }
         let mailbox = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssert(mailbox.waitForExistence(timeout: 5))
         mailbox.tap()
@@ -145,11 +150,24 @@ extension XCUIApplication {
 
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
+        // It may be right below what is above the keyboard. The keyboard's own Done would send what is there.
+        let isTypedIn = NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: field)
+        if !isTypedIn, buttons["Done"].exists, !keyboards.buttons["Done"].exists { buttons["Done"].tap() }
         field.tap()
         if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
         }
         field.typeText(text)
+    }
+
+    /// Types a tab's name into the sheet that asks for it.
+    func name(_ name: String, then action: String) {
+        let field = textFields["Name"]
+        XCTAssert(field.waitForExistence(timeout: 5))
+        fill(field, with: name)
+        // Typing by a test hides the keyboard for a moment, and the sheet slides up again with it.
+        buttons[action].waitUntilStill()
+        buttons[action].tap()
     }
 }
 

@@ -22,6 +22,7 @@ How a screen is built, behaves and is checked, on both phones. What it looks lik
 
 - A row takes its own data, not the whole screen's state: one notice must not redraw every row.
 - Lazy rows have a stable key. Nothing reads a file, decodes a picture or parses mail while drawing.
+- A choice opens where it was asked for: a menu or a popover at the button. A sheet is for what needs room, such as a date, many folders or comparing keys. The mailboxes are beside the list, a swipe away.
 - `start` and `end`, never `left` and `right`. Icons that point somewhere are mirrored.
 - Text someone wrote is never cut by code unit: that splits an emoji. Cut by character, or let the system shorten it.
 - Whatever starts something ends it: a listener, a web view, a scope, a Rust object with a `close`. Say where.
@@ -44,7 +45,7 @@ How a screen is built, behaves and is checked, on both phones. What it looks lik
 
 **Dangerous things** (deleting, removing an account or a key) say what is lost, and undo is better than a question. Closing never loses typed work without asking.
 
-**The keyboard** never covers the field being typed in, or its button. Look on a phone or in a simulator, with text long enough to wrap.
+**The keyboard** never covers the field being typed in, or its button. Look on a phone or in a simulator, with text long enough to wrap. Return goes on to the next field, and in the last one does what the page is for. Digits and long texts have no return: on iPhone `fieldsInTurn()` puts the way on and Done above the keyboard, and `submits` marks the last field. Scrolling down puts the keyboard away, also where someone writes mail.
 
 **Movement** shows where something came from or went, and stops for Reduce Motion or removed animations.
 

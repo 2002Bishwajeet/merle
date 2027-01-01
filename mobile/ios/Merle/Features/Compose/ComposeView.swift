@@ -41,14 +41,16 @@ struct ComposeView: View {
                     .outlined(16)
                     .padding(.horizontal, 8)
             }
+            .scrollDismissesKeyboard(.interactively)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = max(0, $0 - 8) }
             .foregroundStyle(Color.ink)
             .background(Color.frame)
             .toolbarTitleDisplayMode(.inline)
-            .toolbar { ComposeToolbar(composer: composer) { send() } sendLater: { picksTime = true } }
+            .toolbar { ComposeToolbar(composer: composer) { send() } sendLater: { send(at: $0) } pickDate: { picksTime = true } }
             .safeAreaBar(edge: .bottom) { bar }
         }
         .tint(.cta)
+        .offeringTimes()
         .onAppear { composer.isShown = true }
         .task { focus = focus ?? firstField }
         .onChange(of: scenePhase) { if scenePhase != .active { Task { await composer.keep() } } }
@@ -61,7 +63,7 @@ struct ComposeView: View {
         .sheet(isPresented: $showsKeys) { EncryptionView(composer: composer).telling(composer) }
         // Only then can what stops it be told.
         .sheet(isPresented: $picksTime, onDismiss: sendPicked) {
-            TimeSheet.sendLater { picked = $0 }.telling(composer)
+            TimeSheet.sendLater(picksDate: true) { picked = $0 }.telling(composer)
         }
         .confirmationDialog("Delete this draft?", isPresented: $asksToDiscard, titleVisibility: .visible) {
             Button("Delete draft", role: .destructive) { Task { await composer.discard() } }

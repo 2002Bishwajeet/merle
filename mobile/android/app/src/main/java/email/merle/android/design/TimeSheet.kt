@@ -4,8 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,7 +34,6 @@ fun TimeSheet(
     action: String,
     @DrawableRes icon: Int,
     close: () -> Unit,
-    note: String? = null,
     toCome: () -> List<SnoozeTime> = { snoozeTimes(ZoneId.systemDefault().id) },
     choose: (Instant) -> Unit,
 ) {
@@ -56,13 +53,5 @@ fun TimeSheet(
             if (times.isNotEmpty()) SheetItems(times.map { time -> SheetItem(icon, time.label, weekdayAndTime(time.at)) { pick(time.at) } })
             SheetItems(listOf(SheetItem(R.drawable.ic_calendar, stringResource(R.string.pick_date_and_time)) { isPicking = true }))
         }
-        if (note != null) Text(note, Modifier.padding(start = 8.dp, top = 16.dp, end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-}
-
-/** When to send a message, if not now. */
-@Composable
-fun SendLaterSheet(close: () -> Unit, choose: (Instant) -> Unit) {
-    val title = stringResource(R.string.send_later)
-    TimeSheet(title, title, R.drawable.ic_calendar_clock, close, stringResource(R.string.send_later_note), choose = choose)
 }

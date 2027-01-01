@@ -5,6 +5,7 @@ struct ServerFields: View {
     @Binding var form: ServerForm
     /// What is wrong with a field.
     let words: (SignIn.Field) -> String?
+    let submit: () -> Void
     @ScaledMetric private var portWidth = 96.0
 
     var body: some View {
@@ -12,6 +13,7 @@ struct ServerFields: View {
         server("Outgoing, SMTP", "smtp.example.org", $form.smtpHost, .smtpHost, $form.smtpPort, .smtpPort)
         SignInField(label: "Username", prompt: String(localized: "Same as the address"), text: $form.username)
             .textContentType(.username)
+            .submits(submit)
     }
 
     /// The port goes below its server where large text leaves no room beside it.

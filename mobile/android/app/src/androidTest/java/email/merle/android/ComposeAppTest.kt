@@ -97,9 +97,7 @@ class ComposeAppTest {
         tap("Close")
         app.waitFor(hasText("Saved in Drafts"))
 
-        app.onNodeWithText("Inbox").performClick()
-        app.waitFor(hasText("Drafts"))
-        app.onNodeWithText("Drafts").performClick()
+        app.chooseMailbox("Drafts")
         app.waitFor(row("Lisbon in March"))
         app.onNode(row("Lisbon in March")).performClick()
         app.waitFor(isField("Message"))
@@ -132,8 +130,8 @@ class ComposeAppTest {
     fun replyToAllAndForwardOpenFromTheReader() {
         val mail = place.open(samples = 50u)
         app.setContent { MerleTheme { MerleApp(mail) } }
-        app.waitFor(row("Marek"))
-        app.onNode(row("Marek")).performClick()
+        app.waitFor(row("Minutes from Thursday"))
+        app.onNode(row("Minutes from Thursday")).performClick()
         app.waitFor(hasContentDescription("More"))
         tap("More")
         app.onNodeWithText("Reply all").performClick()

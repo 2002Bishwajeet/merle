@@ -8,8 +8,8 @@ struct ReaderView: View {
     let session: Session
     let answer: (UInt64, AnswerKind) -> Void
     @State private var position = ScrollPosition(idType: UInt64.self)
-    @State private var showsMore = false
-    @State private var chosen: MoreChoice?
+    @State private var picksDate = false
+    @State private var picksPlace = false
     @State private var asksToUnsubscribe = false
     @State private var asksToPrint = false
     @Environment(\.dismiss) private var dismiss
@@ -48,13 +48,19 @@ struct ReaderView: View {
         .navigationTitle(reader.conversation?.subject ?? "")
         .toolbarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
-        .toolbar { ReaderToolbar(reader: reader, list: list, answer: answerNewest, leave: leave) { showsMore = true } }
+        .toolbar { ReaderToolbar(reader: reader, list: list, answer: answerNewest, leave: leave, choose: perform) }
         .bottomBarGone(session.composer?.isShown == true)
-        // What was chosen waits for the sheet to go: nothing else can be shown until then.
-        .sheet(isPresented: $showsMore, onDismiss: performChosen) {
-            MoreView(reader: reader, list: list) {
-                chosen = $0
-                showsMore = false
+        .offeringTimes()
+        .sheet(isPresented: $picksDate) {
+            TimeSheet(title: "Snooze until…", action: "Snooze", picksDate: true) {
+                try await list.snooze([reader.chosen], until: $0)
+                dismiss()
+            }
+        }
+        .sheet(isPresented: $picksPlace) {
+            MoveView(list: list, chosen: [reader.chosen]) { action in
+                picksPlace = false
+                leave { await list.act(action, on: [reader.chosen]) }
             }
         }
         .alert(unsubscribing, isPresented: $asksToUnsubscribe, presenting: reader.here) { message in
@@ -81,16 +87,12 @@ struct ReaderView: View {
     private var unsubscribing: LocalizedStringKey { "Unsubscribe from \(reader.here?.sender.name ?? "")?" }
     private var printing: LocalizedStringKey { "Print “\(reader.newest?.subject ?? .noSubject)”?" }
 
-    private func performChosen() {
-        if let chosen { perform(chosen) }
-        chosen = nil
-    }
-
     private func perform(_ choice: MoreChoice) {
         switch choice {
         case .answer(let kind): answerNewest(kind)
-        case .snoozed: dismiss()
-        case .move(let action): leave { await list.act(action, on: [reader.chosen]) }
+        case .snooze(let time): leave { await list.attempt { try await list.snooze([reader.chosen], until: time) } }
+        case .pickDate: picksDate = true
+        case .pickPlace: picksPlace = true
         case .markUnread:
             leave {
                 await reader.markUnread()

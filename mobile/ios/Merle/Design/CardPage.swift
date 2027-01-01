@@ -15,10 +15,12 @@ struct CardPage<Content: View>: View {
             }
             .padding(EdgeInsets(top: 24, leading: 20, bottom: 16, trailing: 20))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .endsTypingBeside()
             .onCard()
             .padding(.bottom, 8)
         }
         .cardPage(title)
+        .fieldsInTurn()
     }
 }
 
