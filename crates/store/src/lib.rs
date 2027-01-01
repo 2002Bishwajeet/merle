@@ -34,6 +34,7 @@ mod settings;
 mod snooze;
 mod tab_preview;
 mod tabs;
+mod templates;
 mod thread;
 mod trust;
 mod writer;
@@ -90,6 +91,7 @@ pub use sends::{AskedBy, Leave, QueuedSend, SEND_WAITS, SENDS_WAITING, SendDiges
 pub use settings::{KeptKey, KeyBackup};
 pub use tab_preview::{TabPreview, TakenBy};
 pub use tabs::DeletedTab;
+pub use templates::Template;
 pub use trust::{FORMER_KEY, KnownSender, MessageTrust};
 pub use writer::{Holder, SyncLock};
 
@@ -239,6 +241,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0068_draft_formatting.sql"),
     include_str!("../migrations/0069_address_book.sql"),
     include_str!("../migrations/0070_trust.sql"),
+    include_str!("../migrations/0071_templates.sql"),
 ];
 
 /// Stores older than this schema version hold messages whose senders and recipients were never

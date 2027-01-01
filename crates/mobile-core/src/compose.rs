@@ -9,14 +9,17 @@ use engine::{
     SavedDraft, ThreadId, is_valid_email,
 };
 use mail_mime::ParsedMessage;
+use mail_service::account::NotKept;
 use mail_service::compose::{self, Check};
 use mail_service::openpgp::{self, KeyStatus, Readable};
 use mail_service::{draft_save, runtime, stream_part};
 use mail_store::Store;
 
+use crate::identities::{self, SendingIdentity};
+use crate::keys::client;
 use crate::protection::sender_key;
 use crate::sending::to_come;
-use crate::sync::{WHOLE_MESSAGE_MAX, explain};
+use crate::sync::{WHOLE_MESSAGE_MAX, account_in, explain};
 use crate::{MailError, MailStore, Person, RichText, SenderKey, ThreadSummary, count, place_of};
 
 /// How many people are suggested for what was typed.
@@ -506,6 +509,30 @@ impl Writing {
         Ok(written.state())
     }
 
+    /// The addresses it can be sent from.
+    pub fn identities(&self) -> Vec<SendingIdentity> {
+        identities::listed(&self.lock().identities)
+    }
+
+    /// Has it go out from the address `email` of the account, under that one's name and signature.
+    pub fn send_from(&self, email: &str) -> Result<Draft, MailError> {
+        {
+            let mut written = self.lock();
+            let mut store = self.mail.lock();
+            let identities = account_in(&store, written.draft.account)?.identities;
+            let identity = identities.with_email(email);
+            let from = identity.map(engine::Identity::address);
+            let from = from.ok_or_else(|| NotKept::NoLongerSends(email.to_owned()))?;
+            if !written.over && written.draft.from != from {
+                written.identities = identities;
+                written.draft.from = from;
+                written.check_keys(&mut store)?;
+                written.keep(&mut store)?;
+            }
+        }
+        self.draft()
+    }
+
     /// Turns encryption, and signing with it, on or off: from now on the recipients' keys no longer decide it.
     pub fn set_encrypted(&self, on: bool) -> Result<DraftState, MailError> {
         let mut written = self.lock();
@@ -626,6 +653,19 @@ impl Writing {
             }
         }
         Ok(written.state())
+    }
+
+    /// Looks online for the keys of recipients Merle knows none for, when [`MailStore::set_find_keys`] allows it and
+    /// each at most once a day. The app calls it once an address is typed to its end. Blocks on the network.
+    pub fn look_for_keys(&self) -> Result<DraftState, MailError> {
+        let unknown = self.lock().keys.unknown.clone();
+        // On a connection of its own, as the network can take a while.
+        let mut store = Store::open(&self.mail.place.0, &self.mail.place.1)?;
+        if store.settings()?.find_keys {
+            let due = openpgp::claim_lookups(&mut store, unknown, SystemTime::now());
+            openpgp::find_claimed(&mut store, &client(), &due);
+        }
+        self.check_keys()
     }
 
     /// What to ask before the message is sent, on a screen that says whether it goes `encrypted`: a recipient taken

@@ -155,6 +155,8 @@ pub(crate) enum Failed {
     NoKeyPassphrase,
     #[error("nothing was saved: the passphrase is wrong, or the key is damaged")]
     KeyNotImported,
+    #[error("nothing was saved: a newer copy of this key is kept already")]
+    OlderKeyCopy,
     #[error(transparent)]
     KeyStore(mail_pgp::Error),
     #[error("one of the OpenPGP keys kept here is damaged")]

@@ -7,6 +7,7 @@ use engine::{Accent, AccountId, Appearance, Density, NotifyMail, NotifyShows, Se
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan as _};
+use mail_store::{UNDO_SEND_MAX, UNDO_SEND_MIN};
 
 use crate::filing::cannot;
 use crate::notices::zone_called;
@@ -89,6 +90,21 @@ pub struct NoticeSettings {
     pub quiet_weekends: bool,
 }
 
+/// Settings › Encryption.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EncryptionSettings {
+    /// Encrypt a message by itself when everyone it goes to has a key.
+    pub auto_encrypt: bool,
+    /// Look online for the keys of the people a message goes to.
+    pub find_keys: bool,
+}
+
+/// How many seconds a message can be made to wait before it goes: [`MailStore::set_undo_seconds`].
+#[uniffi::export]
+pub fn undo_choices() -> Vec<u32> {
+    (UNDO_SEND_MIN..=UNDO_SEND_MAX).step_by(5).collect()
+}
+
 /// Which new mail of an account there are notifications of.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountNotices {
@@ -135,6 +151,31 @@ impl MailStore {
     /// Fewer photos than before deletes those kept of the others.
     pub fn set_sender_photos(&self, photos: SenderPhotos) -> Result<(), MailError> {
         self.change(|settings| settings.sender_photos = photos)
+    }
+
+    /// Whether new messages start without formatting.
+    pub fn plain_text(&self) -> Result<bool, MailError> {
+        Ok(self.lock().settings()?.compose_plain)
+    }
+
+    pub fn set_plain_text(&self, plain: bool) -> Result<(), MailError> {
+        self.change(|settings| settings.compose_plain = plain)
+    }
+
+    pub fn encryption_settings(&self) -> Result<EncryptionSettings, MailError> {
+        let settings = self.lock().settings()?;
+        Ok(EncryptionSettings {
+            auto_encrypt: settings.auto_encrypt,
+            find_keys: settings.find_keys,
+        })
+    }
+
+    pub fn set_auto_encrypt(&self, on: bool) -> Result<(), MailError> {
+        self.change(|settings| settings.auto_encrypt = on)
+    }
+
+    pub fn set_find_keys(&self, on: bool) -> Result<(), MailError> {
+        self.change(|settings| settings.find_keys = on)
     }
 
     pub fn notice_settings(&self) -> Result<NoticeSettings, MailError> {

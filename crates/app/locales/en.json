@@ -942,6 +942,7 @@
   "keys.names_nobody": "The key names no email address.",
   "keys.never_expires": "Never expires",
   "keys.never_expires_field": "Never",
+  "keys.newer_kept": "You already have a newer copy of this key.",
   "keys.no_backup_yet": "None yet",
   "keys.no_key_advice": "With a key, people can send you mail only you can read, and check that yours is from you.",
   "keys.no_longer_expires": "The key no longer expires.",

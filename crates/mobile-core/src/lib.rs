@@ -10,13 +10,16 @@ mod check;
 mod compose;
 mod filing;
 mod heard;
+mod identities;
 mod invitation;
 mod keys;
 mod notices;
+mod own_keys;
 mod paper;
 mod protection;
 mod reader;
 mod rich;
+mod rules;
 #[cfg(feature = "sample")]
 mod sample;
 mod search;
@@ -27,8 +30,10 @@ mod settings;
 mod shared;
 mod sync;
 mod tabs;
+mod templates;
 #[cfg(all(test, feature = "sample"))]
 mod testing;
+mod their_keys;
 mod unsubscribe;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -53,22 +58,31 @@ pub use compose::{
     AnswerKind, Answered, Draft, DraftFields, DraftFile, DraftNote, DraftState, Recipient, RecipientKey,
     Suggestion, TypedPeople, Writing, typed_people,
 };
-pub use engine::{Accent, Appearance, Density, NotifyMail, NotifyShows, SenderPhotos};
+pub use engine::{Accent, Appearance, Density, Matches, NotifyMail, NotifyShows, Operator, SenderPhotos};
 pub use filing::{SnoozeTime, SnoozedThread, snooze_times};
+pub use identities::SendingIdentity;
 pub use invitation::{Invitation, InvitationAnswer, MeetingTime};
 pub use notices::{MailNotice, NoticeEmail};
+pub use own_keys::{KeyBackup, KeyDeletion, OwnKeyDetails, OwnKeyRow, OwnKeyState, OwnKeyStep};
 pub use protection::{Fact, FactKind, KeyState, Protection, SenderKey, TrustTone};
 pub use reader::{Body, Conversation, KeyDecision, MessageSummary, OpenedMessage, RemoteImages};
 pub use rich::{Look, Mark, RichText, TextEdit, after_return, is_list, link_address, toggle_list};
+pub use rules::{InboxRule, ListedRule, RuleCondition, RuleDeed, RulePart, RulesRun};
 pub use search::{FoundEmail, FoundPlace, MailSearch, SearchResults};
 pub use sending::{Leaving, ScheduledGroup};
 pub use servers::{
     FormError, FoundServers, ServerForm, check_email, check_form, check_password, find_servers, server_form,
 };
 pub use session::{SyncNews, SyncWatcher, Syncing};
-pub use settings::{AccountNotices, Looks, NoticeSettings, ReadingSettings};
+pub use settings::{
+    AccountNotices, EncryptionSettings, Looks, NoticeSettings, ReadingSettings, undo_choices,
+};
 pub use sync::Servers;
 pub use tabs::{MailRule, TabSettings};
+pub use templates::{MessageTemplate, put_template};
+pub use their_keys::{
+    KeyToCompare, KeyToImport, NamedAddress, OtherKey, TheirKey, TheirKeyRow, TheirKeyState,
+};
 pub use unsubscribe::{UnsubscribeOffer, UnsubscribeWay};
 
 uniffi::setup_scaffolding!("merle");
@@ -135,6 +149,9 @@ impl From<mail_store::Error> for MailError {
         match error {
             mail_store::Error::WrongKey => Self::WrongKey,
             mail_store::Error::Tab(refused) => Self::CannotDo {
+                why: refused.to_string(),
+            },
+            mail_store::Error::Rule(refused) => Self::CannotDo {
                 why: refused.to_string(),
             },
             other => Self::Store {
