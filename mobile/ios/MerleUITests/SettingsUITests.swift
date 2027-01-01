@@ -225,8 +225,10 @@ final class SettingsUITests: XCTestCase {
             settings.launch()
             for page in ["Apps", "Merle", "Notifications"] {
                 let row = settings.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", page)).firstMatch
+                _ = row.waitForExistence(timeout: 5)
                 for _ in 0..<6 where !(row.exists && row.isHittable) { settings.scroll() }
-                row.tap()
+                // A tap on a list that is still moving only stops it.
+                XCTAssert(row.tap(untilGone: row), "still on the page with \(page)")
             }
         }
         XCTAssert(allow.waitForExistence(timeout: 10))
