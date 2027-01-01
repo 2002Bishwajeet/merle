@@ -31,6 +31,8 @@ final class Composer: Identifiable {
     var selection = AttributedTextSelection()
     private(set) var state: DraftState
     private(set) var suggestions: [Suggestion] = []
+    /// Its page is there, or coming in.
+    var isShown = false
     /// Why it wasn't sent, if it came back.
     var refusal: String?
     /// It was to go out by itself, and doesn't any more.

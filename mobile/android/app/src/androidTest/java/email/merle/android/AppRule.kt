@@ -9,10 +9,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.printToString
 import androidx.compose.ui.text.TextLayoutResult
@@ -32,6 +37,15 @@ fun ComposeTestRule.waitFor(matcher: SemanticsMatcher) = try {
     waitUntilAtLeastOneExists(matcher, SLOW)
 } catch (late: ComposeTimeoutException) {
     throw AssertionError("${late.message}\n${onAllNodes(isRoot()).printToString()}", late)
+}
+
+/** One of the mailboxes beside the list, which are there only while they are shown. */
+fun mailbox(name: String) = hasText(name) and isSelectable()
+
+fun ComposeTestRule.chooseMailbox(name: String) {
+    onNodeWithContentDescription("Mailboxes").performClick()
+    waitFor(mailbox(name))
+    onNode(mailbox(name)).performScrollTo().performClick()
 }
 
 /** Text at 200%. */

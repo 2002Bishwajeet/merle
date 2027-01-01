@@ -22,6 +22,7 @@ fun ConversationRow(
     isEnabled: Boolean,
     shapes: ListItemShapes,
     modifier: Modifier,
+    openMailboxes: () -> Unit,
     onAction: (MailListAction) -> Unit,
 ) {
     val isUnread = thread?.unread ?: true
@@ -34,7 +35,8 @@ fun ConversationRow(
         val selecting = CustomAccessibilityAction(stringResource(R.string.select)) { select(); true }
         listOf(selecting) + can.map { action -> CustomAccessibilityAction(stringResource(action.labelFor(isUnread, isStarred))) { perform(action); true } }
     }
-    SwipeRow(swipe(offered.swipes.leading), swipe(offered.swipes.trailing), modifier) {
+    val leading = swipe(offered.swipes.leading)
+    SwipeRow(leading, swipe(offered.swipes.trailing), if (isSelected == null && leading == null) modifier.draggedFromStart(openMailboxes) else modifier) {
         ThreadRow(thread, shapes, isEnabled = isEnabled, isSelected = isSelected, hold = select, actions = spoken) {
             onAction(if (isSelected != null) MailListAction.Toggle(chosen) else MailListAction.Open(chosen))
         }

@@ -18,6 +18,7 @@ struct BottomSheet<Content: View>: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(title)
             .toolbarTitleDisplayMode(.inline)
             .toolbar {

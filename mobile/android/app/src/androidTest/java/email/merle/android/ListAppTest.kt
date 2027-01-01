@@ -93,8 +93,7 @@ class ListAppTest {
     }
 
     private fun openMailbox(name: String) {
-        app.onNode(hasText("Inbox") and isHeading()).performClick()
-        choose(name)
+        app.chooseMailbox(name)
         app.waitFor(title(name))
     }
 
@@ -260,8 +259,7 @@ class ListAppTest {
         app.waitFor(hasText("Back in Inbox"))
         app.onNode(row(LISBON)).performTouchInput { swipeLeft() }
         app.waitFor(hasText("Nothing set for later."))
-        app.onNode(title("Snoozed")).performClick()
-        choose("Inbox")
+        openMailbox("Inbox")
         app.waitFor(row(MINUTES))
         app.waitFor(row(LISBON))
     }
@@ -280,6 +278,20 @@ class ListAppTest {
     }
 
     @Test
+    fun aSwipeFromTheStartShowsTheMailboxes() {
+        open()
+        app.waitFor(row(MINUTES))
+        app.onNode(mailbox("Trash")).assertDoesNotExist()
+        app.onNode(row(MINUTES)).performTouchInput { swipeRight() }
+        app.waitFor(mailbox("Trash"))
+        app.onNode(mailbox("Inbox")).assertIsSelected()
+        pressBack()
+        app.waitUntilDoesNotExist(mailbox("Trash"), SLOW)
+        app.onNode(row(MINUTES)).performTouchInput { swipeLeft() }
+        gone(MINUTES)
+    }
+
+    @Test
     fun theListSaysWhoseMailItShows() {
         FakeMailServer("secret").use { server ->
             open(runBlocking { place.twoAccounts(server) })
@@ -293,7 +305,7 @@ class ListAppTest {
             app.onNode(row("Ada Lovelace")).assertIsDisplayed()
             tap("Accounts")
             app.waitFor(hasText("Add account"))
-            app.onNode(hasText("ada@example.net", substring = true) and hasAnyAncestor(isDialog())).assertIsSelected()
+            app.onNode(hasText("ada@example.net", substring = true) and hasAnyAncestor(isPopup())).assertIsSelected()
             choose("Add account")
             app.waitFor(hasContentDescription("Email address"))
             pressBack()
@@ -381,10 +393,15 @@ class ListAppTest {
         app.onNodeWithText("Junk").performClick()
 
         app.runOnIdle { state = selecting.copy(selected = emptySet()) }
+        tap("Mailboxes")
+        app.waitFor(hasText("Inbox tabs…"))
+        for (text in listOf("Mailboxes", "Inbox tabs…")) app.assertIsNotCutOff(text)
+        pressBack()
+        app.waitUntilDoesNotExist(hasText("Inbox tabs…"), SLOW)
         tap("Accounts")
         app.waitFor(hasText("Add account"))
         assertEquals(2f, app.onNodeWithText("Add account").fetchSemanticsNode().layoutInfo.density.fontScale)
-        for (text in listOf("Accounts", "All accounts", "Ada", "ada@example.net, all read", "Add account")) app.assertIsNotCutOff(text)
+        for (text in listOf("All accounts", "Ada", "ada@example.net, all read", "Add account")) app.assertIsNotCutOff(text)
 
         app.runOnIdle { state = null }
         app.waitFor(hasText(choir))

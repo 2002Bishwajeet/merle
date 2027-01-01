@@ -24,7 +24,7 @@ final class AccountsUITests: XCTestCase {
         // Each account has its own mailboxes there.
         app.buttons["Mailboxes"].tap()
         XCTAssert(app.staticTexts["second@merle.invalid"].waitForExistence(timeout: 5) && app.staticTexts["bea@example.org"].exists)
-        app.buttons["Close"].tap()
+        app.openMailbox("Inbox")
 
         app.openAccounts()
         app.choose("bea@example.org")

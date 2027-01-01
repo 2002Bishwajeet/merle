@@ -46,6 +46,20 @@ final class ListUITests: XCTestCase {
         XCTAssert(app.buttons["Compose"].exists)
     }
 
+    /// In a bar of their own they and the large title pushed each other as it came back, and the mail shook under the finger.
+    func testTheTabsArePartOfTheListAndStayInSight() {
+        let app = XCUIApplication.merle(samples: 200)
+        let tab = app.collectionViews.buttons["Primary"]
+        XCTAssert(tab.waitForExistence(timeout: 15))
+        XCTAssertLessThan(tab.frame.maxY, app.row(from: "Inès").frame.minY)
+        app.scroll()
+        app.scroll()
+        XCTAssert(tab.isHittable)
+        app.collectionViews.buttons["Updates"].tap()
+        XCTAssert(app.row(from: minutes).waitForNonExistence(timeout: 5))
+        XCTAssert(tab.isHittable)
+    }
+
     func testSelectedRowsAreSnoozedMovedAndStarred() {
         let app = XCUIApplication.merle(samples: 200)
         app.select([minutes, lisbon])
@@ -58,7 +72,7 @@ final class ListUITests: XCTestCase {
         app.buttons["Move"].tap()
         XCTAssert(app.staticTexts["Folders"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Primary, Here"].isEnabled, "they are there")
-        app.buttons.matching(identifier: "Promotions").allElementsBoundByIndex.last?.tap()
+        app.buttons.matching(identifier: "Promotions").allElementsBoundByIndex.first(where: \.isHittable)?.tap()
         XCTAssert(app.staticTexts["2 moved to Promotions"].waitForExistence(timeout: 5))
         XCTAssert(app.row(from: minutes).waitForNonExistence(timeout: 5))
         app.buttons["Undo"].tap()

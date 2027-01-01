@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -202,7 +203,7 @@ class ReaderAppTest {
         app.waitFor(hasText("Move…"))
         app.onNodeWithText("Snooze…").assertDoesNotExist()
         app.onNodeWithText("Unsubscribe…").assertDoesNotExist()
-        app.onNode(hasText("Not junk") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        app.onNode(hasText("Not junk") and hasAnyAncestor(isPopup())).performScrollTo().performClick()
         assertEquals("Moved to Inbox", list.said())
     }
 
@@ -302,7 +303,7 @@ class ReaderAppTest {
         for (text in listOf("Reply all", "Forward", "Snooze…", "Move…", "Mark unread", "Unsubscribe…", "Junk", "Print…")) app.assertIsNotCutOff(text)
         app.onNodeWithText("Snooze…").performScrollTo().performClick()
         app.waitFor(hasText("Tomorrow"))
-        for (text in listOf("Snooze until…", "Tomorrow", "Pick a date and time…")) app.assertIsNotCutOff(text)
+        for (text in listOf("Tomorrow", "Pick a date and time…")) app.assertIsNotCutOff(text)
         app.onNodeWithText("Tomorrow").performScrollTo().performClick()
 
         val questions = listOf(

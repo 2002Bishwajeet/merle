@@ -31,6 +31,8 @@ extension XCUIApplication {
         buttons["Accounts"].tap()
     }
 
+    func closePopover() { otherElements["PopoverDismissRegion"].firstMatch.tap() }
+
     /// Opens Settings, and there the page called `page`.
     func openSettings(_ page: String? = nil) {
         openAccounts()
@@ -73,6 +75,7 @@ extension XCUIApplication {
         fill(textFields["Port"].firstMatch, with: "31994")
         fill(textFields["Outgoing, SMTP"], with: "127.0.0.1")
         fill(textFields.matching(identifier: "Port").element(boundBy: 1), with: "31466")
+        endTyping()
         buttons["Sign in"].tap()
     }
 
@@ -99,8 +102,11 @@ extension XCUIApplication {
     }
 
     func openMailbox(_ name: String) {
-        XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
-        buttons["Mailboxes"].tap()
+        // They are the page behind the list, and what follows the tabs' own page.
+        if !navigationBars["Mailboxes"].exists {
+            XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
+            buttons["Mailboxes"].tap()
+        }
         let mailbox = buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssert(mailbox.waitForExistence(timeout: 5))
         mailbox.tap()
@@ -143,13 +149,31 @@ extension XCUIApplication {
         staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
     }
 
+    /// Puts the keyboard away: what is tapped next may be half below what is above it. The keyboard's own Done would
+    /// send what is there.
+    func endTyping() {
+        if buttons["Done"].exists, !keyboards.buttons["Done"].exists { buttons["Done"].tap() }
+    }
+
     func fill(_ field: XCUIElement, with text: String) {
         XCTAssert(field.waitForExistence(timeout: 5), "no \(field)")
+        let isTypedIn = NSPredicate(format: "hasKeyboardFocus == true").evaluate(with: field)
+        if !isTypedIn { endTyping() }
         field.tap()
         if let there = field.value as? String, !there.isEmpty, there != field.placeholderValue {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: there.count))
         }
         field.typeText(text)
+    }
+
+    /// Types a tab's name into the sheet that asks for it.
+    func name(_ name: String, then action: String) {
+        let field = textFields["Name"]
+        XCTAssert(field.waitForExistence(timeout: 5))
+        fill(field, with: name)
+        // Typing by a test hides the keyboard for a moment, and the sheet slides up again with it.
+        buttons[action].waitUntilStill()
+        buttons[action].tap()
     }
 }
 

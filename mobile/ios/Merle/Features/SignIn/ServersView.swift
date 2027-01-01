@@ -18,12 +18,13 @@ struct ServersView: View {
             }
             if let failure = signIn.words(for: nil) { FailureLine(words: failure).padding(.top, 16) }
             VStack(alignment: .leading, spacing: 16) {
-                AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password), submit: enter)
-                ServerFields(form: $signIn.form, words: signIn.words)
+                AppPasswordField(text: $signIn.password, failure: signIn.words(for: .password))
+                ServerFields(form: $signIn.form, words: signIn.words, submit: enter)
             }
             .padding(.top, 16)
             MainButton("Sign in", busy: signIn.isBusy ? "Signing in" : nil, action: enter).padding(.top, 24)
         }
+        .fieldsInTurn()
         .navigationBarBackButtonHidden(signIn.isBusy)
     }
 

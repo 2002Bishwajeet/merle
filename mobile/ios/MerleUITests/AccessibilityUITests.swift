@@ -54,14 +54,14 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssert(app.buttons["Accept"].waitForExistence(timeout: 10))
         try audit(app)
         app.buttons["More"].tap()
-        XCTAssert(app.buttons["Snooze…"].waitForExistence(timeout: 5))
-        // The email shows through behind each sheet, where nothing can be reached.
+        XCTAssert(app.buttons["Move…"].waitForExistence(timeout: 5))
+        // The email shows through behind each menu and sheet, where nothing can be reached.
         try audit(app, except: .elementDetection)
         app.buttons["Move…"].tap()
         XCTAssert(app.buttons["Archive"].waitForExistence(timeout: 5))
         try audit(app, except: .elementDetection)
         app.buttons["Close"].tap()
-        app.more("Snooze…")
+        app.more("Snooze")
         XCTAssert(app.buttons["Pick a date and time…"].waitForExistence(timeout: 5))
         try audit(app, except: .elementDetection)
     }
@@ -104,13 +104,14 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
         for _ in 0..<8 where !app.buttons["Add a tab"].isHittable { app.scroll() }
         app.buttons["Add a tab"].tap()
-        app.fill(app.textFields["Name"], with: "Choir")
-        app.buttons["Add"].tap()
+        app.name("Choir", then: "Add")
         app.fill(app.textFields["Add to From"], with: "nora@example.org\n")
         XCTAssert(app.buttons["Remove Nora Lindqvist"].waitForExistence(timeout: 5))
         try audit(app)
         // Before anything is said in a toast, which takes half the screen at the largest text.
         for _ in 0..<2 { app.navigationBars.buttons.firstMatch.tap() }
+        try audit(app)
+        app.openMailbox("Inbox")
 
         app.select(["Keys to the flat"])
         try audit(app)
@@ -128,7 +129,6 @@ final class AccessibilityUITests: XCTestCase {
         app.openAccounts()
         XCTAssert(app.row(from: "Add account").waitForExistence(timeout: 5))
         try audit(app, except: .elementDetection)
-        app.buttons["Close"].tap()
     }
 
     private func sendLater(_ app: XCUIApplication) throws {

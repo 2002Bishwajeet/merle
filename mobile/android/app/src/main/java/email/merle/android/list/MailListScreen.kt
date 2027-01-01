@@ -10,25 +10,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -49,6 +51,7 @@ import email.merle.android.signin.SignInAgainSheet
 import email.merle.core.Chosen
 import email.merle.core.FolderRole
 import email.merle.core.ListAction
+import kotlinx.coroutines.launch
 
 @Composable
 fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: (MailListAction.Go) -> Unit) {
@@ -88,20 +91,42 @@ fun MailListScreen(viewModel: MailListViewModel, session: SessionViewModel, go: 
     }
 }
 
-/** What is open over the list. */
-private enum class ListSheet { MAILBOXES, ACCOUNTS }
-
-/** A mailbox: its name, the Inbox's tabs, and its conversations, those of a day in one group. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** A mailbox with the others beside it. */
 @Composable
 fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: List<Unsent> = emptyList(), onAction: (MailListAction) -> Unit) {
     val scroll = rememberLazyListState()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val choose = { action: MailListAction ->
+        scope.launch { drawer.close() }
+        scroll.requestScrollToItem(0)
+        onAction(action)
+    }
+    ModalNavigationDrawer({ MailboxesDrawer(drawer, state, choose) }, drawerState = drawer, gesturesEnabled = drawer.isOpen || state.hasMailboxes && !state.isSelecting) {
+        MailboxPage(state, session, unsent, scroll, { scope.launch { drawer.open() } }, onAction)
+    }
+    state.asked?.let { asked ->
+        val leave = { onAction(MailListAction.Answer(null)) }
+        if (asked.action == RowAction.SNOOZE) {
+            TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, leave) { onAction(MailListAction.Answer(ListAction.Snooze(it))) }
+        } else {
+            MoveSheet(destinations(state.foldersOf(asked.chosen), state.folders, state.tabs), state.tab?.id, leave) { onAction(MailListAction.Answer(it)) }
+        }
+    }
+}
+
+/** Its name, the Inbox's tabs, and its conversations, those of a day in one group. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MailboxPage(state: MailListUiState, session: SessionUiState, unsent: List<Unsent>, scroll: LazyListState, openMailboxes: () -> Unit, onAction: (MailListAction) -> Unit) {
     val isComposeWide by remember { derivedStateOf { scroll.lastScrolledBackward || !scroll.canScrollBackward } }
-    var sheet by rememberSaveable { mutableStateOf<ListSheet?>(null) }
     BackHandler(state.isSelecting) { onAction(MailListAction.StopSelecting) }
     Scaffold(
         topBar = {
-            if (state.isSelecting) SelectingBar(state, onAction) else MailListTopBar(state, state.account?.let { session.photos[it.id] }, { sheet = ListSheet.ACCOUNTS }) { onAction(MailListAction.Search) }
+            if (state.isSelecting) SelectingBar(state, onAction) else MailListTopBar(state, session.photos, openMailboxes) {
+                if (it is MailListAction.ChooseAccount) scroll.requestScrollToItem(0)
+                onAction(it)
+            }
         },
         bottomBar = { if (state.isSelecting) SelectionBar(state, onAction) },
         floatingActionButton = {
@@ -126,7 +151,7 @@ fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: Lis
             ) {
                 // Nothing before the heading is there: the list would start below it. Before the first sync there are no
                 // mailboxes, and why it can't run is all there is to say.
-                if (state.hasMailboxes) item("heading") { MailboxHeading(state, session) { sheet = ListSheet.MAILBOXES } }
+                if (state.hasMailboxes) item("heading") { MailboxHeading(state, session) }
                 items(state.accounts.filter { it in state.shown || it.id in session.refusals }, { "sync ${it.id}" }) { account ->
                     SyncNotice(account, session) { onAction(MailListAction.SignInAgain(account.id)) }
                 }
@@ -152,33 +177,15 @@ fun MailListContent(state: MailListUiState, session: SessionUiState, unsent: Lis
                                 }
                             }
                         }
-                        conversations(state, session, onAction)
+                        conversations(state, session, openMailboxes, onAction)
                     }
                 }
             }
         }
     }
-    val choose = { action: MailListAction ->
-        sheet = null
-        scroll.requestScrollToItem(0)
-        onAction(action)
-    }
-    when (sheet) {
-        null -> Unit
-        ListSheet.MAILBOXES -> MailboxesSheet(state, { sheet = null }, choose)
-        ListSheet.ACCOUNTS -> AccountsSheet(state, session.photos, { sheet = null }, choose)
-    }
-    state.asked?.let { asked ->
-        val leave = { onAction(MailListAction.Answer(null)) }
-        if (asked.action == RowAction.SNOOZE) {
-            TimeSheet(stringResource(R.string.snooze_until), stringResource(R.string.snooze_now), R.drawable.ic_alarm_clock, leave) { onAction(MailListAction.Answer(ListAction.Snooze(it))) }
-        } else {
-            MoveSheet(destinations(state.foldersOf(asked.chosen), state.folders, state.tabs), state.tab?.id, leave) { onAction(MailListAction.Answer(it)) }
-        }
-    }
 }
 
-private fun LazyListScope.conversations(state: MailListUiState, session: SessionUiState, onAction: (MailListAction) -> Unit) {
+private fun LazyListScope.conversations(state: MailListUiState, session: SessionUiState, openMailboxes: () -> Unit, onAction: (MailListAction) -> Unit) {
     // Until the first sync has been through, nobody knows whether a mailbox is empty.
     if (state.isRead && state.lines.isEmpty() && state.draftsHere.isEmpty() && state.mailboxes.all { it.updated != null || session.link(it.account) == Link.InStep }) {
         item("empty") { EmptyMailbox(state.folder?.role ?: FolderRole.INBOX, state.folder?.name.orEmpty(), state.folders.any { it.role == FolderRole.ARCHIVE }) }
@@ -208,6 +215,7 @@ private fun LazyListScope.conversations(state: MailListUiState, session: Session
                     isEnabled = !(state.isSelecting && state.isActing),
                     state.shapesAt(position),
                     place,
+                    openMailboxes,
                     onAction,
                 )
             }

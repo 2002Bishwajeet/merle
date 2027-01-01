@@ -12,7 +12,7 @@ struct SignInAgainView: View {
     var body: some View {
         BottomSheet(title: session.refusals[account.id] == nil ? "Sign in again" : "Update password") {
             Text(account.person.email).font(.subheadline).foregroundStyle(Color.mute)
-            AppPasswordField(text: $password, failure: failure, submit: enter).padding(.top, 16)
+            AppPasswordField(text: $password, failure: failure).submits(enter).padding(.top, 16)
             MainButton("Sign in", busy: isBusy ? "Signing in" : nil, action: enter).padding(.top, 16)
         }
         .interactiveDismissDisabled(isBusy)
