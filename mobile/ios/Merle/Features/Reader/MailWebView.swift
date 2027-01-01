@@ -34,6 +34,7 @@ struct MailWebView: UIViewRepresentable {
         var page: String?
         var width: CGFloat = 0
         var grow: (CGFloat) -> Void = { _ in }
+        var open: (URL) async -> Void = { await UIApplication.shared.open($0) }
         private var watching: NSKeyValueObservation?
         private var changes = 0
         private var hasDied = false
@@ -67,7 +68,7 @@ struct MailWebView: UIViewRepresentable {
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard let url = action.request.url else { return .cancel }
             if action.navigationType == .other, url.absoluteString == "about:blank" { return .allow }
-            if action.navigationType == .linkActivated, MailPage.opens(url) { await UIApplication.shared.open(url) }
+            if action.navigationType == .linkActivated, MailPage.opens(url) { await open(url) }
             return .cancel
         }
     }

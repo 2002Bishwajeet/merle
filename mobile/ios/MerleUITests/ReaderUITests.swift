@@ -67,7 +67,7 @@ final class ReaderUITests: XCTestCase {
         let app = XCUIApplication.merle(samples: 50)
         app.openEmail(programme)
         XCTAssert(app.text(containing: "Your answer goes to marek@example.org").waitForExistence(timeout: 10))
-        XCTAssert(app.text(containing: "Studio 2").exists)
+        XCTAssert(app.text(containing: "Studio 2").waitForExistence(timeout: 5))
         app.buttons["Maybe"].tap()
         XCTAssert(app.text(containing: "You answered maybe.").waitForExistence(timeout: 5))
         XCTAssert(app.buttons["Maybe"].isSelected)
@@ -121,7 +121,7 @@ final class ReaderUITests: XCTestCase {
         app.openMailbox("Junk")
         app.openEmail("Your parcel is waiting for a fee")
         XCTAssert(app.text(containing: "This looks like junk").waitForExistence(timeout: 10))
-        XCTAssert(app.text(containing: "Images never load in junk mail.").exists)
+        XCTAssert(app.text(containing: "Images never load in junk mail.").waitForExistence(timeout: 5))
         app.buttons["Not junk"].tap()
         expectGone("Your parcel is waiting for a fee", saying: "Moved to Inbox", in: app)
     }

@@ -31,6 +31,25 @@ extension XCUIApplication {
         buttons["Accounts"].tap()
     }
 
+    /// Opens Settings, and there the page called `page`.
+    func openSettings(_ page: String? = nil) {
+        openAccounts()
+        choose("Settings")
+        XCTAssert(staticTexts["Settings"].waitForExistence(timeout: 5))
+        guard let page else { return }
+        openSetting(page)
+    }
+
+    /// Opens the page called `name` from Settings. The way back to the list may have the same name.
+    func openSetting(_ name: String) {
+        let row = scrollViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        for _ in 0..<8 where !row.isHittable { scroll() }
+        row.tap()
+        XCTAssert(staticTexts["Settings"].waitForNonExistence(timeout: 5))
+    }
+
+    func goBack() { navigationBars.buttons.firstMatch.tap() }
+
     func openTabs() {
         XCTAssert(buttons["Mailboxes"].waitForExistence(timeout: 15))
         buttons["Mailboxes"].tap()
@@ -104,6 +123,13 @@ extension XCUIApplication {
     func scroll() {
         let from = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
         from.press(forDuration: 0.05, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)), withVelocity: .default, thenHoldForDuration: 0.2)
+    }
+
+    /// Swipes up from the bottom edge and holds there: the apps that are open, side by side.
+    func showSwitcher() {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let (edge, middle) = (screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999)), screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)))
+        edge.press(forDuration: 0.05, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 1)
     }
 
     /// Chooses `action` in the reader's More sheet.

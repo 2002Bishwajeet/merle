@@ -16,10 +16,7 @@ struct AddressField: View {
     }
 
     var body: some View {
-        let line =
-            textSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
-        line {
+        AdaptiveStack(alignment: .firstTextBaseline, spacing: 8, largeSpacing: 0) {
             Text(title).foregroundStyle(Color.mute).accessibilityHidden(true)
             FlowLayout {
                 ForEach(composer.people[field] ?? [], id: \.self) { person in

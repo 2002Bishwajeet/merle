@@ -25,7 +25,7 @@ actor Mail {
         try kept.setResourceValues(values)
         store = try MailStore.open(path: directory.appending(path: "mail.db").path(percentEncoded: false), key: key)
         self.passwords = passwords
-        if try store.accounts().isEmpty { try passwords.removeAll() }
+        try passwords.removeAll(but: store.accounts().map(\.id))
     }
 
     // MARK: Accounts
@@ -40,7 +40,7 @@ actor Mail {
             do {
                 try passwords.save(password, for: account)
             } catch {
-                if !known.contains(account) { try store.removeAccount(account: account) }
+                if !known.contains(account) { _ = try store.removeAccount(account: account) }
                 throw error
             }
             return account
@@ -55,21 +55,71 @@ actor Mail {
         }
     }
 
-    /// Keeps `account` in step with its server until the task is cancelled, and tells `hear` how it goes.
-    func sync(_ account: UInt64, hear: @MainActor (SyncNews) -> Void) async throws {
+    /// Signs in to an account's own servers with the password this phone keeps.
+    nonisolated func testConnection(of account: UInt64) async throws {
+        try await blocking { [store, passwords] in
+            let password = try passwords.load(account) ?? ""
+            try checkPassword(password: password)
+            try store.signInAgain(account: account, password: password)
+        }
+    }
+
+    /// Signs in to other servers for `account`, with the password it has when none is typed, then keeps both. Gives
+    /// the notices to take away. Its sync is stopped meanwhile.
+    nonisolated func changeServers(of account: AccountDetails, password typed: String, to form: ServerForm) async throws -> [UInt64] {
+        try await blocking { [store, passwords] in
+            let password = try typed.isEmpty ? passwords.load(account.id) ?? "" : typed
+            let servers = try checkForm(email: account.email, password: password, form: form, found: account.servers)
+            let gone = try store.changeServers(account: account.id, password: password, servers: servers)
+            if !typed.isEmpty { try passwords.save(password, for: account.id) }
+            return gone
+        }
+    }
+
+    /// Takes `account` and its mail off this phone, and gives the notices to take away. Its sync is stopped first.
+    nonisolated func remove(_ account: UInt64) async throws -> [UInt64] {
+        try await blocking { [store] in try store.removeAccount(account: account) }
+    }
+
+    nonisolated func forgetPassword(of account: UInt64) async throws {
+        try await blocking { [passwords] in try passwords.remove(account) }
+    }
+
+    /// Keeps `account` in step with its server until the task is cancelled, and tells `hear` how it goes, to the last.
+    func sync(_ account: UInt64, hear: @escaping @MainActor (SyncNews) -> Void) async throws {
         let password = try passwords.load(account)
         let (news, feed) = AsyncStream.makeStream(of: SyncNews.self)
         let syncing = try await blocking { [store] in
             try store.startSync(account: account, password: password, watcher: Feed(news: feed))
         }
         running[account] = syncing
-        for await one in news { await hear(one) }
+        // Not cancelled with the sync, which tells of the mail it still had while it stops.
+        let hearing = Task { for await one in news { await hear(one) } }
+        await withTaskCancellationHandler {
+            await hearing.value
+        } onCancel: {
+            DispatchQueue.global(qos: .userInitiated).async {
+                syncing.stop()
+                feed.finish()
+            }
+        }
         running[account] = nil
-        try await blocking { syncing.stop() }
+    }
+
+    /// Looks once for new mail of `account`, in less time than the system gives the app in the background.
+    nonisolated func check(_ account: UInt64) async throws -> Checked {
+        try await blocking { [store, passwords] in
+            try store.checkMail(account: account, password: passwords.load(account), seconds: 20, zone: TimeZone.current.identifier)
+        }
     }
 
     /// Checks every folder for new mail now.
     func checkNow() { running.values.forEach { $0.refresh() } }
+
+    // MARK: Settings
+
+    /// Reads or changes what the store keeps of them.
+    func settings<Result: Sendable>(_ work: @Sendable (MailStore) throws -> Result) throws -> Result { try work(store) }
 
     // MARK: Lists
 

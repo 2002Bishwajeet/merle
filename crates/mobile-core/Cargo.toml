@@ -27,7 +27,7 @@ engine = { path = "../engine" }
 fixture = { path = "../fixture", optional = true }
 imap = { path = "../imap" }
 # `tzdb-concatenated` is where Android keeps its time zones.
-jiff = { version = "1", default-features = false, features = ["std", "tzdb-concatenated", "tzdb-zoneinfo"] }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-concatenated", "tzdb-zoneinfo"] }
 mail-mime = { path = "../mime" }
 mail-pgp = { path = "../pgp" }
 mail-service = { path = "../service" }

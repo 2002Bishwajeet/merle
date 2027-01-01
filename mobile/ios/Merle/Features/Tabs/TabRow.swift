@@ -5,12 +5,12 @@ struct TabRow: View {
     let tab: TabSettings
     let tabs: InboxTabs
     let open: () -> Void
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: 0) {
             Icon(.gripVertical, size: 18).foregroundStyle(Color.mute).opacity(tab.isPrimary ? 0 : 1).padding(.trailing, 10)
-            layout {
+            // The largest text has its buttons below it.
+            AdaptiveStack(alignment: .center, spacing: 0, largeSpacing: 4) {
                 Button(action: open) {
                     AdaptiveStack(alignment: .center) {
                         VStack(alignment: .leading, spacing: 0) {
@@ -48,11 +48,6 @@ struct TabRow: View {
                 }
             }
         }
-    }
-
-    /// The largest text has its buttons below it.
-    private var layout: AnyLayout {
-        textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 0))
     }
 
     private var spoken: String {

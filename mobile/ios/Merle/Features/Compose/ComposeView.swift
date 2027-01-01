@@ -38,7 +38,7 @@ struct ComposeView: View {
                     .background {
                         Color.sheet.clipShape(.rect(cornerRadius: 16)).onTapGesture { focus = .body }
                     }
-                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(Color.line).allowsHitTesting(false) }
+                    .outlined(16)
                     .padding(.horizontal, 8)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = max(0, $0 - 8) }
@@ -95,7 +95,7 @@ struct ComposeView: View {
                 ShortRecipients(people: composer.people) { withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { isShort = false } }
             } else {
                 ForEach(fields, id: \.self) { field in
-                    if field != .to { line }
+                    if field != .to { Rule() }
                     HStack(alignment: .firstTextBaseline) {
                         AddressField(field: field, composer: composer, focus: $focus)
                         if !textSize.isAccessibilitySize { copies }
@@ -103,7 +103,7 @@ struct ComposeView: View {
                     if textSize.isAccessibilitySize { copies }
                 }
             }
-            line
+            Rule()
             if looksUp, let field = focus { suggestions(for: field) } else { letter }
         }
     }
@@ -143,7 +143,7 @@ struct ComposeView: View {
     @ViewBuilder private var letter: some View {
         if !isShort {
             SubjectField(composer: composer, focus: $focus)
-            line
+            Rule()
         }
         DraftNotes(composer: composer)
         LetterField(composer: composer, focus: $focus)
@@ -156,8 +156,6 @@ struct ComposeView: View {
         }
         if let answered = composer.draft.answers { AnsweredView(answered: answered).padding(.top, 12) }
     }
-
-    private var line: some View { Color.line.frame(height: 1) }
 
     private var bar: some View {
         Group {

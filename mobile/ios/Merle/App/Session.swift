@@ -36,6 +36,7 @@ final class Session {
     struct Unsent: Identifiable, Equatable {
         /// The draft it is again.
         let id: UInt64
+        let account: UInt64
         let reason: String
     }
 
@@ -51,23 +52,39 @@ final class Session {
     var composer: Composer?
     /// Another account being added over the mail.
     var adding: SignIn?
-    private var isOnScreen = false
+    /// What a notification that was tapped is about, until it is shown.
+    var wanted: NoticeTarget?
+    private(set) var isOnScreen = false
     /// Messages handed over that no server has taken or refused yet, and until when each can be undone.
     private var handed: [UInt64: Date] = [:] { didSet { explain() } }
     /// How many are being handed over, which can take a while: their files are copied first.
     private var sending = 0
     /// The time the system gives the sync to send them after the app left the screen.
     private var finishing = UIBackgroundTaskIdentifier.invalid
+    /// That time and any before it that the system still counts: it ends an app that keeps one when it is over.
+    private var held: Set<UIBackgroundTaskIdentifier> = []
     private var syncing: [UInt64: Task<Void, Never>] = [:]
     private var reading: Task<Void, Never>?
     private var undoing: Task<Void, Never>?
     private var explaining: Task<Void, Never>?
     private var asking: Task<Void, Never>?
     private var isStale = false
+    /// Opening the mail, which the screen and a check in the background can both ask for.
+    private var opening: Task<Void, Never>?
+    /// Telling Rust whether the app is in front.
+    private var facing: Task<Void, Never>?
+    /// A look for new mail in the background. No sync starts beside it.
+    var checking: Task<Void, Never>?
     private let open: @Sendable () async throws -> Mail
     private let copies: FileCopies
     private let kept: UserDefaults
     @ObservationIgnored var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+    @ObservationIgnored var notices: any NoticeCenter = SystemNotices()
+    /// Has the system start a check at the earliest at a time, or never.
+    @ObservationIgnored var schedule: (Date?) -> Void = BackgroundCheck.schedule
+    /// Asked for once it is needed: the session is made before there is an application.
+    @ObservationIgnored lazy var background: any BackgroundTime = UIApplication.shared
+    @ObservationIgnored var theme = Theme.shared
 
     init(
         copies: FileCopies = FileCopies(), kept: UserDefaults = .ofThisPhone,
@@ -80,20 +97,28 @@ final class Session {
         refusals = Dictionary(uniqueKeysWithValues: refused.compactMap { account, day in UInt64(account).map { ($0, day) } })
     }
 
+    /// Opens the mail once, whoever asks first. A phone that wasn't unlocked yet since it started is tried again.
     func load() async {
-        guard list == nil, case .opening = phase else { return }
+        let opening = opening ?? Task { await openMail() }
+        self.opening = opening
+        await opening.value
+    }
+
+    private func openMail() async {
         do {
             try await blocking { [copies] in copies.removeAll() }
             let mail = try await open()
-            if try await begin(mail) {
-                openInbox()
-            } else {
-                refusals = [:]
-                phase = .signedOut(SignIn(mail: mail) { [weak self] _ in _ = try await self?.begin(mail) })
-            }
+            theme.show(try await mail.settings { try $0.looks() })
+            if try await begin(mail) { openInbox() } else { welcome(mail) }
         } catch {
+            opening = nil
             phase = .failed(error.words)
         }
+    }
+
+    private func welcome(_ mail: Mail) {
+        refusals = [:]
+        phase = .signedOut(SignIn(mail: mail) { [weak self] _ in _ = try await self?.begin(mail) })
     }
 
     /// Reads whose mail this is and starts its sync; false without an account.
@@ -102,7 +127,9 @@ final class Session {
         guard !accounts.isEmpty else { return false }
         let list = MailList(mail: mail, accounts: accounts)
         self.list = list
+        tellWhetherInFront()
         await list.refresh()
+        await list.readPhotos()
         list.wakeSnoozed()
         restart()
         return true
@@ -117,7 +144,11 @@ final class Session {
     func isOnScreen(_ isOnScreen: Bool) {
         guard isOnScreen != self.isOnScreen else { return }
         self.isOnScreen = isOnScreen
-        if isOnScreen { list?.wakeSnoozed() }
+        if isOnScreen {
+            if case .failed = phase { Task { await load() } }
+            list?.wakeSnoozed()
+        }
+        tellWhetherInFront()
         if isOnScreen, isFinishing {
             finish()
             // The syncs go on, but for those that ended meanwhile.
@@ -125,10 +156,38 @@ final class Session {
         }
         if !isOnScreen, list != nil {
             sendUndoable()
-            finishing = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
-            if isFinishing { return finishOnceSent() }
+            // The syncs stop in this time: one that the system suspends keeps a check from telling of new mail.
+            finishing = background.beginBackgroundTask { [weak self] in self?.expire() }
+            if isFinishing {
+                held.insert(finishing)
+                return finishOnceSent()
+            }
+            schedule(soon)
         }
         restart()
+    }
+
+    /// In front nothing is raised. What was raised and read since is taken away.
+    private func tellWhetherInFront() {
+        guard let mail = list?.mail else { return }
+        let last = facing
+        facing = Task { [isOnScreen] in
+            await last?.value
+            do {
+                let zone = TimeZone.current.identifier
+                notices.takeAway(try await mail.settings { try $0.setInFront(inFront: isOnScreen, zone: zone) }.map(String.init))
+            } catch {
+                toast = Toast(text: error.words)
+            }
+        }
+    }
+
+    /// Waits until the app is in the background with every sync stopped; false when it isn't, or one still sends.
+    func hasStopped() async -> Bool {
+        await facing?.value
+        guard !isOnScreen, !isFinishing else { return false }
+        for sync in syncing.values { await sync.value }
+        return !isOnScreen
     }
 
     /// What is said over the mail. After it, the newest message that can still be undone says so again.
@@ -185,7 +244,11 @@ final class Session {
     private func sendUndoable() {
         handed = handed.mapValues { min($0, .now) }
         if toast?.leaves != nil { toast = nil }
-        undoing = Task { try? await list?.mail.sendUndoableNow() }
+        undoing = Task {
+            // This wakes the syncs, and what they find before the app has left is never told of.
+            await facing?.value
+            try? await list?.mail.sendUndoableNow()
+        }
     }
 
     /// Sends the message `draft`, which waited for its time.
@@ -272,8 +335,20 @@ final class Session {
         Task {
             await undoing?.value
             for sync in stopping { await sync.value }
-            UIApplication.shared.endBackgroundTask(time)
+            if !isOnScreen { await planCheck() }
+            end(time)
         }
+    }
+
+    /// The system suspends the app now. What still stops goes on when the app does, and a check waits for it then.
+    private func expire() {
+        finish()
+        schedule(soon)
+        held.forEach(end)
+    }
+
+    private func end(_ time: UIBackgroundTaskIdentifier) {
+        if held.remove(time) != nil { background.endBackgroundTask(time) }
     }
 
     /// How the sync of `account` goes.
@@ -301,6 +376,38 @@ final class Session {
 
     private func restart() { list?.accounts.forEach { restart($0.id) } }
 
+    /// Does `work` while nothing syncs `account`, which goes on after, whatever came of it.
+    func alone<Result: Sendable>(with account: UInt64, _ work: @escaping () async throws -> Result) async throws -> Result {
+        await checking?.value
+        let last = syncing[account]
+        last?.cancel()
+        let working = Task {
+            await last?.value
+            return try await work()
+        }
+        // What wants to sync meanwhile waits for it.
+        syncing[account] = Task { _ = await working.result }
+        defer { restart(account) }
+        return try await working.value
+    }
+
+    /// Forgets `account`, which was removed, and how it went with it. Without another nobody is signed in.
+    func forget(account: UInt64) {
+        guard let list else { return }
+        links[account] = nil
+        accepted(account)
+        unsent.removeAll { $0.account == account }
+        // What was handed over doesn't say whose it is. What others still send goes on, but can't be undone from here.
+        handed = [:]
+        toast = nil
+        // At once: a list without an account has nothing to show.
+        guard list.accounts.contains(where: { $0.id != account }) else {
+            self.list = nil
+            return welcome(list.mail)
+        }
+        list.accounts.removeAll { $0.id == account }
+    }
+
     /// Ends the running sync of `account`, then starts another while the app is on screen or still has to send: two
     /// never write at once.
     func restart(_ account: UInt64) {
@@ -308,10 +415,13 @@ final class Session {
         last?.cancel()
         syncing[account] = Task {
             await last?.value
-            guard isOnScreen || isFinishing, !Task.isCancelled, let list else { return }
+            await facing?.value
+            guard isOnScreen || isFinishing, !Task.isCancelled, let list, list.accounts.contains(where: { $0.id == account }) else { return }
+            await checking?.valueUnlessCancelled()
+            if Task.isCancelled { return }
             links[account] = .connecting
             do {
-                try await list.mail.sync(account) { [weak self] in self?.hear($0, of: account) }
+                try await list.mail.sync(account) { self.hear($0, of: account) }
             } catch MailError.NoPassword(let words) {
                 links[account] = .noPassword(words)
             } catch {
@@ -328,6 +438,9 @@ final class Session {
             accepted(account)
             return readAgain()
         case .changed: return readAgain()
+        case .notices(let raise, let withdraw):
+            notices.takeAway(withdraw.map(String.init))
+            return notices.show(raise.map(Raised.init))
         case .inStep:
             links[account] = .inStep
             accepted(account)
@@ -342,7 +455,7 @@ final class Session {
             readAgain()
         case .notSent(let draft, let words):
             forget(draft)
-            unsent.append(Unsent(id: draft, reason: words))
+            unsent.append(Unsent(id: draft, account: account, reason: words))
             readAgain()
         case .waiting(let reason): links[account] = .waiting(reason)
         case .refused(let reason):
@@ -357,6 +470,7 @@ final class Session {
     @discardableResult
     func forget(_ draft: UInt64) -> String? {
         handed[draft] = nil
+        notices.takeAway([Raised.id(of: draft)])
         finishOnceSent()
         guard let place = unsent.firstIndex(where: { $0.id == draft }) else { return nil }
         return unsent.remove(at: place).reason

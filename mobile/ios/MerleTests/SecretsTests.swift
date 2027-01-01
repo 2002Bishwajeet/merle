@@ -14,6 +14,19 @@ struct SecretsTests {
         #expect(try StoreKey.load(from: item) == key)
     }
 
+    /// With a new key the mail that is there could never be opened again.
+    @Test func aKeyThatCannotBeReadIsNeverReplaced() throws {
+        let item = KeychainItem(service: service, account: "default")
+        defer { try? item.remove() }
+        // It is there, but its secret doesn't come.
+        let kept: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "default", kSecUseDataProtectionKeychain: true,
+        ]
+        #expect(SecItemAdd(kept as CFDictionary, nil) == errSecSuccess)
+        #expect(throws: KeychainItem.Failure.self) { try StoreKey.load(from: item) }
+        #expect(throws: KeychainItem.Failure.self) { try item.read() }
+    }
+
     @Test func aPasswordIsKeptReplacedAndRemovedByAccount() throws {
         let passwords = Passwords(service: service)
         defer { try? passwords.removeAll() }
@@ -38,8 +51,11 @@ struct SecretsTests {
         try await mail.addSamples(1)
         let account = try #require(try await mail.accounts().first).id
         try passwords.save("in use", for: account)
+        // An account whose removal was cut short.
+        try passwords.save("removed", for: account + 1)
         _ = try Mail(directory: place, key: Data(count: 32), passwords: passwords)
         #expect(try passwords.load(account) == "in use")
+        #expect(try passwords.load(account + 1) == nil)
         try passwords.removeAll()
     }
 

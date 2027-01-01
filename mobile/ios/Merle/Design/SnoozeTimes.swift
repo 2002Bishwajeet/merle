@@ -18,7 +18,7 @@ struct SnoozeTimes: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            Color.line.frame(height: 1)
+            Rule()
         }
         Button(action: pickDate) {
             HStack(spacing: 12) {

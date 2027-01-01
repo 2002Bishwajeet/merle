@@ -37,7 +37,7 @@ final class TabEditor {
     }
 
     func load() async {
-        await attempt {
+        await list.attempt {
             guard let settings = try await mail.tabSettings().first(where: { $0.id == id }) else { return }
             let isNew = settings.rules != self.settings?.rules || settings.conversations != self.settings?.conversations
             self.settings = settings
@@ -53,7 +53,7 @@ final class TabEditor {
 
     func learn(_ learns: Bool) async {
         settings?.learns = learns
-        await attempt { try await mail.learn(learns, in: id) }
+        await list.attempt { try await mail.learn(learns, in: id) }
         await load()
     }
 
@@ -76,7 +76,7 @@ final class TabEditor {
 
     func remove(_ rule: MailRule) async {
         await edit { [self] rules in
-            await attempt { try await mail.setRules(rules.filter { $0 != rule }, of: id) }
+            await list.attempt { try await mail.setRules(rules.filter { $0 != rule }, of: id) }
         }
     }
 
@@ -121,9 +121,5 @@ final class TabEditor {
     /// Deletes it, with Undo in the toast over the mail.
     func delete() async {
         await list.attempt(String(localized: "“\(settings?.name ?? "")” deleted")) { try await mail.deleteTab(id) }
-    }
-
-    private func attempt(_ work: () async throws -> Void) async {
-        do { try await work() } catch { list.toast = Toast(text: error.words) }
     }
 }

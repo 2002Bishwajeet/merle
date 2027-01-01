@@ -308,6 +308,7 @@ fn trust_of(opened: &Opened, from: Option<&Address>, own: &[PublicKey], contact:
     };
     Trust {
         encrypted: opened.encrypted,
+        quantum_safe: opened.encrypted.then_some(opened.quantum_safe),
         signature,
         subject_signed: opened.subject_signed,
         protected_part: opened.message.protected_part,
@@ -655,6 +656,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("mail.db"), &Key::generate().unwrap()).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn mail_is_quantum_safe_once_every_key_it_goes_to_is() {
+        let (_dir, mut store) = store();
+        generate_key(&address(BOB), &mut Keys(&mut store)).unwrap();
+        let draft = |to: &str| mail_mime::Draft {
+            to: vec![address(to)],
+            text: "Meet at noon.".into(),
+            ..mail_mime::Draft::new(&engine::Identity {
+                name: None,
+                email: BOB.into(),
+                reply_to: None,
+                signature: String::new(),
+            })
+        };
+        let old = "old@example.org";
+        let keys = [(old.to_owned(), TestKey::new(&[old]).public_key())];
+        for (to, quantum_safe) in [(BOB, true), (old, false)] {
+            let encrypt = mail_pgp::Protection::Encrypt;
+            let raw = mail_pgp::protect(&draft(to), encrypt, &keys, &Keys(&mut store)).unwrap();
+            let trust = read(raw, Some(&address(BOB)), None, &mut store).trust;
+            assert_eq!(
+                (trust.encrypted, trust.quantum_safe),
+                (true, Some(quantum_safe)),
+                "{to}"
+            );
+        }
     }
 
     const BOB: &str = "bob@example.org";

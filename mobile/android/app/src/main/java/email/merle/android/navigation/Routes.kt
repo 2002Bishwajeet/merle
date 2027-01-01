@@ -39,3 +39,29 @@ data object TabsRoute
 
 @Serializable
 data class TabRoute(val tab: String)
+
+@Serializable
+data object SettingsRoute
+
+/** One of the accounts, and [ServersRoute] its servers and password. */
+@Serializable
+data class AccountRoute(val account: Long)
+
+@Serializable
+data class ServersRoute(val account: Long)
+
+@Serializable
+data object AppearanceRoute
+
+/** The Inbox's own settings. */
+@Serializable
+data object InboxSettingsRoute
+
+@Serializable
+data object NotificationsRoute
+
+@Serializable
+data object AboutRoute
+
+@Serializable
+data object LicencesRoute

@@ -4,6 +4,8 @@ struct AccountRow<Mark: View>: View {
     let title: String
     var line: String?
     var isSelected = false
+    /// Whether it leads to another page.
+    var leadsOn = false
     @ViewBuilder let mark: Mark
     let choose: () -> Void
     @ScaledMetric private var markWidth = 40.0
@@ -21,6 +23,7 @@ struct AccountRow<Mark: View>: View {
                 .multilineTextAlignment(.leading)
                 Spacer(minLength: 0)
                 if isSelected { Icon(.check).foregroundStyle(Color.cta) }
+                if leadsOn { Icon(.chevronRight, size: 18).foregroundStyle(Color.mute) }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)

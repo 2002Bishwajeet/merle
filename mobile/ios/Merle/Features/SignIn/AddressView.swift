@@ -3,6 +3,7 @@ import SwiftUI
 struct AddressView: View {
     @Bindable var signIn: SignIn
     @FocusState private var isFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         SignInCard(
@@ -32,7 +33,7 @@ struct AddressView: View {
                 .foregroundStyle(Color.mute)
                 .padding(.top, 16)
         }
-        .animation(.snappy, value: isFocused)
+        .animation(reduceMotion ? nil : .snappy, value: isFocused)
     }
 
     private func lookUp() { Task { await signIn.lookUp() } }

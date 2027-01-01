@@ -13,12 +13,16 @@ import email.merle.android.data.words
 import email.merle.android.session.SessionUiState.Phase
 import email.merle.android.session.SessionUiState.SignInAgain
 import email.merle.android.signin.typed
+import email.merle.core.AccountDetails
 import email.merle.core.MailException
+import email.merle.core.ServerForm
 import email.merle.core.SyncNews
 import email.merle.core.checkPassword
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +38,7 @@ import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** How long the syncs go on for a message that is being sent, once the app left the screen. */
@@ -65,7 +70,8 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
             val accounts = mail.read { it.accounts() }
             // An account that is gone leaves its number to the next.
             val refusals = if (accounts.isEmpty()) emptyMap() else mail.refusals()
-            _uiState.update { it.copy(phase = if (accounts.isEmpty()) Phase.SignedOut else Phase.SignedIn, accounts = accounts, refusals = refusals) }
+            val photos = mail.photos(accounts)
+            _uiState.update { it.copy(phase = if (accounts.isEmpty()) Phase.SignedOut else Phase.SignedIn, accounts = accounts, refusals = refusals, photos = photos) }
             for (account in accounts) restart(account.id)
             attempt({ mail.tell(it.words) }) { uiState.map { it.refusals }.distinctUntilChanged().collect { mail.keepRefusals(it) } }
         }
@@ -82,10 +88,65 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
 
     /** Its servers took [account], whose mail then comes in. */
     suspend fun added(account: ULong) {
-        val accounts = mail.read { it.accounts() }
-        _uiState.update { it.copy(accounts = accounts) }
+        readAccounts()
         accepted(account)
         restart(account)
+    }
+
+    private suspend fun readAccounts() {
+        val accounts = mail.read { it.accounts() }
+        val photos = mail.photos(accounts)
+        _uiState.update { it.copy(accounts = accounts, photos = photos) }
+    }
+
+    /** Has [account] send its mail as [name], or as its address without one. */
+    suspend fun rename(account: ULong, name: String) {
+        mail.change { it.renameAccount(account, name) }
+        readAccounts()
+    }
+
+    /** The same, for a page that is gone by the time it is done. */
+    fun renameLater(account: ULong, name: String) = attempt({ mail.tell(it.words) }) { rename(account, name) }
+
+    /** Draws [account] with the picture [png], or without one. */
+    suspend fun setPhoto(account: ULong, png: ByteArray?) {
+        mail.read { it.setAccountPhoto(account, png) }
+        readAccounts()
+    }
+
+    /** Signs in with the password this phone has. A sync that was refused goes on when it works. */
+    suspend fun testConnection(account: ULong) {
+        mail.testConnection(account)
+        if (account !in _uiState.value.refusals) return
+        accepted(account)
+        restart(account)
+    }
+
+    /** Has [account] use other servers or another password, which its sync goes on with; with those it had when it can't. */
+    suspend fun changeServers(account: AccountDetails, typed: String, form: ServerForm) = withContext(NonCancellable) {
+        syncing[account.id]?.cancelAndJoin()
+        try {
+            mail.changeServers(account, typed, form)
+            accepted(account.id)
+        } finally {
+            restart(account.id)
+        }
+    }
+
+    /** Takes [account] off this phone. Without another it is a new one again. */
+    suspend fun remove(account: ULong) = withContext(NonCancellable) {
+        syncing[account]?.cancelAndJoin()
+        try {
+            mail.removeAccount(account)
+        } finally {
+            readAccounts()
+            if (_uiState.value.accounts.any { it.id == account }) {
+                restart(account)
+            } else {
+                syncing.remove(account)?.cancel()
+                _uiState.update { it.copy(phase = if (it.accounts.isEmpty()) Phase.SignedOut else it.phase, links = it.links - account, refusals = it.refusals - account) }
+            }
+        }
     }
 
     fun openInbox() = _uiState.update { it.copy(phase = Phase.SignedIn) }
@@ -94,6 +155,7 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun isOnScreen(isOnScreen: Boolean, forAnother: Boolean = false) {
         if (isOnScreen == this.isOnScreen) return
         this.isOnScreen = isOnScreen
+        mail.isInFront(isOnScreen)
         waking?.cancel()
         if (isOnScreen) {
             waking = attempt({ mail.tell(it.words) }) { mail.wakeSnoozed() }
@@ -111,10 +173,10 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     /**
      * Ends the syncs, once what is due went out or can't for now, but never while the server is given a message. Nobody can
      * undo one any more, so none waits for that, but [forAnother] app's screen the user may still be back in time.
-     * ponytail: the system may freeze an app off the screen before that; the message then waits until it is back.
-     * Sending there for sure takes a job of the system's, which comes with the background sync (#913).
+     * The system may freeze an app off the screen before that; the message then goes out with the next check.
      */
     private fun leave(forAnother: Boolean) {
+        attempt({}) { mail.planChecks() }
         leaving = viewModelScope.launch {
             withTimeoutOrNull(SENDING_MOST) {
                 if (forAnother) {
@@ -129,6 +191,7 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
                 combine(mail.changed.onSubscription { emit(Unit) }, uiState) { _, state -> state }.first { !isSending(it) }
             }
             syncing.values.forEach(Job::cancel)
+            attempt({}) { mail.planChecks() }
         }
     }
 
@@ -168,7 +231,7 @@ class SessionViewModel(private val mail: MailRepository) : ViewModel() {
     fun hear(news: SyncNews, account: ULong) {
         val link = when (news) {
             is SyncNews.Inbox -> Link.GettingMail(news.stored, news.total)
-            is SyncNews.Changed, is SyncNews.NotSent -> return
+            is SyncNews.Changed, is SyncNews.NotSent, is SyncNews.Notices -> return
             is SyncNews.Problem -> return mail.tell(Words.Said(news.words))
             is SyncNews.Sent -> return mail.tell(Notice(Words.Own(R.string.message_sent), newsOf = news.draft))
             is SyncNews.Queued -> return mail.tell(Notice(Words.Own(R.string.message_queued), newsOf = news.draft))

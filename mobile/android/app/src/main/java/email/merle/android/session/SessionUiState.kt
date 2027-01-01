@@ -1,6 +1,7 @@
 package email.merle.android.session
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
 import email.merle.android.data.Words
 import email.merle.core.MailAccount
 import java.time.Instant
@@ -15,6 +16,8 @@ data class SessionUiState(
     /** Since when the servers refuse the password they had. */
     val refusals: Map<ULong, Instant> = emptyMap(),
     val signInAgain: SignInAgain? = null,
+    /** Of the accounts that have one. */
+    val photos: Map<ULong, ImageBitmap> = emptyMap(),
 ) {
     sealed interface Phase {
         data object Opening : Phase

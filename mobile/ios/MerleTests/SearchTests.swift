@@ -36,12 +36,12 @@ struct SearchTests {
     @Test func anAnswerThatComesAfterTheTextChangedIsIgnored() async throws {
         let list = try await samples()
         let search = list.search
-        let held = await hold(list.mail, for: 1)
+        let held = await hold(list.mail)
         search.text = "lisbon"
         // Its search waits behind what holds the store up.
         try await Task.sleep(for: Search.pause + .milliseconds(200))
         search.text = ""
-        await held.value
+        await held.letGo()
         try await Task.sleep(for: .milliseconds(200))
         #expect(search.found == nil)
     }
@@ -251,12 +251,12 @@ struct SearchTests {
         let list = try await samples()
         let search = list.search
         let before = try await find("lis", in: search)
-        let held = await hold(list.mail, for: 0.5)
+        let held = await hold(list.mail)
         search.text = "lisbon"
         async let pressed: Void = search.submit()
         try await Task.sleep(for: .milliseconds(100))
         search.text = "lisbon m"
-        await held.value
+        await held.letGo()
         await pressed
         #expect(before.asking.isEmpty && before.refusals.isEmpty, "the server was asked for the search before")
         #expect(try await list.mail.recentSearches().isEmpty)

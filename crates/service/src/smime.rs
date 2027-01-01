@@ -270,6 +270,7 @@ fn trust_of(opened: &Opened, from: Option<&Address>) -> Trust {
     };
     Trust {
         encrypted: opened.encrypted,
+        quantum_safe: opened.encrypted.then_some(false),
         signature,
         subject_signed: opened.subject_signed,
         protected_part: opened.message.protected_part,

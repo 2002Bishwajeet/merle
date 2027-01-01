@@ -150,6 +150,33 @@ final class AccessibilityUITests: XCTestCase {
         try audit(app)
     }
 
+    func testSettings() throws { try settings(XCUIApplication.merle(samples: 50)) }
+
+    func testSettingsAtTheLargestText() throws {
+        try settings(XCUIApplication.merle(samples: 50, textSize: "UICTContentSizeCategoryAccessibilityXXXL"))
+    }
+
+    private func settings(_ app: XCUIApplication) throws {
+        app.openSettings()
+        XCTAssert(app.row(from: "Add account").waitForExistence(timeout: 5))
+        try audit(app)
+        app.openSetting("bea@example.org")
+        XCTAssert(app.textFields["Name others see"].waitForExistence(timeout: 5))
+        try audit(app)
+        for _ in 0..<6 where !app.buttons["Servers and password"].isHittable { app.scroll() }
+        app.buttons["Servers and password"].tap()
+        XCTAssert(app.secureTextFields["App password"].waitForExistence(timeout: 5))
+        try audit(app)
+        app.goBack()
+        app.goBack()
+        for page in ["Appearance", "Inbox", "Notifications", "About"] {
+            app.openSetting(page)
+            try audit(app)
+            app.goBack()
+            XCTAssert(app.staticTexts["Settings"].waitForExistence(timeout: 5))
+        }
+    }
+
     func testWriting() throws {
         let app = XCUIApplication.merle(samples: 50)
         app.compose()

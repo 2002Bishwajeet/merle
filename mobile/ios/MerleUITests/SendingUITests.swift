@@ -40,7 +40,7 @@ final class SendingUITests: XCTestCase {
         let notice = app.staticTexts["It won't be sent until you send or schedule it again."]
         XCTAssertFalse(notice.exists)
         app.buttons["Send later"].tap()
-        XCTAssert(app.staticTexts["Merle has to be open on this iPhone to send it. If it isn't, it goes out when Merle is next opened."].waitForExistence(timeout: 5))
+        XCTAssert(app.staticTexts["If Merle is closed then, it can go out later: when Merle is next opened at the latest."].waitForExistence(timeout: 5))
         app.choose("Next week")
 
         app.openMailbox("Scheduled")

@@ -13,10 +13,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import email.merle.android.R
 
-/** Writing a message, until it [ended] one way or another. */
+/** Writing a message, until it [ended] one way or another. It is put away once something else [isWanted]. */
 @Composable
-fun ComposeScreen(viewModel: ComposeViewModel, ended: (ComposeUiState.Ending) -> Unit) {
+fun ComposeScreen(viewModel: ComposeViewModel, isWanted: Boolean = false, ended: (ComposeUiState.Ending) -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(isWanted) { if (isWanted) viewModel.on(ComposeAction.Close) }
     LaunchedEffect(state.ending) { state.ending?.let(ended) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { viewModel.keepNow() }
     BackHandler { viewModel.on(ComposeAction.Close) }

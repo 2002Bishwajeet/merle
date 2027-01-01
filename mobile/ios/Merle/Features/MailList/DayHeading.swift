@@ -6,10 +6,8 @@ struct DayHeading: View {
 
     var body: some View {
         Text(title)
-            .font(.footnote.weight(.medium))
-            .foregroundStyle(Color.mute)
+            .sectionHeading()
             .padding(EdgeInsets(top: 6, leading: 24, bottom: 4, trailing: 24))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityAddTraits(.isHeader)
     }
 }

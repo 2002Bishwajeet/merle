@@ -9,6 +9,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldLabelPosition
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -36,6 +37,7 @@ fun AppPasswordField(
     failure: Words?,
     modifier: Modifier = Modifier,
     paper: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    prompt: String? = null,
     submit: (() -> Unit)? = null,
 ) {
     var isShown by remember { mutableStateOf(false) }
@@ -44,6 +46,7 @@ fun AppPasswordField(
         modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
         labelPosition = TextFieldLabelPosition.Above(),
         label = { FieldName(stringResource(R.string.app_password)) },
+        placeholder = prompt?.let { { Text(it) } },
         trailingIcon = {
             IconButton({ isShown = !isShown }) {
                 Icon(painterResource(if (isShown) R.drawable.ic_eye_off else R.drawable.ic_eye), stringResource(if (isShown) R.string.hide_password else R.string.show_password))

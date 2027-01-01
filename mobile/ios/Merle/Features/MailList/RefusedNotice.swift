@@ -18,7 +18,7 @@ struct RefusedNotice: View {
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(RowButtonStyle(background: .sheet))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.line).allowsHitTesting(false) }
+                .outlined()
             }
         }
         .padding(16)

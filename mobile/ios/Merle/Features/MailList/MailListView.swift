@@ -10,6 +10,7 @@ struct MailListView: View {
     let openDraft: (UInt64) -> Void
     let openFound: (FoundEmail) -> Void
     let openTabs: () -> Void
+    let openSettings: () -> Void
     @State private var choosesMailbox = false
     @State private var choosesAccount = false
     @State private var signsInAgain: MailAccount?
@@ -19,7 +20,6 @@ struct MailListView: View {
     /// The line on top when the search opened, to come back to.
     @State private var left: MailList.Line.ID?
     @Namespace private var zoom
-    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         @Bindable var search = list.search
@@ -43,7 +43,7 @@ struct MailListView: View {
         .foregroundStyle(Color.ink)
         .background(Color.frame)
         .navigationTitle(list.title)
-        .navigationSubtitle(progress ?? (textSize.isAccessibilitySize ? list.status : list.statusOfWhose))
+        .modifier(MailListStatus(list: list, session: session))
         .toolbarTitleDisplayMode(.large)
         .toolbar {
             MailListToolbar(
@@ -73,7 +73,8 @@ struct MailListView: View {
             MailboxesView(list: list) { next = openTabs }.navigationTransition(.zoom(sourceID: MailListToolbar.mailboxes, in: zoom))
         }
         .sheet(isPresented: $choosesAccount, onDismiss: goOn) {
-            AccountsView(list: list) { next = session.addAccount }.navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
+            AccountsView(list: list, addAccount: { next = session.addAccount }, openSettings: { next = openSettings })
+                .navigationTransition(.zoom(sourceID: MailListToolbar.accounts, in: zoom))
         }
         .sheet(item: $list.asked) { asked in
             if asked.action == .snooze {
@@ -86,8 +87,6 @@ struct MailListView: View {
         }
         .sheet(item: $signsInAgain) { SignInAgainView(session: session, account: $0) }
     }
-
-    private var progress: String? { list.shown.lazy.compactMap { session.link(of: $0.id).progress }.first }
 
     private func goOn() {
         next?()
@@ -103,12 +102,7 @@ struct MailListView: View {
 
     private var lines: some View {
         List {
-            ForEach(list.accounts.filter { list.shown.contains($0) || session.refusals[$0.id] != nil }, id: \.id) { account in
-                SyncNotice(account: account, session: session, isOneOfMany: list.accounts.count > 1) { signsInAgain = account }.plainRow()
-            }
-            ForEach(session.unsent) { message in
-                Notice(words: message.reason, action: "Open message") { openDraft(message.id) }.plainRow()
-            }
+            MailNotices(list: list, session: session, signInAgain: { signsInAgain = $0 }, openDraft: openDraft)
             switch list.place {
             case .mail: conversations
             case .snoozed: SnoozedLines(list: list, open: open)

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import email.merle.android.R
 import email.merle.android.design.Avatar
 import email.merle.android.design.Mark
+import email.merle.android.design.isCompact
 import email.merle.android.design.isLargeText
 import email.merle.android.design.scaled
 import email.merle.android.design.timeOf
@@ -58,6 +59,7 @@ fun ThreadRow(
     open: () -> Unit,
 ) {
     val isLarge = isLargeText
+    val isCompact = MaterialTheme.isCompact
     val spoken = spokenOf(thread, time, note)
     SegmentedListItem(
         onClick = open,
@@ -68,13 +70,19 @@ fun ThreadRow(
             if (actions.isNotEmpty()) customActions = actions
         },
         enabled = isEnabled,
-        leadingContent = if (isLarge) null else ({ Sender(thread, isSelected == true) }),
+        leadingContent = if (isLarge || isCompact) null else ({ Sender(thread, isSelected == true) }),
         verticalAlignment = Alignment.CenterVertically,
         onLongClick = hold,
         colors = if (isSelected == true) ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.secondaryContainer) else ListItemDefaults.segmentedColors(),
     ) {
         // The largest text has a line for each thing, and no avatar or preview.
-        Box(Modifier.clearAndSetSemantics {}) { if (isLarge) TallText(thread, time, note, isSelected == true) else ShortText(thread, time, note) }
+        Box(Modifier.clearAndSetSemantics {}) {
+            when {
+                isLarge -> TallText(thread, time, note, isSelected == true, isCompact)
+                isCompact -> OneLine(thread, time, note, isSelected == true)
+                else -> ShortText(thread, time, note)
+            }
+        }
     }
 }
 
@@ -110,6 +118,36 @@ private fun Sender(thread: ThreadSummary?, isSelected: Boolean) = Box(contentAli
     if (thread?.unread == true) Box(Modifier.offset(x = (-12).dp).size(8.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
 }
 
+/** Everything of a row on one line, the sender in a column of its own. */
+@Composable
+private fun OneLine(thread: ThreadSummary?, time: String, note: String?, isSelected: Boolean) = Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(16.dp), Alignment.Center) {
+        if (isSelected) Mark(R.drawable.ic_check, colors.primary, size = 16.dp) else if (thread?.unread == true) Box(Modifier.size(8.dp).background(colors.primary, CircleShape))
+    }
+    Text(thread?.person?.name.orEmpty(), Modifier.weight(0.3f), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Subject(thread, note, Modifier.weight(0.7f))
+    if (thread?.starred == true) Mark(R.drawable.ic_star_fill, colors.onSurface, size = 14.dp)
+    Text(time, style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
+}
+
+/** The subject, and what fits of the preview or the [note]. */
+@Composable
+private fun Subject(thread: ThreadSummary?, note: String?, modifier: Modifier = Modifier) {
+    val subject = thread?.shownSubject.orEmpty()
+    val preview = note ?: thread?.preview.orEmpty()
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = thread.weight)) { append(subject) }
+            withStyle(SpanStyle(MaterialTheme.colorScheme.onSurfaceVariant)) { append("  $preview") }
+        },
+        modifier,
+        style = MaterialTheme.typography.bodyMedium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 @Composable
 private fun ShortText(thread: ThreadSummary?, time: String, note: String?) = Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
     val colors = MaterialTheme.colorScheme
@@ -130,21 +168,11 @@ private fun ShortText(thread: ThreadSummary?, time: String, note: String?) = Col
         if (thread?.starred == true) Mark(R.drawable.ic_star_fill, colors.onSurface, size = 14.dp, modifier = Modifier.padding(horizontal = 6.dp))
         Text(time, style = MaterialTheme.typography.bodySmall, color = if (thread?.unread == true) colors.onSurface else colors.onSurfaceVariant)
     }
-    val subject = thread?.shownSubject.orEmpty()
-    val preview = note ?: thread?.preview.orEmpty()
-    Text(
-        buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = thread.weight)) { append(subject) }
-            withStyle(SpanStyle(colors.onSurfaceVariant)) { append("  $preview") }
-        },
-        style = MaterialTheme.typography.bodyMedium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+    Subject(thread, note)
 }
 
 @Composable
-private fun TallText(thread: ThreadSummary?, time: String, note: String?, isSelected: Boolean) = Column(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(4.dp)) {
+private fun TallText(thread: ThreadSummary?, time: String, note: String?, isSelected: Boolean, isCompact: Boolean) = Column(Modifier.padding(vertical = if (isCompact) 0.dp else 4.dp), Arrangement.spacedBy(if (isCompact) 2.dp else 4.dp)) {
     val isUnread = thread?.unread == true
     Text(thread?.person?.name.orEmpty(), style = MaterialTheme.typography.bodyLarge, fontWeight = thread.weight, maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (thread == null || time.isNotEmpty() || isUnread || thread.starred || isSelected) {
@@ -155,6 +183,6 @@ private fun TallText(thread: ThreadSummary?, time: String, note: String?, isSele
             if (thread?.starred == true) Mark(R.drawable.ic_star_fill, MaterialTheme.colorScheme.onSurface, size = 14.dp)
         }
     }
-    Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = 3, overflow = TextOverflow.Ellipsis)
+    Text(thread?.shownSubject.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = thread.weight, maxLines = if (isCompact) 1 else 3, overflow = TextOverflow.Ellipsis)
     if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

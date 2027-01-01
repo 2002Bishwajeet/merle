@@ -27,7 +27,7 @@ struct QuietView: View {
 extension QuietView {
     static var scheduled: QuietView {
         QuietView(
-            headline: "Nothing due to leave.", line: "Mail sent later or while offline waits here. Merle has to be open to send it.", etching: "clock"
+            headline: "Nothing due to leave.", line: "Mail sent later or while offline waits here until it leaves.", etching: "clock"
         )
     }
 
