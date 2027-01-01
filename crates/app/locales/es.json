@@ -987,6 +987,7 @@
   "keys.names_nobody": "La clave no nombra ninguna dirección de correo.",
   "keys.never_expires": "No caduca nunca",
   "keys.never_expires_field": "Nunca",
+  "keys.newer_kept": "Ya tienes una copia más reciente de esta clave.",
   "keys.no_backup_yet": "Aún no hay ninguna",
   "keys.no_key_advice": "Con una clave, los demás pueden enviarte correo que solo tú puedes leer y comprobar que el tuyo es tuyo.",
   "keys.no_longer_expires": "La clave ya no caduca.",

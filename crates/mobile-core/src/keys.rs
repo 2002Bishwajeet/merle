@@ -32,11 +32,11 @@ impl MailStore {
 }
 
 #[cfg(not(feature = "sample"))]
-fn client() -> mail_pgp::HttpsKeys {
+pub(crate) fn client() -> mail_pgp::HttpsKeys {
     mail_pgp::HttpsKeys::default()
 }
 
 #[cfg(feature = "sample")]
-fn client() -> crate::sample::SampleKeys {
+pub(crate) fn client() -> crate::sample::SampleKeys {
     crate::sample::SampleKeys::default()
 }

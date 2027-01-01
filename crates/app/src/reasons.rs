@@ -377,6 +377,7 @@ impl Said for mail_pgp::Error {
             Self::BadExpiry => text!("pgp.bad_expiry"),
             Self::OtherKey(other, key) => text!("pgp.other_key", fingerprint = other, key = key),
             Self::KeyTooLarge(key) => text!("pgp.key_too_large", key = key),
+            Self::OlderCopy => text!("keys.newer_kept"),
             Self::NoEncryptionSubkey(key) => text!("pgp.no_encryption_subkey", key = key),
             Self::Store(detail) => text!("pgp.store", detail = detail),
             Self::Lookup(detail) => text!("pgp.lookup", detail = detail),
@@ -922,7 +923,7 @@ pub(crate) mod tests {
         let nothing_imported =
             keyring::Error::NothingImported(vec!["ann@example.org".into(), "bob@example.org".into()]);
         let unusable = smime::NotImported::Unusable(mail_smime::Error::NoPrivateKey);
-        let errors: [(String, &dyn Said); 33] = [
+        let errors: [(String, &dyn Said); 34] = [
             (Error::Network(detail()).to_string(), &Error::Network(detail())),
             (Error::Gone.to_string(), &Error::Gone),
             (TabRefused::NoName.to_string(), &TabRefused::NoName),
@@ -956,6 +957,10 @@ pub(crate) mod tests {
             (mail_pgp::Error::TooLarge.to_string(), &mail_pgp::Error::TooLarge),
             (other_key.to_string(), &other_key),
             (key_too_large.to_string(), &key_too_large),
+            (
+                mail_pgp::Error::OlderCopy.to_string(),
+                &mail_pgp::Error::OlderCopy,
+            ),
             (
                 mail_smime::Error::NoPrivateKey.to_string(),
                 &mail_smime::Error::NoPrivateKey,

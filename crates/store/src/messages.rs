@@ -653,6 +653,15 @@ impl Store {
         inflated_body(&self.conn, id)
     }
 
+    /// Up to `limit` messages after `after` whose body is stored.
+    pub fn messages_with_body(&self, after: MessageId, limit: usize) -> Result<Vec<MessageId>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT message_id FROM bodies WHERE message_id > ?1 ORDER BY message_id LIMIT ?2",
+        )?;
+        let ids = stmt.query_map(params![after.0, limit], |row| row.get(0).map(MessageId))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The raw message, if it is stored whole.
     pub fn source(&self, id: MessageId) -> Result<Option<Vec<u8>>> {
         let sql = "SELECT raw FROM bodies WHERE message_id = ?1 AND complete";

@@ -4,8 +4,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use engine::{Acceptance, Account, Address, KeyOrigin};
-use mail_pgp::{Fingerprint, PublicKey, ReadOnlyKeys, Unusable, own_encryption_key, own_signing_key};
+use engine::{Acceptance, Account, Address, KeyOrigin, MessageId};
+use mail_pgp::{
+    Fingerprint, PublicKey, ReadOnlyKeys, Unusable, encrypted_to, own_encryption_key, own_signing_key,
+};
 use mail_smime::Certificate;
 use mail_store::{KeptKey, Store};
 
@@ -134,15 +136,21 @@ pub struct ImportedKey {
     pub others: Vec<String>,
 }
 
+/// The armored public key, if it names an address. Whether it is theirs is for the user to say.
+pub fn read_public_key(armored: &str) -> Result<PublicKey, Error> {
+    let key = PublicKey::from_armored(armored).map_err(|_| Error::NotAPublicKey)?;
+    match key.emails().is_empty() {
+        true => Err(Error::NamesNobody),
+        false => Ok(key),
+    }
+}
+
 /// Keeps an armored public key for the addresses in its user IDs and says which. Anyone can put
 /// any address in a user ID, so a key naming several is kept only for those without another key;
 /// a key naming one address replaces that address's key.
 pub fn import_public_key(store: &mut Store, armored: &str) -> Result<ImportedKey, Error> {
-    let key = PublicKey::from_armored(armored).map_err(|_| Error::NotAPublicKey)?;
+    let key = read_public_key(armored)?;
     let emails = key.emails();
-    if emails.is_empty() {
-        return Err(Error::NamesNobody);
-    }
     let (addresses, others): (Vec<String>, Vec<String>) = emails.iter().cloned().partition(|email| {
         emails.len() == 1
             || contact_key(store, email).is_none_or(|other| other.key.fingerprint() == key.fingerprint())
@@ -203,6 +211,45 @@ impl Backup {
     pub fn record(&self, store: &mut Store) -> Result<(), Error> {
         let held = self.held.to_bytes()?;
         Ok(store.record_key_backup(&self.held.fingerprint().0, &held)?)
+    }
+}
+
+/// What of the mail here can't be read again once a secret key of the user's is deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MailLost {
+    /// Messages encrypted to it and to no other key of the user's.
+    pub messages: usize,
+    /// Messages that hide who they are encrypted to, which it may open.
+    pub unsure: usize,
+}
+
+/// How many messages are looked for at a time.
+const BODIES_PER_PAGE: usize = 100;
+
+/// What of the mail stored here only the secret key `fingerprint` opens, by what the messages say of
+/// themselves. Reads every one, one after another, as only its parsed text tells whether an encrypted block
+/// is in it: call it off the UI thread.
+pub fn mail_lost_without(store: &Store, fingerprint: &Fingerprint) -> Result<MailLost, Error> {
+    let own = own_keys(store)?;
+    let mut lost = MailLost::default();
+    let mut after = MessageId(0);
+    loop {
+        let page = store.messages_with_body(after, BODIES_PER_PAGE)?;
+        let Some(last) = page.last() else {
+            return Ok(lost);
+        };
+        after = *last;
+        for id in page {
+            let body = store.body(id)?;
+            let Some(to) = body.and_then(|raw| encrypted_to(&raw, &own)) else {
+                continue;
+            };
+            if to.keys == [fingerprint.clone()] {
+                lost.messages += 1;
+            } else if to.keys.is_empty() && to.hidden {
+                lost.unsure += 1;
+            }
+        }
     }
 }
 

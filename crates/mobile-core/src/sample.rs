@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use engine::{
-    Acceptance, Account, AccountId, Address, CategoryStore as _, Envelope, Flags, Identities, Identity,
-    Mailbox, MailboxId, MailboxRole, MessageSummary, Protocol, SmtpServer, SyncState, TlsMode, Uid,
-    UidValidity,
+    Acceptance, Account, AccountId, Address, CategoryStore as _, Condition, Envelope, Flags, Identities,
+    Identity, Mailbox, MailboxId, MailboxRole, Matches, MessageSummary, Operator, Protocol, Rule, RuleAction,
+    SmtpServer, SyncState, TextField, TlsMode, Uid, UidValidity,
 };
 use mail_mime::{Draft, NewAttachment, build_message};
 use mail_pgp::testing::TestKey;
@@ -15,11 +15,12 @@ use mail_pgp::{
     Fingerprint, HttpsKeys, KeyClient, Protection, PublicKey, SecretKeyStore, generate_key, protect,
 };
 use mail_service::openpgp::Keys;
-use mail_store::Store;
+use mail_store::{Store, Template};
 
-use crate::{MailError, MailStore};
+use crate::{Look, MailError, MailStore, Mark, RichText};
 
 const BEA: (&str, &str) = ("Bea Moreau", "bea@example.org");
+const STUDIO: (&str, &str) = ("Bea Moreau, studio", "studio@example.net");
 const INES: (&str, &str) = ("Inès Laurent", "ines@example.org");
 const CAROL: (&str, &str) = ("Carol Jones", "carol@example.net");
 const HUGO: (&str, &str) = ("Hugo Brandt", "hugo@example.org");
@@ -81,6 +82,10 @@ impl MailStore {
         ] {
             folders.insert(name, store.save_mailbox(account, &sample_mailbox(name, role))?);
         }
+        for rule in sample_rules(account) {
+            store.save_rule(None, rule)?;
+        }
+        store.save_template(None, &sample_template())?;
         let mut conversations = sample_conversations(&mut store)?;
         conversations.truncate(usize::try_from(count).unwrap_or(usize::MAX));
         let older = count.saturating_sub(u32::try_from(conversations.len()).unwrap_or(u32::MAX));
@@ -123,6 +128,11 @@ fn identity((name, email): (&str, &str)) -> Identity {
 
 fn sample_account() -> Account {
     let (_, username) = BEA;
+    let mut identities = Identities::new(identity(BEA));
+    identities.add(Identity {
+        signature: "Studio Moreau, Paris".to_owned(),
+        ..identity(STUDIO)
+    });
     Account {
         id: AccountId(0),
         name: None,
@@ -132,8 +142,56 @@ fn sample_account() -> Account {
         tls: TlsMode::Implicit,
         username: username.to_owned(),
         smtp: SmtpServer::named_like("imap.example.org", username),
-        identities: Identities::new(identity(BEA)),
+        identities,
         oauth: None,
+    }
+}
+
+fn sample_rules(account: AccountId) -> [Rule; 2] {
+    let contains = |field, value: &str| Condition::Text {
+        field,
+        operator: Operator::Contains,
+        value: value.to_owned(),
+    };
+    let rule = |name: &str, conditions, action| Rule {
+        account,
+        name: name.to_owned(),
+        enabled: true,
+        matches: Matches::All,
+        conditions,
+        actions: vec![action],
+    };
+    [
+        rule(
+            "Receipts",
+            vec![contains(TextField::Subject, "invoice")],
+            RuleAction::Move("Archive".to_owned()),
+        ),
+        rule(
+            "Choir files",
+            vec![Condition::Attachment(true), contains(TextField::From, "Théo")],
+            RuleAction::Flag,
+        ),
+    ]
+}
+
+fn sample_template() -> Template {
+    let hours =
+        "The studio is at 14 rue des Martyrs, second courtyard.\n\nWe are open Tuesday to Saturday, 10 to 6.";
+    let start = u32::try_from(hours.find("Tuesday").unwrap_or(0)).unwrap_or(0);
+    let body = RichText {
+        text: hours.to_owned(),
+        marks: vec![Mark {
+            start,
+            end: start + 19,
+            look: Look::Bold,
+        }],
+    };
+    Template {
+        name: "Studio address and opening hours".to_owned(),
+        subject: "Visiting the studio".to_owned(),
+        html: body.html(),
+        text: body.text,
     }
 }
 
@@ -307,6 +365,9 @@ fn sample_conversations(store: &mut Store) -> Result<Vec<Letters>, MailError> {
     meet(INES, Acceptance::Verified, &mut theirs, store)?;
     meet(CAROL, Acceptance::Accepted, &mut theirs, store)?;
     meet(HUGO, Acceptance::Verified, &mut theirs, store)?;
+    let new = generate_key(&address(HUGO), &mut Theirs(Vec::new())).map_err(failed)?;
+    let an_hour_ago = SystemTime::now() - Duration::from_secs(60 * 60);
+    store.collect_autocrypt_key(HUGO.1, &new.to_bytes().map_err(failed)?, an_hour_ago)?;
     let to_bea = [(BEA.1.to_owned(), own)];
     let sealed = |draft: &Draft| protect(draft, Protection::SignAndEncrypt, &to_bea, &theirs).map_err(failed);
 

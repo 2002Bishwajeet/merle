@@ -35,6 +35,7 @@ pub(crate) fn import(store: &mut Store, file: &Path) -> Result<(), Failed> {
     let key =
         import_secret_key(&armored, passphrase.expose(), &mut Keys(store)).map_err(|error| match error {
             Error::Store(_) => Failed::KeyStore(error),
+            Error::OlderCopy => Failed::OlderKeyCopy,
             _ => Failed::KeyNotImported,
         })?;
     let logged = done(store, "pgp.import", &key.fingerprint(), "saved");

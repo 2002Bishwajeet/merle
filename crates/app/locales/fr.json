@@ -987,6 +987,7 @@
   "keys.names_nobody": "La clé ne nomme aucune adresse e-mail.",
   "keys.never_expires": "N’expire jamais",
   "keys.never_expires_field": "Jamais",
+  "keys.newer_kept": "Vous avez déjà une copie plus récente de cette clé.",
   "keys.no_backup_yet": "Aucune pour l’instant",
   "keys.no_key_advice": "Avec une clé, on peut vous envoyer des e-mails que vous seul pouvez lire, et vérifier que les vôtres viennent de vous.",
   "keys.no_longer_expires": "La clé n’expire plus.",

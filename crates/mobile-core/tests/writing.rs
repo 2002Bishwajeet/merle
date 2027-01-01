@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 use mail_store::{Key, Store};
 use mobile_core::{
     AnswerKind, Draft, DraftFields, FolderRole, KeyDecision, Leaving, Look, MailError, MailStore, Mark,
-    Person, RecipientKey, RichText, Writing, typed_people,
+    MessageTemplate, Person, RecipientKey, RichText, Writing, put_template, typed_people, undo_choices,
 };
 use tempfile::TempDir;
 
@@ -792,4 +792,232 @@ fn a_key_found_online_is_used_once_it_is_accepted() {
         failed,
         "Merle couldn't look for the key of offline@example.net. Try again once this phone is online."
     );
+}
+
+#[test]
+fn keys_are_looked_for_by_themselves_only_when_that_is_on() {
+    let (_directory, store) = samples();
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.to = people("paola@example.net"));
+    let look = || {
+        writing.look_for_keys().unwrap();
+        writing.recipients().remove(0).key
+    };
+    store.set_find_keys(false).unwrap();
+    assert!(matches!(look(), RecipientKey::Missing { .. }));
+    store.set_find_keys(true).unwrap();
+    assert!(matches!(look(), RecipientKey::NotInUse { .. }));
+}
+
+const STUDIO: &str = "studio@example.net";
+
+#[test]
+fn the_signature_goes_with_the_identity_a_message_is_sent_from() {
+    let (directory, store) = samples();
+    let account = account(&store);
+    store
+        .save_identity(
+            account,
+            Some("bea@example.org".to_owned()),
+            "Bea Moreau",
+            "bea@example.org",
+            "Bea\n",
+        )
+        .unwrap();
+    let writing = store.clone().write(account).unwrap();
+    let shown = |draft: Draft| (draft.from.email, draft.from.name, draft.signature);
+    let bea = || {
+        (
+            "bea@example.org".to_owned(),
+            "Bea Moreau".to_owned(),
+            "Bea".to_owned(),
+        )
+    };
+    assert_eq!(shown(writing.draft().unwrap()), bea());
+    changed(&writing, |fields| {
+        fields.to = people("ines@example.org");
+        fields.body = text("See you there.");
+    });
+    assert!(writing.state().encrypted);
+
+    let studio = writing.send_from(STUDIO).unwrap();
+    let id = studio.id;
+    assert_eq!(studio.fields.body, text("See you there."));
+    let as_studio = (
+        STUDIO.to_owned(),
+        "Bea Moreau, studio".to_owned(),
+        "Studio Moreau, Paris".to_owned(),
+    );
+    assert_eq!(shown(studio), as_studio);
+    assert!(!writing.state().encrypted, "the studio has no key of its own");
+    drop(writing);
+    let draft = beside(&directory).draft(id).unwrap().unwrap();
+    assert_eq!(draft.from.email, STUDIO, "it is kept at once");
+
+    let writing = store.open_draft(id).unwrap();
+    assert_eq!(shown(writing.draft().unwrap()), as_studio);
+    assert_eq!(writing.identities().len(), 2);
+    let refused = writing.send_from("nobody@example.org").unwrap_err().to_string();
+    assert_eq!(refused, "The account no longer sends from nobody@example.org.");
+    assert_eq!(shown(writing.send_from("bea@example.org").unwrap()), bea());
+}
+
+#[test]
+fn identities_are_added_changed_made_the_default_and_removed() {
+    let (directory, store) = samples();
+    let account = account(&store);
+    let listed = || {
+        let identities = store.identities(account).unwrap().into_iter();
+        let listed = identities.map(|of| (of.email, of.name, of.signature, of.is_default));
+        listed.collect::<Vec<_>>()
+    };
+    let identity = |email: &str, name: &str, signature: &str, is_default| {
+        (
+            email.to_owned(),
+            name.to_owned(),
+            signature.to_owned(),
+            is_default,
+        )
+    };
+    let bea = |is_default| identity("bea@example.org", "Bea Moreau", "", is_default);
+    let save = |replacing: Option<&str>, name: &str, email: &str| {
+        store.save_identity(
+            account,
+            replacing.map(str::to_owned),
+            name,
+            email,
+            "Bea, for the choir\n\n",
+        )
+    };
+    save(None, " ", " choir@example.org ").unwrap();
+    store.remove_identity(account, STUDIO).unwrap();
+    let choir = |is_default| identity("choir@example.org", "", "Bea, for the choir", is_default);
+    assert_eq!(listed(), [bea(true), choir(false)]);
+
+    // Another app set where answers go, which stays.
+    let mut kept = beside(&directory).accounts().unwrap().remove(0);
+    let answers = Some(engine::Address {
+        name: None,
+        email: "all@choir.example".to_owned(),
+    });
+    let mut with_answers = kept.identities.with_email("choir@example.org").unwrap().clone();
+    with_answers.reply_to.clone_from(&answers);
+    kept.identities.replace("choir@example.org", with_answers);
+    beside(&directory).save_account(&kept).unwrap();
+    save(Some("choir@example.org"), "Bea", "singers@example.org").unwrap();
+    let kept = beside(&directory).accounts().unwrap().remove(0);
+    let saved = kept.identities.with_email("singers@example.org").unwrap();
+    assert_eq!(saved.reply_to, answers);
+
+    store
+        .set_default_identity(account, "singers@example.org")
+        .unwrap();
+    let singers = identity("singers@example.org", "Bea", "Bea, for the choir", true);
+    assert_eq!(listed(), [bea(false), singers]);
+    let draft = store.clone().write(account).unwrap().draft().unwrap();
+    assert_eq!(draft.from.email, "singers@example.org");
+
+    let refused = |result: Result<(), MailError>| result.unwrap_err().to_string();
+    assert_eq!(
+        refused(save(None, "", "bea")),
+        "Enter an email address, such as name@example.org."
+    );
+    assert_eq!(
+        refused(save(None, "", "BEA@example.org")),
+        "The account already sends from BEA@example.org."
+    );
+    assert_eq!(
+        refused(save(Some("choir@example.org"), "", "choir@example.org")),
+        "The account no longer sends from choir@example.org."
+    );
+    store.remove_identity(account, "singers@example.org").unwrap();
+    assert_eq!(
+        refused(store.remove_identity(account, "bea@example.org")),
+        "An account needs an address to send from."
+    );
+    assert_eq!(listed(), [bea(true)]);
+}
+
+#[test]
+fn a_new_message_starts_without_formatting_when_the_user_wants_plain_text() {
+    let (_directory, store) = samples();
+    let plain = || {
+        let writing = store.clone().write(account(&store)).unwrap();
+        (store.plain_text().unwrap(), writing.draft().unwrap().plain)
+    };
+    assert_eq!(plain(), (false, false));
+    store.set_plain_text(true).unwrap();
+    assert_eq!(plain(), (true, true));
+    assert_eq!(undo_choices(), [5, 10, 15, 20, 25, 30]);
+    for seconds in undo_choices() {
+        store.set_undo_seconds(seconds).unwrap();
+        assert_eq!(store.undo_seconds().unwrap(), seconds);
+    }
+}
+
+#[test]
+fn a_template_goes_in_at_the_cursor_and_gives_only_a_message_without_a_subject_its_own() {
+    let (directory, store) = samples();
+    let template = store.templates().unwrap().remove(0);
+    assert_eq!(template.name, "Studio address and opening hours");
+    assert_eq!(template.body.marks.len(), 1);
+    let writing = store.clone().write(account(&store)).unwrap();
+    changed(&writing, |fields| fields.body = text("🥐 Hello,\n\nBea"));
+    let put = |at| {
+        let fields = writing.draft().unwrap().fields;
+        writing
+            .change(put_template(template.clone(), fields, at))
+            .unwrap();
+        writing.draft().unwrap().fields
+    };
+    let first = put(10);
+    assert_eq!(first.subject, "Visiting the studio");
+    assert_eq!(first.body.text, format!("🥐 Hello,\n{}\nBea", template.body.text));
+    let bold = |mark: &Mark, by| Mark {
+        start: mark.start + by,
+        end: mark.end + by,
+        look: Look::Bold,
+    };
+    assert_eq!(first.body.marks, [bold(&template.body.marks[0], 10)]);
+
+    changed(&writing, |fields| {
+        fields.subject = "Saturday".to_owned();
+        fields.body = text("");
+    });
+    let second = put(0);
+    assert_eq!(second.subject, "Saturday");
+    assert_eq!(second.body, template.body);
+
+    let changed = MessageTemplate {
+        name: " Hours ".to_owned(),
+        subject: String::new(),
+        ..template.clone()
+    };
+    store.save_template(changed).unwrap();
+    drop((writing, store));
+    let store = open(directory.path());
+    let kept = store.templates().unwrap();
+    assert_eq!(
+        kept,
+        [MessageTemplate {
+            name: "Hours".to_owned(),
+            subject: String::new(),
+            ..template.clone()
+        }]
+    );
+    store.delete_template(kept[0].id.unwrap()).unwrap();
+    assert!(store.templates().unwrap().is_empty());
+    let refused = |template| store.save_template(template).unwrap_err().to_string();
+    let new = MessageTemplate { id: None, ..template };
+    assert_eq!(refused(kept[0].clone()), "That template was deleted.");
+    let nameless = MessageTemplate {
+        name: " ".to_owned(),
+        ..new.clone()
+    };
+    assert_eq!(refused(nameless), "A template needs a name.");
+    let empty = MessageTemplate {
+        body: text("\n"),
+        ..new
+    };
+    assert_eq!(refused(empty), "Write what the template puts in a message.");
 }

@@ -240,14 +240,19 @@ fn gaps(trust: &Trust) -> impl Iterator<Item = Fact> {
     })
 }
 
+/// `fingerprint` in fours, as people compare it.
+pub(crate) fn groups(fingerprint: &str) -> Vec<String> {
+    let letters: Vec<char> = fingerprint.chars().collect();
+    letters.chunks(4).map(|group| group.iter().collect()).collect()
+}
+
 pub(crate) fn sender_key(from: &Address, store: &Store) -> Option<SenderKey> {
     let kept = store.public_key(&from.email).ok()??;
     let fingerprint = PublicKey::from_bytes(&kept.key).ok()?.fingerprint().0;
-    let letters: Vec<char> = fingerprint.chars().collect();
     Some(SenderKey {
         name: shown(from),
         email: from.email.clone(),
-        groups: letters.chunks(4).map(|group| group.iter().collect()).collect(),
+        groups: groups(&fingerprint),
         state: match kept.acceptance {
             Acceptance::Verified => KeyState::Checked,
             Acceptance::Rejected => KeyState::Rejected,
